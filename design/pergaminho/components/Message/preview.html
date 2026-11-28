@@ -1,0 +1,20 @@
+<!-- @dsCard group="Conteúdo" height=300 -->
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Message</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500&family=Geist+Mono:wght@400;500&display=swap">
+</head>
+<body>
+<div class="pg-stage">
+  <div class="pg-thread">
+    <div class="pg-msg pg-msg--user"><p>Por que o decode caiu para 8 t/s?</p></div>
+    <div class="pg-msg">
+      <p>O KV de 128k (2,25 GiB) não coube na VRAM e foi para a memória compartilhada. Cada token passa a ler o cache pela PCIe, a uns 14 GB/s <a class="pg-cite" href="#">1</a>. O arquivo <code>DIAGNOSTICO-RAM.md</code> tem as contas <a class="pg-cite" href="#">2</a>.</p>
+      <div class="pg-msg__meta">qwen38-27b-agent-128k · 7,7 t/s · 40k de contexto</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,24 @@
+<!-- @dsCard group="Navegação" height=150 -->
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>ModeSwitch</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500&family=Geist+Mono:wght@400;500&display=swap">
+</head>
+<body>
+<div class="pg-stage pg-stage--col">
+  <div class="pg-mode" role="radiogroup" aria-label="Modo">
+    <button class="pg-mode__opt" role="radio" aria-checked="true"><svg class="pg-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>Chat</button>
+    <button class="pg-mode__opt" role="radio" aria-checked="false"><svg class="pg-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2.5V5M6 9h.01M10 9h.01"/></svg>Agente</button>
+  </div>
+  <div>
+    <div class="pg-mode" role="radiogroup" aria-label="Modo">
+      <button class="pg-mode__opt" role="radio" aria-checked="false" aria-disabled="true"><svg class="pg-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>Chat</button>
+      <button class="pg-mode__opt" role="radio" aria-checked="true"><svg class="pg-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 2.5V5M6 9h.01M10 9h.01"/></svg>Agente</button>
+    </div>
+    <div class="pg-mode__why">Chat indisponível: o agente está trabalhando. Seu pedido é o 1º da fila.</div>
+  </div>
+</div>
+</body>
+</html>

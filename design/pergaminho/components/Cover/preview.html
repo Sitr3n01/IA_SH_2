@@ -1,0 +1,55 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Pergaminho</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+  html, body { margin:0; height:100%; }
+  body { background:var(--canvas); color:var(--ink); font-family:var(--font-sans); overflow:hidden; }
+  .cover { position:relative; height:288px; overflow:hidden; }
+  .art { position:absolute; top:0; left:480px; width:480px; height:288px; overflow:hidden; }
+  .art svg { display:block; width:480px; height:288px; }
+  .ink { fill:var(--ink); }
+  .accent { fill:var(--accent); }
+  .soft { fill:var(--accent-soft); }
+  .side { fill:var(--line); }
+  .track { fill:var(--canvas); }
+  .chip { fill:var(--accent); }
+  .chip-on { fill:var(--accent); }
+  .words { position:absolute; left:32px; right:32px; bottom:32px; max-width:440px; }
+  .name { margin:0; font-size:72px; line-height:.92; font-weight:500; letter-spacing:0; color:var(--ink); }
+  .tag { margin:12px 0 0 2px; font-size:14px; line-height:20px; color:var(--ink-muted); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 480 288" width="480" height="288">
+<!--
+  blocks      ink 176x256 bleeding off the top (the paper's ink, largest) · accent 144x112 (the one hue) · accent-soft 144x112 under it (the tint) · line 128x192 bleeding off the right edge (the pencil hairline as a field) · about 40% of 960x288
+  arrangement one tall ink slab with satellites, bottoms on one line 32 (space-8) above the edge, gutters 16 (space-4)
+  pattern     pills from radius-full, the chips and the Chat/Agente track of the composer: two pill tracks cut into the ink slab in canvas, each with one accent pill on, three loose chips in accent on the tint
+  scales      sides in space-4 multiples; gutters space-4; pitch space-8; corners radius-lg (16) on blocks, pills rx 12 = half of their 24 height (radius-full)
+-->
+<rect class="ink" x="16" y="-16" width="176" height="256" rx="16"/>
+<rect class="accent" x="208" y="16" width="144" height="112" rx="16"/>
+<rect class="soft" x="208" y="144" width="144" height="96" rx="16"/>
+<rect class="side" x="368" y="48" width="128" height="192" rx="16"/>
+<rect class="track" x="40" y="160" width="128" height="24" rx="12"/>
+<rect class="chip-on" x="44" y="164" width="56" height="16" rx="8"/>
+<rect class="track" x="40" y="200" width="128" height="24" rx="12"/>
+<rect class="chip-on" x="108" y="204" width="56" height="16" rx="8"/>
+<rect class="chip" x="224" y="160" width="48" height="24" rx="12"/>
+<rect class="chip" x="280" y="160" width="56" height="24" rx="12"/>
+<rect class="chip" x="224" y="200" width="72" height="24" rx="12"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">Pergaminho</h1>
+<p class="tag">Papel quente, tinta escura, um acento só.</p>
+</div>
+</div>
+</body>
+</html>

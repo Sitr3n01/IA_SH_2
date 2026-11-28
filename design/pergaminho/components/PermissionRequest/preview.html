@@ -1,0 +1,24 @@
+<!-- @dsCard group="Confiança" height=390 -->
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>PermissionRequest</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500&family=Geist+Mono:wght@400;500&display=swap">
+</head>
+<body>
+<div class="pg-stage">
+  <section class="pg-ask" aria-label="Pedido de permissão">
+    <div class="pg-ask__title"><svg class="pg-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5 6.5l2 1.5-2 1.5M8.5 10h2.5"/></svg>O agente quer rodar um comando</div>
+    <div class="pg-ask__who">Codex · qwen38-27b-agent-128k · na pasta IA_SH_2</div>
+    <pre class="pg-ask__what">Remove-Item -Recurse -LiteralPath target</pre>
+    <div class="pg-ask__risk"><svg class="pg-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5l6 11H2z"/><path d="M8 6.5v3M8 11.5v.01"/></svg><span>Apaga uma pasta inteira, sem lixeira. Não dá para desfazer.</span></div>
+    <div class="pg-ask__actions">
+      <button class="pg-btn pg-btn--filled">Permitir uma vez</button>
+      <button class="pg-btn">Sempre para este comando</button>
+      <button class="pg-btn">Negar</button>
+    </div>
+  </section>
+</div>
+</body>
+</html>
