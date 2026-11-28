@@ -3,7 +3,8 @@
 //! - **Configurações**: `SettingsStore` em `%APPDATA%\IA_SH_2`; os avisos de leitura saem uma vez.
 //! - **Árbitro**: um `ModeArbiter` para o app todo. Todo turno (chat ou agente) entra na fila,
 //!   espera o lease e o devolve ao terminar, cancelar ou falhar.
-//! - **Chat**: `edge-client` em streaming, com o histórico que a interface reenvia.
+//! - **Chat**: `edge-client` em streaming, com o histórico lido do `conversas.db`.
+//! - **Conversas**: cada rodada grava a fala do usuário e a resposta (texto) em `conversas.db`.
 //! - **Agente**: uma `AgentSession` ACP por conversa, com a ponte MCP da memória anexada.
 //! - **Memória**: o corretor de concessões escuta num pipe por usuário; cada leitura pede a
 //!   resposta do usuário pela interface.
@@ -14,12 +15,18 @@ mod agent;
 mod chat;
 mod gate;
 mod grants;
+mod history;
+mod memory_ui;
 mod pending;
 mod sink;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_conversations;
+#[cfg(test)]
+mod tests_memory;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,6 +35,7 @@ use std::time::{Duration, Instant};
 use app_core::arbiter::{
     ArbiterOptions, ArbiterState, Lease, Mode, ModeArbiter, ServerGate, Ticket,
 };
+use app_core::conversations::ConversationStore;
 use app_core::roles::{self, RoleCatalog};
 use app_core::settings::{self, SettingsStore};
 use async_trait::async_trait;
@@ -41,8 +49,10 @@ use self::grants::UiGrantDecider;
 use self::pending::Pending;
 use self::sink::{ActiveSink, emit};
 use crate::backend::{
-    Backend, ChatEvent, ChatRequest, DoneReason, Effort, EventSink, Holder, MemoryGrantAnswer,
-    ModeState, ModelInfo, PermissionAnswer, PermissionDecision, RunMode, SendShortcut, Settings,
+    AuditItem, Backend, ChatEvent, ChatRequest, ConversationDetail, ConversationSummary,
+    DoneReason, Effort, EventSink, Holder, MemoryDraft, MemoryGrantAnswer, MemoryNote, ModeState,
+    ModelInfo, PermissionAnswer, PermissionDecision, ProfileFact, ProjectDraft, ProjectNote,
+    RunMode, SendShortcut, Settings,
 };
 
 /// Se o lease demorar mais que isto, a fila é anunciada mesmo sem fila na frente
@@ -77,6 +87,10 @@ pub struct Deps {
     pub tools_dir: PathBuf,
     /// Executável da ponte MCP da memória, se encontrado.
     pub central_mcp: Option<PathBuf>,
+    /// Pasta de origem da configuração do usuário do Claude (skills, hooks, CLAUDE.md), lida só
+    /// com o interruptor ligado. Em produção é `%USERPROFILE%\.claude`; os testes apontam para
+    /// uma pasta falsa, porque os hooks da pasta real executariam.
+    pub claude_user_dir: Option<PathBuf>,
     /// Ajustes do árbitro.
     pub arbiter: ArbiterOptions,
     /// Prazo para o usuário responder a um pedido de memória.
@@ -103,6 +117,7 @@ impl Deps {
             gate: None,
             tools_dir: resolve_tools_dir(&data_dir),
             central_mcp: resolve_central_mcp(),
+            claude_user_dir: engines::ClaudeUserConfig::default_source_dir(),
             arbiter: ArbiterOptions {
                 recheck_interval: Duration::from_millis(500),
                 max_wait: None,
@@ -163,6 +178,10 @@ pub(crate) struct Inner {
     pub(crate) active: Arc<ActiveSink>,
     pub(crate) registry: SessionRegistry,
     memory: Option<Arc<MemoryStore>>,
+    /// Histórico das conversas (`conversas.db`), separado da memória.
+    conversations: Option<Arc<ConversationStore>>,
+    /// Conversas apagadas nesta execução: uma rodada em andamento não as recria.
+    deleted: Mutex<HashSet<String>>,
     memory_ready: AtomicBool,
     memory_timeout: Duration,
     broker_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -170,6 +189,7 @@ pub(crate) struct Inner {
     memory_db: PathBuf,
     tools_dir: PathBuf,
     central_mcp: Option<PathBuf>,
+    claude_user_dir: Option<PathBuf>,
     engines_home: PathBuf,
     agents: tokio::sync::Mutex<agent::AgentStore>,
     session_counter: AtomicU64,
@@ -340,6 +360,15 @@ impl RealBackend {
                 None
             }
         };
+        let conversations = match ConversationStore::open(deps.data_dir.join("conversas.db")) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(e) => {
+                notices.push(format!(
+                    "As conversas não puderam ser abertas ({e:#}). O app segue sem guardar o histórico."
+                ));
+                None
+            }
+        };
         let roles = load_roles(&deps.data_dir, &mut notices);
         let env = Arc::new(EdgeEnv::new(
             loaded.settings,
@@ -372,6 +401,8 @@ impl RealBackend {
             active,
             registry: SessionRegistry::new(),
             memory,
+            conversations,
+            deleted: Mutex::new(HashSet::new()),
             memory_ready: AtomicBool::new(false),
             memory_timeout: deps.memory_timeout,
             broker_task: Mutex::new(None),
@@ -379,6 +410,7 @@ impl RealBackend {
             memory_db: deps.memory_db,
             tools_dir: deps.tools_dir,
             central_mcp: deps.central_mcp,
+            claude_user_dir: deps.claude_user_dir,
             engines_home: deps.data_dir.join("engines"),
             agents: tokio::sync::Mutex::new(agent::AgentStore::default()),
             session_counter: AtomicU64::new(1),
@@ -479,6 +511,7 @@ fn settings_to_ui(s: &settings::Settings) -> Settings {
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        claude_load_user_config: s.claude_load_user_config,
     }
 }
 
@@ -498,6 +531,7 @@ fn apply_ui(
     s.reduced_motion = ui.reduce_motion;
     s.effort = effort_to_core(ui.effort);
     s.engine = ui.engine.clone();
+    s.claude_load_user_config = ui.claude_load_user_config;
     let pick = |value: &str| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
     s.chat_model = pick(&ui.model);
     s.agent_model = pick(&ui.agent_model);
@@ -573,12 +607,33 @@ impl Backend for RealBackend {
 
     async fn chat_send(&self, req: ChatRequest, sink: EventSink) -> Result<(), String> {
         let inner = &self.inner;
+        if req.text.trim().is_empty() {
+            return emit(
+                &sink,
+                ChatEvent::Error {
+                    message: "Escreva uma mensagem antes de enviar.".into(),
+                },
+            );
+        }
         let cancel = Arc::new(Notify::new());
         let _registered = RunGuard::new(inner, &req.run_id, Arc::clone(&cancel));
-        let outcome = match req.mode {
-            RunMode::Chat => chat::run(inner, &req, &sink, &cancel).await,
-            RunMode::Agent => agent::run(inner, &req, &sink, &cancel).await,
+        // Cria a conversa (se é nova), lê o que veio antes e grava a fala do usuário.
+        let prior = match inner.begin_turn(&req).await {
+            Ok(prior) => prior,
+            Err(message) => return emit(&sink, ChatEvent::Error { message }),
         };
+        let (tapped, reply) = history::tap(&sink);
+        let outcome = match req.mode {
+            RunMode::Chat => chat::run(inner, &req, &prior, &tapped, &cancel).await,
+            RunMode::Agent => agent::run(inner, &req, &prior, &tapped, &cancel).await,
+        };
+        // Concluída ou cancelada: o que o usuário viu fica. Erro: nada do assistente.
+        if outcome.is_ok() {
+            let text = lock(&reply).clone();
+            if let Err(message) = inner.save_reply(&req.conversation_id, &text).await {
+                emit(&sink, ChatEvent::Notice { message })?;
+            }
+        }
         match outcome {
             Ok(Finish::Completed) => emit(
                 &sink,
@@ -627,6 +682,65 @@ impl Backend for RealBackend {
     async fn memory_grant_answer(&self, answer: MemoryGrantAnswer) -> Result<(), String> {
         self.inner.grants.answer(answer);
         Ok(())
+    }
+
+    async fn memory_list(&self) -> Result<Vec<MemoryNote>, String> {
+        self.inner.memory_notes().await
+    }
+
+    async fn memory_save(&self, draft: MemoryDraft) -> Result<MemoryNote, String> {
+        self.inner.memory_write(draft).await
+    }
+
+    async fn memory_delete(&self, id: i64) -> Result<(), String> {
+        self.inner.memory_remove(id).await
+    }
+
+    async fn project_list(&self) -> Result<Vec<ProjectNote>, String> {
+        self.inner.project_notes().await
+    }
+
+    async fn project_save(&self, draft: ProjectDraft) -> Result<ProjectNote, String> {
+        self.inner.project_write(draft).await
+    }
+
+    async fn project_delete(&self, id: i64) -> Result<(), String> {
+        self.inner.project_remove(id).await
+    }
+
+    async fn profile_get(&self) -> Result<Vec<ProfileFact>, String> {
+        self.inner.profile_facts().await
+    }
+
+    async fn profile_set(&self, fact: ProfileFact) -> Result<ProfileFact, String> {
+        self.inner.profile_write(fact).await
+    }
+
+    async fn profile_delete(&self, key: String) -> Result<(), String> {
+        self.inner.profile_remove(key).await
+    }
+
+    async fn audit_recent(&self, limit: Option<usize>) -> Result<Vec<AuditItem>, String> {
+        self.inner.audit_rows(limit).await
+    }
+
+    async fn conversation_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<ConversationSummary>, String> {
+        self.inner.conversation_summaries(limit).await
+    }
+
+    async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String> {
+        self.inner.conversation_detail(id).await
+    }
+
+    async fn conversation_rename(&self, id: String, title: String) -> Result<String, String> {
+        self.inner.conversation_retitle(id, title).await
+    }
+
+    async fn conversation_delete(&self, id: String) -> Result<(), String> {
+        self.inner.conversation_remove(id).await
     }
 
     async fn notices_take(&self) -> Result<Vec<String>, String> {

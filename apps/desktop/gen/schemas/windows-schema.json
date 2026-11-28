@@ -177,6 +177,12 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the audit_recent command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-audit-recent",
+          "markdownDescription": "Enables the audit_recent command without any pre-configured scope."
+        },
+        {
           "description": "Enables the chat_cancel command without any pre-configured scope.",
           "type": "string",
           "const": "allow-chat-cancel",
@@ -189,10 +195,52 @@
           "markdownDescription": "Enables the chat_send command without any pre-configured scope."
         },
         {
+          "description": "Enables the conversation_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-conversation-delete",
+          "markdownDescription": "Enables the conversation_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the conversation_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-conversation-get",
+          "markdownDescription": "Enables the conversation_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the conversation_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-conversation-list",
+          "markdownDescription": "Enables the conversation_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the conversation_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-conversation-rename",
+          "markdownDescription": "Enables the conversation_rename command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the memory_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-memory-delete",
+          "markdownDescription": "Enables the memory_delete command without any pre-configured scope."
+        },
+        {
           "description": "Enables the memory_grant_answer command without any pre-configured scope.",
           "type": "string",
           "const": "allow-memory-grant-answer",
           "markdownDescription": "Enables the memory_grant_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the memory_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-memory-list",
+          "markdownDescription": "Enables the memory_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the memory_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-memory-save",
+          "markdownDescription": "Enables the memory_save command without any pre-configured scope."
         },
         {
           "description": "Enables the mode_state command without any pre-configured scope.",
@@ -219,6 +267,42 @@
           "markdownDescription": "Enables the permission_answer command without any pre-configured scope."
         },
         {
+          "description": "Enables the profile_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-profile-delete",
+          "markdownDescription": "Enables the profile_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the profile_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-profile-get",
+          "markdownDescription": "Enables the profile_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the profile_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-profile-set",
+          "markdownDescription": "Enables the profile_set command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the project_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-delete",
+          "markdownDescription": "Enables the project_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the project_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-list",
+          "markdownDescription": "Enables the project_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the project_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-save",
+          "markdownDescription": "Enables the project_save command without any pre-configured scope."
+        },
+        {
           "description": "Enables the settings_get command without any pre-configured scope.",
           "type": "string",
           "const": "allow-settings-get",
@@ -237,6 +321,12 @@
           "markdownDescription": "Enables the workdir_pick command without any pre-configured scope."
         },
         {
+          "description": "Denies the audit_recent command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-audit-recent",
+          "markdownDescription": "Denies the audit_recent command without any pre-configured scope."
+        },
+        {
           "description": "Denies the chat_cancel command without any pre-configured scope.",
           "type": "string",
           "const": "deny-chat-cancel",
@@ -249,10 +339,52 @@
           "markdownDescription": "Denies the chat_send command without any pre-configured scope."
         },
         {
+          "description": "Denies the conversation_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-conversation-delete",
+          "markdownDescription": "Denies the conversation_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the conversation_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-conversation-get",
+          "markdownDescription": "Denies the conversation_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the conversation_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-conversation-list",
+          "markdownDescription": "Denies the conversation_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the conversation_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-conversation-rename",
+          "markdownDescription": "Denies the conversation_rename command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the memory_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-memory-delete",
+          "markdownDescription": "Denies the memory_delete command without any pre-configured scope."
+        },
+        {
           "description": "Denies the memory_grant_answer command without any pre-configured scope.",
           "type": "string",
           "const": "deny-memory-grant-answer",
           "markdownDescription": "Denies the memory_grant_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the memory_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-memory-list",
+          "markdownDescription": "Denies the memory_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the memory_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-memory-save",
+          "markdownDescription": "Denies the memory_save command without any pre-configured scope."
         },
         {
           "description": "Denies the mode_state command without any pre-configured scope.",
@@ -277,6 +409,42 @@
           "type": "string",
           "const": "deny-permission-answer",
           "markdownDescription": "Denies the permission_answer command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the profile_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-profile-delete",
+          "markdownDescription": "Denies the profile_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the profile_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-profile-get",
+          "markdownDescription": "Denies the profile_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the profile_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-profile-set",
+          "markdownDescription": "Denies the profile_set command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the project_delete command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-delete",
+          "markdownDescription": "Denies the project_delete command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the project_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-list",
+          "markdownDescription": "Denies the project_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the project_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-save",
+          "markdownDescription": "Denies the project_save command without any pre-configured scope."
         },
         {
           "description": "Denies the settings_get command without any pre-configured scope.",

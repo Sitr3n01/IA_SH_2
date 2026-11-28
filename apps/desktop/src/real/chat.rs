@@ -1,4 +1,4 @@
-//! Modo chat: histórico enviado pela interface, resposta em streaming pelo edge.
+//! Modo chat: histórico lido do banco das conversas, resposta em streaming pelo edge.
 
 use std::sync::Arc;
 
@@ -75,6 +75,7 @@ pub(super) fn effort_label(effort: Effort) -> &'static str {
 pub(super) async fn run(
     inner: &Arc<Inner>,
     req: &ChatRequest,
+    prior: &[HistoryMessage],
     sink: &EventSink,
     cancel: &Notify,
 ) -> Result<Finish, String> {
@@ -92,7 +93,7 @@ pub(super) async fn run(
     let client = inner.env.client().map_err(|e| e.to_string())?;
     let known = inner.model_info(&req.model);
     let messages = fit_history(
-        &req.history,
+        prior,
         &req.text,
         known.as_ref().and_then(|m| m.context_length),
     );

@@ -1,8 +1,7 @@
 # Badge
 
-Uma ou duas palavras de estado ao lado de um nome: NOVO, LOCAL, DESATIVADO.
+Rótulo de 11px/1,43, peso 500, sem espaçamento extra entre letras. Padding 2px × 8px e raio 9999px.
 
-- Estilo `caption` (11px, 500, 0,02em), padding 2px × `space-2`, `radius-full`.
-- NOVO (`pg-badge--new`): fundo `accent`, texto `on-accent`. É o único selo colorido.
-- Os outros: fundo `sidebar`, texto `ink-muted`.
-- O consumidor fornece a palavra em maiúsculas. Não use selo para números que mudam; isso é `StatusPill` ou a contagem da `Sidebar`.
+- Neutro: contorno Warm Mist e texto Graphite.
+- NOVO: preenchimento Deep Teal com texto Parchment.
+- Evitar selos que não acrescentam informação.

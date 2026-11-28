@@ -18,10 +18,10 @@ use tokio::sync::Notify;
 use super::chat::effort_label;
 use super::pending::Pending;
 use super::sink::{ActiveSink, emit, next_id};
-use super::{Finish, Inner};
+use super::{Finish, Inner, lock};
 use crate::backend::{
-    ChatEvent, ChatRequest, Effort, EventSink, PermissionDecision, PermissionRequest, ToolEvent,
-    ToolStatus,
+    ChatEvent, ChatRequest, Effort, EventSink, HistoryMessage, HistoryRole, PermissionDecision,
+    PermissionRequest, ToolEvent, ToolStatus,
 };
 
 /// Teto de sessões de agente abertas ao mesmo tempo (cada uma é um processo).
@@ -31,6 +31,10 @@ const CANCEL_GRACE: Duration = Duration::from_secs(10);
 /// Janela de contexto assumida quando o servidor não informa.
 const DEFAULT_CONTEXT: u32 = 65_536;
 const DETAIL_MAX_CHARS: usize = 2000;
+/// Tamanho máximo do bloco de contexto reinjetado numa sessão nova (as mensagens mais recentes).
+const CONTEXT_MAX_CHARS: usize = 12_000;
+/// Tamanho máximo de cada mensagem dentro do bloco de contexto.
+const CONTEXT_MESSAGE_MAX_CHARS: usize = 3_000;
 
 pub fn engine_label(kind: EngineKind) -> &'static str {
     match kind {
@@ -95,6 +99,14 @@ impl Inner {
         self.registry.revoke(&entry.broker_id);
         self.grants.end_session(&entry.broker_id);
         let _ = entry.session.close().await;
+    }
+
+    /// Fecha a sessão de agente de uma conversa, se ela estiver guardada.
+    pub(super) async fn close_conversation_agent(&self, conversation: &str) {
+        let entry = self.agents.lock().await.take(conversation);
+        if let Some(entry) = entry {
+            self.close_entry(entry).await;
+        }
     }
 
     pub(super) async fn close_agents(&self) {
@@ -381,9 +393,9 @@ impl Inner {
         sink: &EventSink,
     ) -> Result<AgentEntry, String> {
         let endpoint = self.model_endpoint(kind, &key)?;
-        let user = settings
-            .claude_load_user_config
-            .then(ClaudeUserConfig::default_source_dir)
+        // A pasta de origem vem das dependências: só os testes a trocam por uma falsa.
+        let user = (kind == EngineKind::Claude && settings.claude_load_user_config)
+            .then(|| self.claude_user_dir.clone())
             .flatten()
             .map(ClaudeUserConfig::new);
         let command = engines::isolated_command_with(
@@ -459,6 +471,7 @@ impl Inner {
 pub(super) async fn run(
     inner: &Arc<Inner>,
     req: &ChatRequest,
+    prior: &[HistoryMessage],
     sink: &EventSink,
     cancel: &Notify,
 ) -> Result<Finish, String> {
@@ -512,7 +525,7 @@ pub(super) async fn run(
         settings: &settings,
         effort: agent_effort(inner.model_info(&model).as_ref(), req.effort),
     };
-    let result = turn(inner, req, sink, cancel, &target).await;
+    let result = turn(inner, req, prior, sink, cancel, &target).await;
     inner.active.clear();
     drop(lease);
     result
@@ -526,33 +539,99 @@ struct Target<'a> {
     effort: Option<String>,
 }
 
+/// O texto do primeiro prompt de uma sessão nova numa conversa que já tem mensagens guardadas:
+/// um bloco com as mais recentes (até [`CONTEXT_MAX_CHARS`]) e, depois, a mensagem nova. Sem
+/// mensagens anteriores, o texto vai como está.
+pub fn with_context(prior: &[HistoryMessage], text: &str) -> String {
+    if prior.is_empty() {
+        return text.to_owned();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0;
+    let mut omitted = false;
+    for message in prior.iter().rev() {
+        let who = match message.role {
+            HistoryRole::User => "Usuário",
+            HistoryRole::Assistant => "Assistente",
+        };
+        let mut body: String = message
+            .content
+            .chars()
+            .take(CONTEXT_MESSAGE_MAX_CHARS)
+            .collect();
+        if message.content.chars().count() > CONTEXT_MESSAGE_MAX_CHARS {
+            body.push('…');
+        }
+        let line = format!("{who}: {body}");
+        let cost = line.chars().count();
+        if used + cost > CONTEXT_MAX_CHARS && !lines.is_empty() {
+            omitted = true;
+            break;
+        }
+        used += cost;
+        lines.push(line);
+    }
+    lines.reverse();
+    let mut out = String::from(
+        "Contexto desta conversa até aqui:
+",
+    );
+    if omitted {
+        out.push_str(
+            "(As mensagens mais antigas foram omitidas.)
+",
+        );
+    }
+    out.push_str(&lines.join(
+        "
+",
+    ));
+    out.push_str(
+        "
+
+Nova mensagem:
+",
+    );
+    out.push_str(text);
+    out
+}
+
 async fn turn(
     inner: &Arc<Inner>,
     req: &ChatRequest,
+    prior: &[HistoryMessage],
     sink: &EventSink,
     cancel: &Notify,
     target: &Target<'_>,
 ) -> Result<Finish, String> {
     let wanted = session_key(target.kind, target);
     let existing = inner.agents.lock().await.take(&req.conversation_id);
-    let entry = match existing {
-        Some(entry) if entry.key == wanted => entry,
+    let (entry, fresh) = match existing {
+        Some(entry) if entry.key == wanted => (entry, false),
         stale => {
             if let Some(old) = stale {
                 inner.close_entry(old).await;
             }
             let start = inner.start_session(target.kind, wanted, target.settings, sink);
-            tokio::select! {
+            let started = tokio::select! {
                 biased;
                 _ = cancel.notified() => return Ok(Finish::Cancelled),
                 started = start => started?,
-            }
+            };
+            (started, true)
         }
+    };
+    // Sessão nova numa conversa antiga (app reaberto, sessão expulsa do teto ou chave mudada): o
+    // motor não conhece as mensagens guardadas, então o primeiro prompt as leva junto.
+    let prompt_text = if fresh {
+        with_context(prior, &req.text)
+    } else {
+        req.text.clone()
     };
 
     let mut cancelled = false;
     let result = {
-        let prompt = entry.session.prompt(&req.text);
+        let prompt = entry.session.prompt(&prompt_text);
         tokio::pin!(prompt);
         let mut deadline: Option<tokio::time::Instant> = None;
         loop {
@@ -583,7 +662,7 @@ async fn turn(
         }
         None => (Finish::Cancelled, false),
     };
-    if keep {
+    if keep && !lock(&inner.deleted).contains(&req.conversation_id) {
         let evicted = inner
             .agents
             .lock()
@@ -758,6 +837,44 @@ mod tests {
         assert_eq!(key(Some("low")), key(Some("low")));
         assert_ne!(key(Some("low")), key(Some("high")));
         assert_ne!(key(Some("low")), key(None));
+    }
+
+    fn said(role: HistoryRole, content: &str) -> HistoryMessage {
+        HistoryMessage {
+            role,
+            content: content.into(),
+        }
+    }
+
+    #[test]
+    fn context_is_added_only_when_there_is_history() {
+        assert_eq!(with_context(&[], "oi"), "oi");
+        let prior = [
+            said(HistoryRole::User, "pergunta"),
+            said(HistoryRole::Assistant, "resposta"),
+        ];
+        assert_eq!(
+            with_context(&prior, "agora"),
+            "Contexto desta conversa até aqui:\nUsuário: pergunta\nAssistente: resposta\n\nNova mensagem:\nagora"
+        );
+    }
+
+    #[test]
+    fn context_keeps_the_most_recent_messages_within_the_limit() {
+        let big = "y".repeat(CONTEXT_MESSAGE_MAX_CHARS);
+        let mut prior = vec![said(HistoryRole::User, "MUITO_ANTIGA")];
+        for _ in 0..6 {
+            prior.push(said(HistoryRole::Assistant, &big));
+        }
+        prior.push(said(HistoryRole::User, "ULTIMA"));
+        let text = with_context(&prior, "agora");
+        assert!(text.contains("ULTIMA"));
+        assert!(!text.contains("MUITO_ANTIGA"), "a mais antiga sai primeiro");
+        assert!(text.contains("As mensagens mais antigas foram omitidas."));
+        assert!(text.chars().count() < CONTEXT_MAX_CHARS + 600);
+        // uma mensagem gigante é cortada
+        let giant = [said(HistoryRole::Assistant, &"z".repeat(50_000))];
+        assert!(with_context(&giant, "x").chars().count() < CONTEXT_MESSAGE_MAX_CHARS + 200);
     }
 
     #[test]

@@ -1,28 +1,19 @@
 "use strict";
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#settings-dialog");
+/* As conversas entram em `routes` como "c-<id>" (conversas.js); aqui ficam só as telas fixas. */
 const routes = {
-  inicio: { view: "inicio", title: "Nova seção", context: "Espaço pessoal" },
-  conversa: { view: "conversa", title: "Pensar a interface do projeto", context: "Espaço pessoal" },
-  agente: { view: "agente", title: "Revisar o projeto IA_SH_2", context: "Projeto IA_SH_2", project: true },
-  plano: { view: "conversa", title: "Um plano para a próxima versão", context: "Projeto IA_SH_2", project: true,
-    question: "Como podemos organizar a próxima versão do IA_SH_2?",
-    answer: "Podemos organizar o trabalho em três etapas: consolidar a interface, conectar os fluxos ao ambiente local e validar o uso com um projeto real. Esta conversa reúne as decisões e os próximos passos do IA_SH_2." },
-  referencias: { view: "conversa", title: "Organizar minhas referências", context: "Espaço pessoal",
-    question: "Me ajude a organizar minhas referências.",
-    answer: "Podemos reunir suas referências por assunto, registrar a ideia central de cada uma e indicar como elas se relacionam. Adicione uma referência ou descreva o tema que você quer explorar." },
-  motores: { view: "conversa", title: "Comparar os motores de agente", context: "Espaço pessoal",
-    question: "O que devo observar ao comparar motores de agente?",
-    answer: "Podemos comparar a clareza das propostas, o controle sobre as ações, o tratamento de falhas e a integração com o projeto. Esta é uma conversa ilustrativa; nenhum motor foi executado ou medido nesta prévia." },
+  inicio: { view: "inicio", title: "Nova conversa", context: "Espaço pessoal" },
   memoria: { view: "memoria", title: "Sua memória", context: "Espaço pessoal" }
 };
 let activeRoute = "inicio";
 let focusHomeOnShow = false;
 const conversationDrafts = new Map();
 const thread = document.querySelector("#chat-messages");
-const threadTemplate = thread.cloneNode(true);
-const conversationThreads = new Map();
-let mountedThread = "conversa";
+const agentStack = document.querySelector(".activity-stack");
+const threadCache = new Map(); // rota -> nós das mensagens (guardados enquanto a conversa não está na tela)
+let mountedRoute = null;       // rota cujas mensagens estão nos contêineres agora
+let conversationLoader = () => {}; // conversas.js troca por quem lê o histórico guardado
 const homeInput = document.querySelector("#home-input");
 const threadInput = document.querySelector("#thread-input");
 let mode = "Chat";
@@ -41,48 +32,64 @@ function closeNavigation() {
   document.querySelector("#nav-scrim").hidden = true;
   document.querySelector("#open-nav").setAttribute("aria-expanded", "false");
 }
-function renderConversation(route) {
-  if (mountedThread === route) return;
-  conversationThreads.set(mountedThread, [...thread.childNodes]);
-  if (!conversationThreads.has(route)) {
-    const sample = threadTemplate.cloneNode(true);
-    sample.querySelector(".pg-msg--user p").textContent = routes[route].question;
-    const assistant = sample.querySelector(".pg-msg:not(.pg-msg--user)");
-    const heading = assistant.querySelector(".assistant-heading");
-    const actions = assistant.querySelector(".message-actions");
-    const answer = document.createElement("p"); answer.textContent = routes[route].answer;
-    assistant.replaceChildren(heading, answer, actions);
-    conversationThreads.set(route, [...sample.childNodes]);
-  }
-  thread.replaceChildren(...conversationThreads.get(route));
-  mountedThread = route;
+/* As mensagens do chat ficam em #chat-messages; as do agente, antes da pilha de atividade. */
+function threadNodes(view) {
+  return view === "agente" ? [...document.querySelectorAll(".agent > .pg-msg")] : [...thread.childNodes];
 }
-function expandProject(expanded) {
-  document.querySelector("#project-info").setAttribute("aria-expanded", String(expanded));
-  document.querySelector("#project-conversations").hidden = !expanded;
+function clearThreads() {
+  thread.replaceChildren();
+  document.querySelectorAll(".agent > .pg-msg").forEach(node => node.remove());
+}
+function placeNodes(view, nodes) {
+  if (view === "agente") agentStack.before(...nodes); else thread.append(...nodes);
+}
+/** Coloca na tela as mensagens da conversa `route` e guarda as da que estava antes. */
+function mountThread(route) {
+  if (mountedRoute === route) return;
+  if (mountedRoute && routes[mountedRoute]) threadCache.set(mountedRoute, threadNodes(routes[mountedRoute].view));
+  clearThreads();
+  mountedRoute = route;
+  placeNodes(routes[route].view, threadCache.get(route) || []);
+  threadCache.delete(route);
+}
+/** Esquece a conversa (apagada): rota, mensagens guardadas e, se estiver na tela, o que ela mostra. */
+function forgetThread(route) {
+  threadCache.delete(route);
+  conversationDrafts.delete(route);
+  if (mountedRoute === route) { clearThreads(); mountedRoute = null; }
+  delete routes[route];
+}
+function markCurrentRoute() {
+  document.querySelectorAll("[data-chat-route]").forEach(link => {
+    if (link.dataset.chatRoute === activeRoute) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
 }
 function show(route) {
   if (!Object.hasOwn(routes, route)) route = "inicio";
   if (route !== activeRoute) {
-    if (["conversa", "agente"].includes(routes[activeRoute].view)) conversationDrafts.set(activeRoute, threadInput.value);
+    if (routes[activeRoute] && ["conversa", "agente"].includes(routes[activeRoute].view)) conversationDrafts.set(activeRoute, threadInput.value);
     threadInput.value = conversationDrafts.get(route) || "";
   }
   activeRoute = route;
-  const { view, title, context, project } = routes[route];
+  const { view, title } = routes[route];
   app.dataset.view = view;
   document.querySelectorAll(".view").forEach(el => { el.hidden = el.dataset.view !== view; });
   document.querySelector("#page-title").textContent = title;
-  document.querySelector("#page-context").textContent = context;
-  document.querySelectorAll("[data-chat-route]").forEach(link => {
-    if (link.dataset.chatRoute === route) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
-  });
-  document.querySelector("#project-info").dataset.current = String(Boolean(project));
-  if (project) expandProject(true);
-  if (view === "conversa") renderConversation(route);
+  markCurrentRoute();
+  if (view === "conversa" || view === "agente") {
+    mountThread(route);
+    if (!routes[route].loaded) conversationLoader(route);
+  }
   document.querySelector("#conversation-footer").hidden = !["agente", "conversa"].includes(view);
   if (view === "agente" || view === "conversa") setMode(view === "agente" ? "Agente" : "Chat");
   threadInput.placeholder = view === "agente" ? "Acrescente uma instrução para o agente" : "Continue a conversa";
+  // o modo é o da conversa: só o início escolhe o modo
+  document.querySelectorAll("#thread-mode").forEach(chip => {
+    const locked = view === "conversa" || view === "agente";
+    chip.disabled = locked;
+    chip.title = locked ? "O modo é definido ao iniciar a conversa." : "";
+  });
   closeNavigation();
   document.querySelector("#scroll-area").scrollTop = 0;
   updateForms();
@@ -98,30 +105,52 @@ function updateForms() {
 }
 function setMode(value) {
   mode = value;
-  document.querySelectorAll("[data-composer-mode]").forEach(group => { group.dataset.mode = value; });
+  document.querySelectorAll("[data-composer-mode]").forEach(trigger => {
+    trigger.dataset.mode = value;
+    trigger.querySelector(".mode-name").textContent = value;
+    trigger.setAttribute("aria-label", "Escolher modo: " + value);
+  });
   document.querySelectorAll("[data-mode-option]").forEach(option => {
     const selected = option.dataset.modeOption === value;
     option.setAttribute("aria-checked", String(selected));
-    option.tabIndex = selected ? 0 : -1;
+    option.tabIndex = -1;
   });
 }
 document.querySelectorAll("[data-mode-option]").forEach(option => {
-  option.addEventListener("click", () => setMode(option.dataset.modeOption));
-  option.addEventListener("keydown", event => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    setMode(event.key === "Home" ? "Chat" : event.key === "End" ? "Agente" : mode === "Chat" ? "Agente" : "Chat");
-    option.closest("[data-composer-mode]").querySelector('[data-mode-option="' + mode + '"]').focus();
+  option.addEventListener("click", () => {
+    setMode(option.dataset.modeOption);
+    closeComposerMenu("#mode-menu");
   });
 });
 function positionMenu(menu, trigger) {
+  if (menu.id === "resources-menu") {
+    const glass = trigger.closest(".ahri-dock");
+    // O formulário não anima: a escala de entrada do vidro não desloca o painel.
+    const composer = glass.closest(".ahri-composer").getBoundingClientRect();
+    const dock = { left: composer.left, top: composer.top, width: composer.width,
+      bottom: composer.top + glass.offsetHeight };
+    const gap = 8;
+    const edge = 8;
+    menu.style.width = dock.width + "px";
+    menu.style.maxHeight = (innerHeight - edge * 2) + "px";
+    menu.dataset.compact = String(dock.width < 560);
+    const naturalHeight = menu.getBoundingClientRect().height;
+    const above = Math.max(0, dock.top - gap - edge);
+    const below = Math.max(0, innerHeight - dock.bottom - gap - edge);
+    const opensBelow = below >= naturalHeight || below > above;
+    menu.style.maxHeight = (opensBelow ? below : above) + "px";
+    const height = menu.getBoundingClientRect().height;
+    menu.style.left = dock.left + "px";
+    menu.style.top = (opensBelow ? dock.bottom + gap : dock.top - gap - height) + "px";
+    return;
+  }
   const anchor = trigger.getBoundingClientRect();
   const bounds = menu.getBoundingClientRect();
   const below = anchor.bottom + 8;
   let top = below + bounds.height <= innerHeight - 16 ? below : Math.max(16, anchor.top - bounds.height - 8);
   let left = menu.dataset.align === "end" ? anchor.right - bounds.width : anchor.left;
-  if (menu.id === "effort-menu") {
-    const parent = document.querySelector("#model-menu").getBoundingClientRect();
+  if (["effort-menu", "appearance-menu"].includes(menu.id)) {
+    const parent = trigger.closest(".composer-menu").getBoundingClientRect();
     const rightFits = parent.right + 8 + bounds.width <= innerWidth - 16;
     const leftFits = parent.left - bounds.width - 8 >= 16;
     menu.dataset.overlay = String(!rightFits && !leftFits);
@@ -161,10 +190,10 @@ document.querySelectorAll(".composer-menu").forEach(menu => {
   });
   menu.addEventListener("keydown", event => {
     if (event.target.closest(".composer-menu") !== menu) return;
-    if (event.key === "Escape" || (menu.id === "effort-menu" && event.key === "ArrowLeft")) {
+    if (event.key === "Escape" || (["effort-menu", "appearance-menu"].includes(menu.id) && event.key === "ArrowLeft")) {
       event.preventDefault(); event.stopPropagation(); menu.hidePopover(); menuInvokers.get(menu.id).focus(); return;
     }
-    if (event.key === "ArrowRight" && document.activeElement.id === "model-effort") {
+    if (event.key === "ArrowRight" && document.activeElement.getAttribute("aria-haspopup") === "menu") {
       event.preventDefault(); document.activeElement.click(); return;
     }
     const options = menuItems(menu);
@@ -182,6 +211,15 @@ function closeComposerMenu(menuId, triggerId) {
   menu.hidePopover();
   (triggerId ? document.querySelector(triggerId) : menuInvokers.get(menu.id)).focus();
 }
+document.querySelectorAll("[data-engine-option]").forEach(option => option.addEventListener("click", () => {
+  const select = document.querySelector("#engine-select");
+  const chosen = [...select.options].find(item => item.value === option.dataset.engineOption);
+  if (!chosen || chosen.disabled) return;
+  select.value = chosen.value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  closeComposerMenu("#engine-menu");
+}));
+
 document.querySelectorAll("[data-model-option]").forEach(option => option.addEventListener("click", () => {
   document.querySelector("#model-select").value = option.dataset.modelOption;
   syncEnvironment(); closeComposerMenu("#model-menu");
@@ -220,6 +258,13 @@ document.querySelectorAll("[data-resource]").forEach(item => {
 function closeComposerMenus() {
   [...document.querySelectorAll(".composer-menu:popover-open")].reverse().forEach(menu => { if (menu.matches(":popover-open")) menu.hidePopover(); });
 }
+
+document.querySelectorAll("[data-account-route]").forEach(button => button.addEventListener("click", () => {
+  closeComposerMenus();
+  navigate(button.dataset.accountRoute);
+  document.querySelector("#main").focus();
+}));
+document.querySelector("[data-theme-back]").addEventListener("click", () => closeComposerMenu("#appearance-menu"));
 document.querySelector("#scroll-area").addEventListener("scroll", closeComposerMenus);
 window.addEventListener("resize", closeComposerMenus);
 document.querySelectorAll("[data-new]").forEach(el => el.addEventListener("click", () => {
@@ -235,39 +280,22 @@ document.querySelectorAll(".pg-composer textarea").forEach(el => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing && (!ctrlEnter || event.ctrlKey || event.metaKey)) { event.preventDefault(); el.form.requestSubmit(); }
   });
 });
-function addMessage(text) {
-  const thread = document.querySelector("#chat-messages");
-  const user = document.createElement("article");
-  user.className = "pg-msg pg-msg--user";
-  const p = document.createElement("p"); p.textContent = text; user.append(p); thread.append(user);
-  const reply = document.createElement("article"); reply.className = "pg-msg";
-  const heading = document.querySelector("#chat-messages .assistant-heading").cloneNode(true);
-  heading.querySelector("span").textContent = document.querySelector("#model-select").value;
-  const answer = document.createElement("p");
-  const actions = document.querySelector("#chat-messages .message-actions").cloneNode(true);
-  reply.append(heading, answer, actions); thread.append(reply);
-  return answer;
-}
 document.querySelectorAll(".pg-composer").forEach(form => form.addEventListener("submit", event => {
   event.preventDefault();
   const input = form.querySelector("textarea"); const text = input.value.trim(); if (!text) return;
-  const agent = mode === "Agente";
-  if (agent) {
-    document.querySelector(".agent .pg-msg--user p").textContent = text;
-    resetPermission(); navigate("agente");
-    startRun({ mode: "agent", conversationId: activeRoute, text, target: document.querySelector(".agent .pg-msg:not(.pg-msg--user) p") });
-  } else {
-    const destination = routes[activeRoute].view === "conversa" ? activeRoute : "conversa";
-    renderConversation(destination); const answer = addMessage(text); navigate(destination);
-    startRun({ mode: "chat", conversationId: destination, text, target: answer });
-  }
+  if (activeRun) { toast("Espere a resposta terminar ou toque em Parar."); return; }
+  const sent = sendFromComposer(text);
+  if (!sent) return;
   input.value = ""; updateForms();
   if (attachment) toast("O arquivo é exibido apenas como anexo visual nesta prévia.");
   requestAnimationFrame(() => { const area = document.querySelector("#scroll-area"); area.scrollTop = area.scrollHeight; });
 }));
 function openSettings(section = "conta") {
-  settingsOpener = document.activeElement;
+  const focused = document.activeElement;
+  const menu = focused.closest(".composer-menu");
+  settingsOpener = menu ? menuInvokers.get(menu.id) || focused : focused;
   closeComposerMenus(); closeNavigation();
+  if (settingsOpener.getClientRects().length) settingsOpener.focus();
   settingsSearch.value = ""; filterSettings(); showSettings(section);
   dialog.showModal();
 }
@@ -279,17 +307,22 @@ document.querySelectorAll("[data-close]").forEach(el => el.addEventListener("cli
 dialog.addEventListener("click", event => { if (event.target === dialog) { const rect = dialog.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close(); } });
 function syncEnvironment() {
   const model = document.querySelector("#model-select").value;
-  const engine = document.querySelector("#engine-select").value;
+  const engineSelect = document.querySelector("#engine-select");
+  const engine = engineSelect.value;
+  document.querySelectorAll(".engine-name").forEach(el => { el.textContent = engine; });
+  document.querySelectorAll('[popovertarget="engine-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Escolher motor: " + engine));
+  document.querySelectorAll("[data-engine-option]").forEach(option => {
+    const source = [...engineSelect.options].find(item => item.value === option.dataset.engineOption);
+    option.setAttribute("aria-checked", String(Boolean(source && source.selected)));
+    option.setAttribute("aria-disabled", String(!source || source.disabled));
+  });
   document.querySelectorAll(".model-name").forEach(el => { el.textContent = model; });
   document.querySelectorAll('[popovertarget="model-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Escolher modelo: " + model));
   document.querySelectorAll("[data-model-option]").forEach(option => option.setAttribute("aria-checked", String(option.dataset.modelOption === model)));
   document.querySelector(".agent-heading .pg-badge").textContent = "Agente · " + engine;
-  document.querySelector(".agent .assistant-heading span").textContent = model;
-  document.querySelector(".permission-heading .pg-ask__who").textContent = engine + " · " + model + " · no projeto IA_SH_2";
 }
 document.querySelector("#model-select").addEventListener("change", syncEnvironment);
 document.querySelector("#engine-select").addEventListener("change", syncEnvironment);
-document.querySelector("#project-info").addEventListener("click", event => expandProject(event.currentTarget.getAttribute("aria-expanded") !== "true"));
 document.querySelector("#collapse-nav").addEventListener("click", () => {
   if (matchMedia("(max-width: 760px)").matches) { closeNavigation(); document.querySelector("#open-nav").focus(); }
   else { app.classList.add("nav-collapsed"); document.querySelector("#open-nav").focus(); }

@@ -8,24 +8,309 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::backend::{
-    Backend, ChatEvent, ChatRequest, DoneReason, Effort, EventSink, Holder, MemoryGrantAnswer,
-    MemoryGrantRequest, MemoryScope, ModeState, ModelInfo, PermissionAnswer, PermissionRequest,
-    RunMode, SendShortcut, Settings,
+    AuditItem, Backend, ChatEvent, ChatRequest, ConversationDetail, ConversationMessage,
+    ConversationSummary, DoneReason, Effort, EventSink, HistoryRole, Holder, MemoryDraft,
+    MemoryGrantAnswer, MemoryGrantRequest, MemoryNote, MemoryScope, ModeState, ModelInfo,
+    PermissionAnswer, PermissionRequest, ProfileFact, ProjectDraft, ProjectNote, RunMode,
+    SendShortcut, Settings, audit_limit, checked_title, conversation_limit, limits,
+    title_from_text,
 };
 
 const CHAT_ANSWER: &str = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui.";
 const AGENT_ANSWER: &str = "Vou conferir a organização do projeto e validar os testes. Antes de executar um comando, peço a sua permissão.";
 
+const DEMO_STAMP: &str = "2026-11-28T12:00:00.000Z";
+
+/// A memória pessoal de mentira: perfil, projetos e memórias só em RAM, mais uma auditoria fixa.
+struct DemoMemory {
+    profile: Vec<ProfileFact>,
+    projects: Vec<ProjectNote>,
+    memories: Vec<MemoryNote>,
+    next_id: i64,
+}
+
+impl DemoMemory {
+    fn new() -> Self {
+        let fact = |key: &str, value: &str| ProfileFact {
+            key: key.into(),
+            value: value.into(),
+        };
+        let project = |id, name: &str, summary: &str| ProjectNote {
+            id,
+            name: name.into(),
+            summary: summary.into(),
+            updated_at: DEMO_STAMP.into(),
+        };
+        let note = |id, project_id, title: &str, body: &str, tags: &str| MemoryNote {
+            id,
+            project_id,
+            title: title.into(),
+            body: body.into(),
+            tags: tags.into(),
+            created_at: DEMO_STAMP.into(),
+            updated_at: DEMO_STAMP.into(),
+        };
+        Self {
+            profile: vec![
+                fact("cidade", "Recife"),
+                fact("idioma", "Português do Brasil"),
+                fact("trabalho", "Escreve software no tempo livre"),
+            ],
+            projects: vec![
+                project(
+                    2,
+                    "Horta em casa",
+                    "Canteiros na varanda, com ervas e temperos.",
+                ),
+                project(
+                    1,
+                    "IA_SH_2",
+                    "App desktop para conversar com modelos locais e agentes.",
+                ),
+            ],
+            memories: vec![
+                note(
+                    3,
+                    Some(1),
+                    "Decisão sobre a interface",
+                    "A interface segue o visual Ahri: vidro e tons neutros.",
+                    "interface decisão",
+                ),
+                note(
+                    2,
+                    Some(2),
+                    "Mudas para comprar",
+                    "Manjericão, hortelã e cebolinha.",
+                    "horta lista",
+                ),
+                note(
+                    1,
+                    None,
+                    "Receita de bolo",
+                    "Bolo de limão com raspas e farinha integral.",
+                    "cozinha",
+                ),
+            ],
+            next_id: 4,
+        }
+    }
+
+    fn take_id(&mut self) -> i64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+}
+
+fn demo_audit() -> Vec<AuditItem> {
+    let row =
+        |id, at: &str, scope: &str, action: &str, query: &str, ids: &[&str], decision: &str| {
+            AuditItem {
+                id,
+                at: at.into(),
+                subject: "opencode/qwen-3.8".into(),
+                scope: scope.into(),
+                action: action.into(),
+                query: query.into(),
+                result_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+                decision: decision.into(),
+            }
+        };
+    vec![
+        row(
+            4,
+            "2026-11-28T14:21:09.000Z",
+            "profile",
+            "perfil_ler",
+            "",
+            &["cidade", "idioma"],
+            "allow_once",
+        ),
+        row(
+            3,
+            "2026-11-28T14:20:41.000Z",
+            "projects",
+            "projetos_listar",
+            "",
+            &[],
+            "deny",
+        ),
+        row(
+            2,
+            "2026-11-28T14:02:17.000Z",
+            "memories",
+            "memoria_buscar",
+            "bolo",
+            &["1"],
+            "allow_session",
+        ),
+        row(
+            1,
+            "2026-11-28T14:01:50.000Z",
+            "memories",
+            "memoria_buscar",
+            "interface",
+            &[],
+            "deny_timeout",
+        ),
+    ]
+}
+
+/// Uma conversa de mentira, só em RAM.
+struct DemoConversation {
+    summary: ConversationSummary,
+    messages: Vec<ConversationMessage>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// As conversas de exemplo, da mais recente para a mais antiga.
+fn demo_conversations() -> Vec<DemoConversation> {
+    let now = now_ms();
+    let make = |n: i64, id: &str, title: &str, mode: RunMode, question: &str, answer: &str| {
+        let at = now - n * 3_600_000;
+        DemoConversation {
+            summary: ConversationSummary {
+                id: id.into(),
+                title: title.into(),
+                mode,
+                engine: (mode == RunMode::Agent).then(|| "opencode".into()),
+                model: Some("qwen-3.8".into()),
+                created_at: at,
+                updated_at: at,
+            },
+            messages: vec![
+                ConversationMessage {
+                    role: HistoryRole::User,
+                    content: question.into(),
+                    created_at: at,
+                },
+                ConversationMessage {
+                    role: HistoryRole::Assistant,
+                    content: answer.into(),
+                    created_at: at,
+                },
+            ],
+        }
+    };
+    vec![
+        make(
+            1,
+            "demo-interface",
+            "Pensar a interface do projeto",
+            RunMode::Chat,
+            "Como podemos deixar a interface do projeto mais tranquila de usar?",
+            "Podemos trazer a atmosfera do Ahri para este espaço e manter a conversa no centro da experiência.",
+        ),
+        make(
+            2,
+            "demo-referencias",
+            "Organizar minhas referências",
+            RunMode::Chat,
+            "Me ajude a organizar minhas referências.",
+            "Podemos reunir suas referências por assunto e registrar a ideia central de cada uma.",
+        ),
+        make(
+            3,
+            "demo-motores",
+            "Comparar os motores de agente",
+            RunMode::Agent,
+            "Compare os motores de agente deste projeto.",
+            "Vou conferir a organização do projeto e comparar a clareza das propostas e o controle sobre as ações.",
+        ),
+    ]
+}
+
+fn gone(what: &str) -> String {
+    format!("{what} não existe mais.")
+}
+
+/// Agora em UTC, no formato do banco (`2026-11-28T14:21:09.000Z`).
+fn now_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // dias desde 1970 -> data civil (algoritmo de Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 /// Backend de demonstração, com estado só em memória.
 pub struct DemoBackend {
     settings: Mutex<Settings>,
     cancelled: Mutex<HashSet<String>>,
+    memory: Mutex<DemoMemory>,
+    conversations: Mutex<Vec<DemoConversation>>,
 }
 
 impl DemoBackend {
+    fn conversations(&self) -> Result<std::sync::MutexGuard<'_, Vec<DemoConversation>>, String> {
+        self.conversations.lock().map_err(|e| e.to_string())
+    }
+
+    /// Guarda a fala do usuário (criando a conversa, se é nova) ou a resposta.
+    fn record(&self, req: &ChatRequest, role: HistoryRole, content: &str) -> Result<(), String> {
+        let mut all = self.conversations()?;
+        let now = now_ms();
+        let at = match all.iter().position(|c| c.summary.id == req.conversation_id) {
+            Some(at) => at,
+            None => {
+                all.insert(
+                    0,
+                    DemoConversation {
+                        summary: ConversationSummary {
+                            id: req.conversation_id.clone(),
+                            title: title_from_text(content),
+                            mode: req.mode,
+                            engine: req.engine.clone(),
+                            model: Some(req.model.clone()),
+                            created_at: now,
+                            updated_at: now,
+                        },
+                        messages: Vec::new(),
+                    },
+                );
+                0
+            }
+        };
+        let mut conversation = all.remove(at);
+        conversation.summary.updated_at = now;
+        conversation.messages.push(ConversationMessage {
+            role,
+            content: content.to_owned(),
+            created_at: now,
+        });
+        all.insert(0, conversation);
+        Ok(())
+    }
+
+    fn memory(&self) -> Result<std::sync::MutexGuard<'_, DemoMemory>, String> {
+        self.memory.lock().map_err(|e| e.to_string())
+    }
+
     /// Cria o backend com as configurações padrão.
     pub fn new() -> Self {
         Self {
+            memory: Mutex::new(DemoMemory::new()),
+            conversations: Mutex::new(demo_conversations()),
             settings: Mutex::new(Settings {
                 nickname: "Usuário".into(),
                 full_name: String::new(),
@@ -87,18 +372,26 @@ impl Backend for DemoBackend {
 
     async fn chat_send(&self, req: ChatRequest, sink: EventSink) -> Result<(), String> {
         let agent = req.mode == RunMode::Agent;
+        self.record(&req, HistoryRole::User, &req.text)?;
         sink(ChatEvent::Started)?;
+        let mut reply = String::new();
         for word in (if agent { AGENT_ANSWER } else { CHAT_ANSWER }).split(' ') {
             if self.take_cancelled(&req.run_id) {
+                if !reply.trim().is_empty() {
+                    self.record(&req, HistoryRole::Assistant, reply.trim_end())?;
+                }
                 return sink(ChatEvent::Done {
                     reason: DoneReason::Cancelled,
                 });
             }
             tokio::time::sleep(Duration::from_millis(35)).await;
+            reply.push_str(word);
+            reply.push(' ');
             sink(ChatEvent::Delta {
                 text: format!("{word} "),
             })?;
         }
+        self.record(&req, HistoryRole::Assistant, reply.trim_end())?;
         if agent {
             sink(ChatEvent::PermissionRequest(PermissionRequest {
                 id: "demo-permission".into(),
@@ -144,6 +437,178 @@ impl Backend for DemoBackend {
     }
 
     async fn memory_grant_answer(&self, _answer: MemoryGrantAnswer) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn memory_list(&self) -> Result<Vec<MemoryNote>, String> {
+        Ok(self.memory()?.memories.clone())
+    }
+
+    async fn memory_save(&self, draft: MemoryDraft) -> Result<MemoryNote, String> {
+        let draft = draft.checked()?;
+        let mut mem = self.memory()?;
+        if let Some(project) = draft.project_id
+            && !mem.projects.iter().any(|p| p.id == project)
+        {
+            return Err(gone("Este projeto"));
+        }
+        let now = now_stamp();
+        let saved = match draft.id {
+            Some(id) => {
+                let slot = mem
+                    .memories
+                    .iter_mut()
+                    .find(|m| m.id == id)
+                    .ok_or_else(|| gone("Esta memória"))?;
+                slot.project_id = draft.project_id;
+                slot.title = draft.title;
+                slot.body = draft.body;
+                slot.tags = draft.tags;
+                slot.updated_at = now;
+                let saved = slot.clone();
+                // a mais recente fica no topo, como no banco
+                mem.memories.retain(|m| m.id != id);
+                mem.memories.insert(0, saved.clone());
+                saved
+            }
+            None => {
+                if mem.memories.len() >= limits::MEMORIES {
+                    return Err("Há memórias demais. Apague alguma antes de criar outra.".into());
+                }
+                let saved = MemoryNote {
+                    id: mem.take_id(),
+                    project_id: draft.project_id,
+                    title: draft.title,
+                    body: draft.body,
+                    tags: draft.tags,
+                    created_at: now.clone(),
+                    updated_at: now,
+                };
+                mem.memories.insert(0, saved.clone());
+                saved
+            }
+        };
+        Ok(saved)
+    }
+
+    async fn memory_delete(&self, id: i64) -> Result<(), String> {
+        self.memory()?.memories.retain(|m| m.id != id);
+        Ok(())
+    }
+
+    async fn project_list(&self) -> Result<Vec<ProjectNote>, String> {
+        Ok(self.memory()?.projects.clone())
+    }
+
+    async fn project_save(&self, draft: ProjectDraft) -> Result<ProjectNote, String> {
+        let draft = draft.checked()?;
+        let mut mem = self.memory()?;
+        let now = now_stamp();
+        let saved = match draft.id {
+            Some(id) => {
+                let slot = mem
+                    .projects
+                    .iter_mut()
+                    .find(|p| p.id == id)
+                    .ok_or_else(|| gone("Este projeto"))?;
+                slot.name = draft.name;
+                slot.summary = draft.summary;
+                slot.updated_at = now;
+                let saved = slot.clone();
+                mem.projects.retain(|p| p.id != id);
+                mem.projects.insert(0, saved.clone());
+                saved
+            }
+            None => {
+                if mem.projects.len() >= limits::PROJECTS {
+                    return Err("Há projetos demais. Apague algum antes de criar outro.".into());
+                }
+                let saved = ProjectNote {
+                    id: mem.take_id(),
+                    name: draft.name,
+                    summary: draft.summary,
+                    updated_at: now,
+                };
+                mem.projects.insert(0, saved.clone());
+                saved
+            }
+        };
+        Ok(saved)
+    }
+
+    async fn project_delete(&self, id: i64) -> Result<(), String> {
+        let mut mem = self.memory()?;
+        mem.projects.retain(|p| p.id != id);
+        for note in mem.memories.iter_mut().filter(|m| m.project_id == Some(id)) {
+            note.project_id = None;
+        }
+        Ok(())
+    }
+
+    async fn profile_get(&self) -> Result<Vec<ProfileFact>, String> {
+        let mut all = self.memory()?.profile.clone();
+        all.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(all)
+    }
+
+    async fn profile_set(&self, fact: ProfileFact) -> Result<ProfileFact, String> {
+        let fact = fact.checked()?;
+        let mut mem = self.memory()?;
+        if let Some(slot) = mem.profile.iter_mut().find(|f| f.key == fact.key) {
+            slot.value.clone_from(&fact.value);
+        } else if mem.profile.len() >= limits::PROFILE_ENTRIES {
+            return Err("O perfil já tem fatos demais. Apague algum antes de criar outro.".into());
+        } else {
+            mem.profile.push(fact.clone());
+        }
+        Ok(fact)
+    }
+
+    async fn profile_delete(&self, key: String) -> Result<(), String> {
+        self.memory()?.profile.retain(|f| f.key != key.trim());
+        Ok(())
+    }
+
+    async fn audit_recent(&self, limit: Option<usize>) -> Result<Vec<AuditItem>, String> {
+        Ok(demo_audit().into_iter().take(audit_limit(limit)).collect())
+    }
+
+    async fn conversation_list(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<ConversationSummary>, String> {
+        Ok(self
+            .conversations()?
+            .iter()
+            .take(conversation_limit(limit))
+            .map(|c| c.summary.clone())
+            .collect())
+    }
+
+    async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String> {
+        self.conversations()?
+            .iter()
+            .find(|c| c.summary.id == id)
+            .map(|c| ConversationDetail {
+                conversation: c.summary.clone(),
+                messages: c.messages.clone(),
+            })
+            .ok_or_else(|| gone("Esta conversa"))
+    }
+
+    async fn conversation_rename(&self, id: String, title: String) -> Result<String, String> {
+        let title = checked_title(&title)?;
+        let mut all = self.conversations()?;
+        let found = all
+            .iter_mut()
+            .find(|c| c.summary.id == id)
+            .ok_or_else(|| gone("Esta conversa"))?;
+        found.summary.title.clone_from(&title);
+        Ok(title)
+    }
+
+    async fn conversation_delete(&self, id: String) -> Result<(), String> {
+        self.conversations()?.retain(|c| c.summary.id != id);
         Ok(())
     }
 }
@@ -214,5 +679,69 @@ mod tests {
                 reason: DoneReason::Cancelled
             })
         ));
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_demo_memory_can_be_edited_in_ram() {
+        let b = DemoBackend::new();
+        let before = b.memory_list().await.unwrap().len();
+        let made = b
+            .memory_save(MemoryDraft {
+                title: "Nova".into(),
+                ..MemoryDraft::default()
+            })
+            .await
+            .unwrap();
+        assert!(made.updated_at.ends_with('Z') && made.id > 3);
+        let list = b.memory_list().await.unwrap();
+        assert_eq!((list.len(), list[0].id), (before + 1, made.id));
+        b.memory_delete(made.id).await.unwrap();
+        assert_eq!(b.memory_list().await.unwrap().len(), before);
+        assert!(
+            b.memory_save(MemoryDraft {
+                id: Some(made.id),
+                title: "x".into(),
+                ..MemoryDraft::default()
+            })
+            .await
+            .is_err()
+        );
+
+        b.profile_set(ProfileFact {
+            key: "a".into(),
+            value: "1".into(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(b.profile_get().await.unwrap()[0].key, "a");
+        b.profile_delete("a".into()).await.unwrap();
+        assert!(b.profile_get().await.unwrap().iter().all(|f| f.key != "a"));
+
+        let project = b.project_list().await.unwrap()[0].id;
+        b.project_delete(project).await.unwrap();
+        assert!(
+            b.memory_list()
+                .await
+                .unwrap()
+                .iter()
+                .all(|m| m.project_id != Some(project))
+        );
+        let audit = b.audit_recent(None).await.unwrap();
+        assert!(
+            audit.iter().any(|r| r.decision == "deny")
+                && audit.iter().any(|r| !r.result_ids.is_empty())
+        );
+    }
+
+    #[test]
+    fn the_clock_formats_like_the_database() {
+        let s = now_stamp();
+        assert_eq!(s.len(), "2026-11-28T14:21:09.000Z".len(), "{s}");
+        assert!(s.starts_with("20") && s.ends_with(".000Z"), "{s}");
     }
 }

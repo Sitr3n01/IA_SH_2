@@ -1,10 +1,9 @@
 # Message
 
-Uma mensagem da conversa: a da pessoa num balão discreto à direita, a do modelo em texto corrido sobre o fundo.
+Texto de 16px/1,43, peso 400, em Ink, em coluna de leitura de até 640px. Respostas usam o canvas aberto; mensagem do usuário usa Soft Paper, borda fina e raio de 16px.
 
-- Pessoa (`pg-msg--user`): fundo `sidebar`, `radius-lg`, padding `space-3` × `space-4`, até 80% da coluna, alinhada à direita.
-- Modelo: sem fundo, texto em `body-lg` (`ink`), largura da coluna até `content-max`. Entre mensagens, `space-8`.
-- Citações (`pg-cite`): pílula de 18px com o número em `caption` (`ink-muted`), borda `line`. Código em linha: `mono` com fundo `canvas-raised`.
-- Links: `ink` com sublinhado em `control-edge`, nunca no acento.
-- Metadados (`pg-msg__meta`, estilo `small`, `ink-muted`): modelo, velocidade, contexto usado. Mostre-os sempre: o modelo local muda, e a pessoa precisa saber qual respondeu.
-- O consumidor fornece o texto em markdown já renderizado, as citações e os metadados.
+- Metadados de 12px em Graphite.
+- Código de 14px em monospace; a interface restante usa Segoe UI local, definida em `font-interface`, com fallback de sistema.
+- Links Ink sublinhados; citações em pílulas neutras.
+- Hierarquia por espaço e cor, com peso 500 somente quando necessário.
+- Respostas ilustrativas são identificadas na prévia; não indicam conexão com o modelo.

@@ -1,10 +1,9 @@
 # Button
 
-O botão fantasma é o padrão; o botão cheio (`ink`) marca a ação principal da vista, uma por vez.
+Botões de 14px/1,43, pesos 400 ou 500, raio `radius-buttons` (6px), padding de 8px × 12px e altura mínima de 40px. Botões de ícone ocupam 40 × 40px, com ícone de 16px.
 
-- **Fantasma** (padrão): fundo transparente, texto `ink-muted`, borda `line`, `radius-sm`, padding `space-2` × `space-3`, estilo `body`. É para ações secundárias e controles de navegação.
-- **Cheio** (`pg-btn--filled`): fundo `ink`, texto `on-ink`, `radius-md`, estilo `body-medium`. Enviar, Permitir uma vez, Salvar. No máximo um por vista.
-- **Perigo** (`pg-btn--danger`): fundo `danger`, texto `on-danger`. Só na confirmação de algo que não se desfaz, e o rótulo diz o quê ("Apagar 3 arquivos"), nunca só "OK".
-- **Desativado**: texto `ink-faint`. Diga ao lado por que está desativado quando não for óbvio.
-- O consumidor fornece o rótulo (verbo primeiro) e, opcionalmente, um ícone de 16px à esquerda.
-- Não use o acento como fundo de botão: `accent` é estado (o que está ativo), não ação.
+- Fantasma: transparente, texto Graphite, borda de 1px Warm Mist.
+- Preenchido: Ink com texto Parchment. Hover em Pure Black.
+- Ação destrutiva usa a mesma paleta; o verbo e o contexto explicam o risco. A classe legada `pg-btn--danger` não adiciona outra cor.
+- Desativado usa Ash e o atributo nativo `disabled`.
+- Foco visível em Ink. Botões de ícone precisam de nome acessível.

@@ -3,8 +3,8 @@
 Uso: python -I design/pergaminho/build_tokens.py
 Saída: design/pergaminho/tokens.css. Não edite o .css à mão: edite tokens.json e rode de novo.
 
-Tema claro em :root; escuro em @media (prefers-color-scheme: dark) quando não há
-data-theme="light", e de novo em [data-theme="dark"], para o seletor de tema vencer nos dois sentidos.
+Tema claro em :root. Aliases preservam os nomes dos componentes e expõem
+os tokens da referência. Não há paleta escura inventada.
 """
 
 import json
@@ -35,6 +35,8 @@ def main():
 
     out = ["/* Pergaminho — generated from tokens.json (build_tokens.py) */", ":root {"]
     out += themed(colors, first, first) + themed(shadows, first, first)
+    for name, value in t.get("aliases", {}).items():
+        out.append(f"  --{name}: {value};")
     for family in OTHER_FAMILIES:
         for tok in t.get(family, {}).get("tokens", []):
             out.append(f"  --{tok['name']}: {tok['value']};")

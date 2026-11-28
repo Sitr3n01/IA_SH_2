@@ -1,10 +1,11 @@
 # PermissionRequest
 
-O pedido do agente para editar, rodar um comando ou acessar a rede: o app nunca aprova sozinho.
+Pedido explícito de ação, em Soft Paper, borda Warm Mist de 1px, raio de 16px e padding de 16px.
 
-- Fundo `canvas-raised`, borda `control-edge` (precisa ser vista), `radius-lg`, padding `space-4`, filhos a `space-3`.
-- Título (`body-medium`, `ink`) com o ícone do tipo; abaixo, quem pede (motor, modelo, pasta) em `small`, `ink-muted`.
-- O que vai acontecer, por inteiro: o comando ou o diff em `mono`, numa caixa `canvas` com borda `line`. Nunca resuma nem corte o comando.
-- Se a ação apaga, sobrescreve, sai do workspace ou acessa a rede, uma faixa `pg-ask__risk` (`danger-soft`, ícone em `danger`) explica em palavras.
-- Escolhas, nesta ordem e com estes rótulos: **Permitir uma vez** (cheio), **Sempre para este comando** (fantasma, só quando o motor oferecer), **Negar** (fantasma). Não ponha foco automático em Permitir: Enter não aprova.
-- O consumidor fornece o pedido do motor (tipo, título, conteúdo, opções do ACP) e devolve a opção escolhida pelo `kind`, nunca pela posição.
+- Título de 14px, peso 500, ícone do tipo de ação; motor, modelo e pasta em 12px Graphite.
+- Exibir o comando ou diff completo em área Parchment de 14px monospace, sem truncar o conteúdo.
+- Riscos são explicados em palavras com ícone e contorno neutro, sem acrescentar cores.
+- Escolhas principais: Permitir uma vez (Ink) e Negar. Opções de autorização ficam em uma expansão secundária, com comando, projeto, motor e duração explícitos. A prévia oferece somente uma regra ilustrativa até fechar a aba, com revogação; não persiste autorização.
+- Sem foco automático em Permitir. Enter fora de um controle de autorização não aprova a ação.
+- O app deve devolver o identificador da opção fornecida pelo motor, não sua posição.
+- Na prévia, escolhas alteram apenas a apresentação. Não executam comandos nem concedem autorização real.

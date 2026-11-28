@@ -307,6 +307,38 @@ impl MemoryStore {
         read_memory(&self.conn(), id, usize::MAX)
     }
 
+    /// As memórias mais recentes primeiro, com o corpo inteiro (para a lista do app; a ponte
+    /// usa a busca e [`MemoryStore::get_memory`], que cortam o texto). `limit` máximo 1000.
+    pub fn list_memories(&self, limit: usize) -> Result<Vec<Memory>, Error> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, project_id, title, body, tags, created_at, updated_at
+             FROM memories ORDER BY updated_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map([limit.min(1000) as i64], |r| {
+                Ok(Memory {
+                    id: r.get(0)?,
+                    project_id: r.get(1)?,
+                    title: r.get(2)?,
+                    body: r.get(3)?,
+                    tags: r.get(4)?,
+                    created_at: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Quantas memórias existem.
+    pub fn count_memories(&self) -> Result<usize, Error> {
+        let n: i64 = self
+            .conn()
+            .query_row("SELECT COUNT(*) FROM memories", [], |r| r.get(0))?;
+        Ok(n as usize)
+    }
+
     /// Grava um registro de auditoria e devolve o id. Campos longos são cortados.
     pub fn audit_log(&self, e: &AuditEntry) -> Result<i64, Error> {
         let cut = |s: &str| truncate(s, MAX_AUDIT_FIELD_CHARS);
@@ -772,6 +804,25 @@ mod tests {
         s.delete_project(p).unwrap();
         assert_eq!(s.get_memory(m).unwrap().unwrap().project_id, None);
         assert!(s.list_projects().unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_memories_is_newest_first_whole_and_counted() {
+        let s = store();
+        assert!(s.list_memories(10).unwrap().is_empty());
+        assert_eq!(s.count_memories().unwrap(), 0);
+        let long = "é".repeat(MAX_BODY_CHARS + 10);
+        let a = s.add_memory(&mem("a", &long, "x")).unwrap();
+        let b = s.add_memory(&mem("b", "corpo", "")).unwrap();
+        let all = s.list_memories(10).unwrap();
+        assert_eq!(all.iter().map(|m| m.id).collect::<Vec<_>>(), [b, a]);
+        assert_eq!(
+            all[1].body.chars().count(),
+            MAX_BODY_CHARS + 10,
+            "sem corte"
+        );
+        assert_eq!(s.list_memories(1).unwrap().len(), 1);
+        assert_eq!(s.count_memories().unwrap(), 2);
     }
 
     #[test]

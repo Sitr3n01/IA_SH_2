@@ -1,9 +1,8 @@
 # ToolCall
 
-Uma ação do agente na linha do tempo: o que ele fez ou está fazendo, de que tipo e como terminou.
+Atividade do agente com borda Warm Mist de 1px, Soft Paper, raio de 16px e sem sombra.
 
-- Fundo `canvas-raised`, borda `line`, `radius-lg`. Cabeçalho com padding `space-3` × `space-4`: ícone do tipo (ler, editar, terminal), título em `mono` e o estado à direita.
-- Estados, sempre com ícone e palavra: Em andamento (`ink-muted`), Concluída (`ink-muted` com visto), Falhou (`danger` com ×). Não há verde.
-- Corpo opcional, separado por `line`: diff ou saída do comando em `mono`, rolando na horizontal dentro do bloco. No diff, adição em fundo `accent-soft` e remoção em `danger-soft`, sempre com o texto em `ink` e o sinal + ou −.
-- O consumidor fornece o tipo, o título exato (o comando ou o caminho) e o estado vindos do motor, e o corpo quando houver.
-- Bloco recolhido por padrão quando concluído; aberto quando falhou.
+- Cabeçalho: ícone monocromático, nome de 14px e estado de 12px em palavras.
+- Detalhes em comando ou diff de 14px monospace, com rolagem horizontal quando necessário.
+- Diff neutro: sinais +/−, remoção riscada e adição em Parchment. Não introduzir vermelho ou verde.
+- Na interface, elementos `details`/`summary` permitem expandir e recolher a atividade pelo teclado, com chevron indicando a expansão. Estados concluído, executando, falhou e aguardando você usam palavras e ícones próprios; movimento respeita a preferência de redução.

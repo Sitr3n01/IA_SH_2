@@ -3,8 +3,10 @@
 Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e os comandos. O que já existe está em [`RESULTADOS-FASE-2.md`](RESULTADOS-FASE-2.md). O backlog do servidor e da campanha com GPU fica em `C:\IA\IA_local_server\docs\plans\PROXIMOS-PASSOS-20261128.md`.
 
 ## Estado em 28/11
-- **Testes:** a fase 2 está pronta e verde contra o `mock-llm`. São 188 testes, clippy e fmt limpos. Nada rodou com GPU nem contra o servidor real.
-- **Commits:** nada da fase 2 foi commitado. O `main` tem 2 commits, e o repositório não tem remoto. Commit só quando o dono pedir.
+- **Testes (fim do dia 28/11):** `cargo test --workspace` passa com 286 testes, 0 falhas. Fica 1 ignorado (o teste de escrita do Hermes), e os 2 testes do Hermes são pulados porque ele está desativado. Clippy e fmt estão limpos. Os cards A1–A8, A11, A13 e A14 foram fechados contra o `mock-llm`.
+- **GPU e servidor real:** nada rodou com GPU. Uma única vez, por engano, uma instância do app consultou a lista de modelos e o status do servidor real, por uns 25 s, sem inferência. Veja a nota no A10.
+- **Commits:** a fase 2 e os cards de 28/11 estão no commit local `a8cda1c` do `main`, sem o `design/`. O repositório não tem remoto. Commit só quando o dono pedir.
+- **Atenção:** o `desktop` não compila nesse commit. Faltam as 2 linhas do A3 em `apps/desktop/src/real/mod.rs`, que serão aplicadas quando o design do Codex terminar.
 - **Pendente do dono em `design/`:** os ajustes de design feitos com o GPT (Pergaminho v2) também não foram commitados. Veja A9.
 
 ## Como pegar uma tarefa
@@ -54,7 +56,15 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A2. Empacotar o app com a ponte e os adaptadores
-- **Estado:** script escrito em 28/11. A montagem e a abertura do `dist/` ainda não foram verificadas, porque esperam o `desktop` compilar.
+- **Estado:** passo 1 feito em 28/11.
+  - O `scripts/empacotar.ps1` rodou e montou `dist/IA_SH_2/`, com 991 MB:
+    - `desktop.exe` release, com 19,8 MB;
+    - `central-mcp.exe`, com 5,4 MB;
+    - `modelos.toml`;
+    - `.tools`.
+  - O `dist/IA_SH_2/desktop.exe` abriu sem `IA_SH_CENTRAL_MCP` e sem `IA_SH_TOOLS`. Os dados ficaram numa pasta temporária, e o edge apontou para uma porta fechada. O processo ficou de pé, criou os bancos e o log saiu vazio.
+  - Pelo código, a ponte é achada ao lado do executável, e o `.tools`, na pasta dele.
+  - A janela não foi vista, porque o dono negou o acesso de tela ao executável empacotado.
 - **O que existe:** `scripts/empacotar.ps1`.
   - Compila em release `desktop` e `central-mcp`, respeitando `CARGO_TARGET_DIR`.
   - Monta `dist\IA_SH_2\` com `desktop.exe`, `central-mcp.exe`, `modelos.toml` e `.tools\`, que tem cerca de 1 GB.
@@ -77,7 +87,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** só para instalar o `tauri-cli` ou gerar um MSI.
 
 ## A3. Configurações: pasta de trabalho, skills do Claude e esforço
-- **Estado:** código escrito em 28/11. Faltam 2 linhas em `apps/desktop/src/real/mod.rs`, que esperam o OK do dono: `claude_load_user_config` em `settings_to_ui` e em `apply_ui`. Sem elas, o `desktop` não compila.
+- **Estado:** feito em 28/11. As 2 linhas de `real/mod.rs` entraram junto com a interface Ahri. O `cargo test -p desktop` tem 40 testes verdes, e o clippy está limpo.
 - **O que existe:**
   - O comando `workdir_pick` abre o diálogo nativo de pasta pela API Rust do `tauri-plugin-dialog` 2.7.3. A UI não ganhou nenhuma permissão `dialog:*`, só `allow-workdir-pick`.
   - O botão "Escolher…" fica ao lado do campo, que continua editável.
@@ -100,7 +110,23 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A4. Modo agente do Claude e do Codex pelo app completo
-- **Estado:** aberto.
+- **Estado:** feito em 28/11.
+- **O que mudou:**
+  - `Deps.claude_user_dir` diz de onde o Claude importa skills e hooks. Em produção é `~/.claude`. Nos testes é uma pasta falsa, com skill, hook, credencial e `bypassPermissions` de mentira.
+  - O app só importa essa configuração quando o motor é o Claude.
+- **Testes nos três motores, pelo `RealBackend`** (`apps/desktop/src/real/tests.rs`):
+  - reuso de sessão e histórico;
+  - rota e chave certas: Claude em `/v1/messages` com a chave do gateway, os outros com a de inferência;
+  - permitir uma vez e negar, com o arquivo escrito ou não;
+  - a permissão não passa para o turno seguinte, e um pedido sem resposta é negado quando o prazo acaba;
+  - memória liberada e negada pela ponte real, com auditoria.
+- **Só no Claude:** o interruptor ligado importa a pasta falsa, e nunca a real nem a credencial; desligado, não importa nada; trocá-lo troca a sessão.
+- **Só no Codex:** sem esforço vai `"none"`; com `reasoning`, vai o esforço pedido.
+- **Resultado:** `cargo test -p desktop` com 74 testes, junto com o A6, nenhum motor pulado. Não apareceu defeito no app.
+- **Ficou:**
+  - "permitir na sessão" fazendo o motor parar de perguntar;
+  - o esforço do Claude e do OpenCode conferido pelo app.
+- **Contexto original:**
 - **Objetivo:** os testes do `RealBackend` (`apps/desktop/src/real/tests.rs`) só cobrem o OpenCode. Pela sessão de motor (`apps/spike-acp/tests/session.rs`), o Claude e o Codex já passam.
 - **Arquivos:** `apps/desktop/src/real/{tests.rs,agent.rs}`.
 - **Pontos de atenção:**
@@ -127,7 +153,23 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A6. Tela de memória: perfil, projetos, memórias e auditoria
-- **Estado:** aberto. Depende de A3, porque mexe nos mesmos arquivos de UI.
+- **Estado:** feito em 28/11.
+- **Comandos**, cada um com uma permissão `allow-*`:
+  - memórias: `memory_list`, `memory_save` e `memory_delete`;
+  - projetos: `project_list`, `project_save` e `project_delete`;
+  - perfil: `profile_get`, `profile_set` e `profile_delete`;
+  - auditoria: `audit_recent`. Não existe comando que edite ou apague a auditoria.
+  - A validação fica num lugar só (`backend.rs`), com limites alinhados aos cortes da ponte.
+- **Tela:** é a página de memória da Ahri (`ui/memoria.js` e `memoria.css`).
+  - Abas Perfil, Projetos, Memórias e Auditoria, com busca. Apagar pede confirmação na própria linha.
+  - A auditoria mostra os itens entregues como lista. Ela nunca mostra o token nem o id de sessão.
+  - O fluxo de concessão continua igual.
+- **Testes:** 16 novos, entre eles o de ponta a ponta. Uma memória cadastrada pela tela é achada pelo OpenCode com `memoria_buscar`, e o `audit_recent` mostra a leitura com o id. O `memory` ganhou `list_memories` e `count_memories` (43 testes).
+- **Ficou:**
+  - Não há paginação: a lista vai até 1000 memórias.
+  - Uma chave do perfil não se renomeia: é preciso apagar e criar de novo.
+  - A tela foi conferida só no navegador, não no app Tauri.
+- **Contexto original:**
 - **Objetivo:** hoje a memória só existe pela API (`MemoryStore`). O dono precisa ver, criar, editar e apagar perfil, projetos e memórias, e consultar a auditoria (quem leu o quê e quando, e o que foi negado).
 - **Arquivos:**
   - `apps/desktop/src/{backend.rs,commands.rs,real/mod.rs,demo.rs}` com comandos novos: `memory_list`, `memory_save`, `memory_delete`, `profile_get`, `profile_set`, `audit_recent`;
@@ -142,7 +184,21 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A7. Guardar as conversas
-- **Estado:** parte 1 (o banco) feita em 28/11. A ligação com o app espera o `desktop` compilar e roda em sequência com o A6.
+- **Estado:** feito em 28/11, com o banco e a ligação. `cargo test -p desktop` passa com 89 testes, nenhum motor pulado, e clippy e fmt estão limpos.
+- **Ligação** (`apps/desktop/src/real/history.rs` e `ui/conversas.js`):
+  - **O que é gravado:** em `chat_send`, a fala do usuário antes de rodar. A resposta em `Completed`; o parcial não vazio em `Cancelled`; nada do assistente em erro. Raciocínio e ferramentas não entram.
+  - **Histórico do chat:** o backend real monta pelo banco e ignora o `history` da UI.
+  - **Agente:** uma sessão nova numa conversa com mensagens recebe, só no primeiro prompt, o bloco "Contexto desta conversa até aqui:", com as mensagens mais recentes que cabem em 12.000 caracteres.
+  - **Modo:** a conversa fica no modo em que nasceu.
+  - **Comandos:** `conversation_list`, `conversation_get`, `conversation_rename` e `conversation_delete`. O último também fecha a sessão de agente.
+  - **Barra lateral:** "Recentes" lista as conversas reais, e "Projetos" vem da memória. "Fixados" e as conversas de exemplo saíram, e o rodapé de prévia só aparece fora do Tauri.
+  - **Teste de separação:** um teste confere que o texto das conversas não aparece no `memoria.db`.
+- **Ficou:**
+  - a conversa não se liga a um projeto;
+  - não há busca nem fixar;
+  - ao reabrir uma conversa de agente, aparece só o texto, sem ferramentas e permissões do passado;
+  - o `session/load` do ACP não foi verificado.
+- **Conferência no app Tauri:** não houve. O "Spotifast", fixado por cima, impediu os cliques. O fluxo foi conferido no navegador pelo agente e pelos testes.
 - **O que existe:** `app_core::conversations::ConversationStore`, em `%APPDATA%\IA_SH_2\conversas.db`.
   - Recusa um arquivo chamado `memoria.db`.
   - Usa `foreign_keys`, `secure_delete` e `user_version = 1`.
@@ -154,6 +210,10 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - Comandos para a barra lateral listar, abrir, renomear e apagar conversas.
   - No chat, montar o histórico pelo banco e não mais pelo que a UI reenvia, sem duplicar a mensagem atual.
   - No agente, uma conversa antiga ganha sessão nova, que não conhece o histórico. É preciso reinjetar o contexto. O `session/load` do ACP não foi verificado.
+  - Tirar as sobras de demonstração da interface Ahri, que aparecem também no app real:
+    - as conversas fixas da barra lateral ("Pensar a interface do projeto", "Organizar minhas referências", "Comparar os motores de agente");
+    - o rodapé "Prévia Ahri · conteúdo de demonstração";
+    - o envio a partir de "Nova conversa", que hoje cai na conversa fixada de exemplo.
 - **Contexto original:**
 - **Objetivo:** hoje as conversas vivem só na aba (a UI reenvia o histórico). Elas precisam persistir entre aberturas do app, e a barra lateral precisa listar as recentes e os projetos de verdade.
 - **Arquivos:**
@@ -188,15 +248,33 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A9. Higiene do design antes de qualquer push
-- **Estado:** aberto. Precisa do dono.
-- **Itens:**
-  - `design/pergaminho/preview/painel.html` tem o nome completo do dono no formulário de configurações (a cópia em `apps/desktop/ui/` já usa um nome de exemplo).
+- **Estado:** quase feito em 28/11. A pedido do dono, o design entrou no commit:
+  - o Pergaminho v2;
+  - o `design/ahri/` (guia e 34 capturas) e o `docs/RESULTADOS-INTERFACE-AHRI.md`, trazidos do branch do Codex.
+  - O nome completo do dono no preview do Pergaminho foi trocado por "Usuário" antes do commit.
+  - Falta só o que é cosmético: o token `font-pplxsans`, que nada usa, e a porta 4317 citada no README do design.
+- **Interface definitiva (28/11):** é a "Ahri", feita pelo Codex no branch `codex/ahri-ui-preview-20261128`, na worktree `IA_SH_2-ahri-ui`.
+  - Ela entrou em `apps/desktop/ui/` por merge de três vias, arquivo por arquivo, sem `git merge`: base `ef8cec9`, `main` com o A3 e `275ac88`. Não houve conflito.
+  - Só as 3 imagens de `assets/ahri/` (3,8 MB) ficaram no branch, porque a interface ativa não as usa.
+  - Foi conferida no app Tauri, em modo de demonstração: WebView2 com a CSP do app, envio pela ponte IPC, temas claro e escuro, e o log sem erros.
+- **Pergaminho:** é o design system anterior. Fica no repositório como referência, mas o app usa a Ahri.
+- **Itens que faltam (cosméticos):**
   - O token `font-pplxsans` em `design/pergaminho/tokens.json` guarda o nome da fonte do Perplexity, mas nada o usa.
   - O README do design cita a porta 4317, enquanto a prévia configurada usa a 8765.
-- **Autorização:** sim. O dono decide e faz o commit do design.
+- **Autorização:** sim. O dono decide.
 
 ## A10. Medir o peso do app
-- **Estado:** aberto.
+- **Estado:** parcial em 28/11.
+- **Medido:** o app parado por 10 minutos (`dist/`, modo de demonstração).
+  - A memória em uso total fica estável em uns 395 MB, e a privada em uns 275 MB, em 7 processos.
+  - O processo do app fica em 30 MB, e o resto é do WebView2.
+  - A tabela e a recomendação estão em `docs/RESULTADOS-FASE-2.md`: não mexer no WebView2 agora.
+- **Falta:**
+  - Medir com conversa longa e com sessão de agente aberta. As duas precisam de interação na janela, e o acesso de tela foi negado ao executável empacotado e bloqueado por uma janela fixada por cima.
+  - Decidir depois se vale encerrar sessões de agente ociosas.
+  - O script de medição está em `scripts/medir-ram.ps1`.
+- **Nota (28/11):** numa tentativa de trazer a janela de teste para a frente, uma segunda instância do app abriu sem as pastas temporárias. Por uns 25 s, ela consultou a lista de modelos e o status do servidor real, sem inferência, e criou um `conversas.db` vazio em `%APPDATA%\IA_SH_2`. Para testes, o app só abre pelo terminal, com pastas temporárias.
+- **Contexto original:**
 - **Objetivo:** com o WebView2, o app soma ~361 MB de RAM, dos quais ~183 MB são privados. O processo do app é de 35 MB. Falta medir com o app ocioso por 10 min, com conversa longa e com sessão de agente aberta. Depois, avaliar opções do WebView2 (`additionalBrowserArgs` no `tauri.conf.json`) e se vale encerrar sessões de agente ociosas (hoje são até 3 por conversa, guardadas).
 - **Pronto quando:** existe uma tabela de medições em `docs/RESULTADOS-FASE-2.md` ou num relatório novo, com a recomendação.
 - **Autorização:** não. O servidor fica parado, e o app roda em modo real mostrando "servidor parado" ou em `IA_SH_DEMO=1`.

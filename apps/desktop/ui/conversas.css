@@ -1,0 +1,23 @@
+/* Conversas guardadas na barra lateral. Só tokens e classes da Ahri: nada de cor ou fonte nova. */
+.nav-list { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.nav-empty { margin: 0; padding: 6px 10px; font-size: 13px; line-height: 20px; color: var(--ink-faint); }
+.nav-list > .pg-nav__item { flex-shrink: 0; }
+
+.conv-row { position: relative; display: flex; align-items: center; min-width: 0; }
+.conv-row > .pg-nav__item { padding-right: 38px; }
+.conv-row .pg-nav__item .pg-icon { flex: none; width: 16px; height: 16px; }
+.conv-more { position: absolute; top: 50%; right: 4px; width: 28px; height: 28px; translate: 0 -50%; border-radius: 8px; opacity: 0; }
+.conv-row:hover .conv-more, .conv-row:focus-within .conv-more, .conv-more[aria-expanded="true"],
+.conv-row:has([aria-current="page"]) .conv-more { opacity: 1; }
+@media (hover: none), (max-width: 760px) { .conv-more { opacity: 1; } }
+
+.conv-rename { padding: 2px 4px; }
+.conv-rename__input { width: 100%; min-height: 36px; padding: 4px 10px; font-size: 14px; }
+.conv-confirm { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--nav-row-radius); background: var(--canvas-raised); }
+.conv-confirm__text { flex: 1 1 100%; color: var(--ink); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.conv-confirm .pg-btn { min-height: 30px; padding: 2px 12px; font-size: 13px; }
+
+/* O modo é o da conversa: o botão fica visível, mas parado. */
+.pg-chip:disabled { opacity: .55; }
+/* Quebras de linha das respostas (guardadas ou chegando em pedaços) aparecem como foram escritas. */
+.pg-msg > p { white-space: pre-wrap; }

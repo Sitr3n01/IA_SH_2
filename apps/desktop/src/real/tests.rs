@@ -8,8 +8,9 @@ use std::time::Duration;
 use app_core::arbiter::{ArbiterOptions, ServerGate};
 use async_trait::async_trait;
 use edge_client::{CredentialSource, EdgeError};
-use memory::Scope;
+use engines::EngineKind;
 use memory::broker::{Decision, GrantClient, GrantRequest, pipe_path};
+use memory::{NewMemory, Scope};
 use mock_llm::{ChatScript, MockConfig, MockModel, MockServer, Scenario};
 
 use super::{Deps, RealBackend};
@@ -31,7 +32,7 @@ impl CredentialSource for FakeKey {
 
 /// Gate falso: livre, ocupado por outro app ou servidor fora do ar.
 #[derive(Default)]
-struct FakeGate {
+pub(super) struct FakeGate {
     busy: Mutex<Option<String>>,
     down: Mutex<bool>,
 }
@@ -58,10 +59,10 @@ impl ServerGate for FakeGate {
 
 /// Registra os eventos de uma rodada e deixa o teste esperar por eles.
 #[derive(Clone, Default)]
-struct Events(Arc<Mutex<Vec<ChatEvent>>>);
+pub(super) struct Events(Arc<Mutex<Vec<ChatEvent>>>);
 
 impl Events {
-    fn sink(&self) -> EventSink {
+    pub(super) fn sink(&self) -> EventSink {
         let events = self.0.clone();
         Arc::new(move |event| {
             events.lock().unwrap().push(event);
@@ -79,11 +80,11 @@ impl Events {
         })
     }
 
-    fn all(&self) -> Vec<ChatEvent> {
+    pub(super) fn all(&self) -> Vec<ChatEvent> {
         self.0.lock().unwrap().clone()
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         self.all()
             .iter()
             .filter_map(|e| match e {
@@ -93,7 +94,7 @@ impl Events {
             .collect()
     }
 
-    async fn wait_for(&self, what: &str, check: impl Fn(&[ChatEvent]) -> bool) {
+    pub(super) async fn wait_for(&self, what: &str, check: impl Fn(&[ChatEvent]) -> bool) {
         for _ in 0..600 {
             if check(&self.all()) {
                 return;
@@ -106,14 +107,14 @@ impl Events {
         );
     }
 
-    fn done(&self) -> Option<DoneReason> {
+    pub(super) fn done(&self) -> Option<DoneReason> {
         self.all().iter().rev().find_map(|e| match e {
             ChatEvent::Done { reason } => Some(*reason),
             _ => None,
         })
     }
 
-    fn error(&self) -> Option<String> {
+    pub(super) fn error(&self) -> Option<String> {
         self.all().iter().find_map(|e| match e {
             ChatEvent::Error { message } => Some(message.clone()),
             _ => None,
@@ -123,12 +124,12 @@ impl Events {
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-struct Harness {
-    backend: RealBackend,
-    mock: MockServer,
-    gate: Arc<FakeGate>,
-    dir: tempfile::TempDir,
-    pipe: String,
+pub(super) struct Harness {
+    pub(super) backend: RealBackend,
+    pub(super) mock: MockServer,
+    pub(super) gate: Arc<FakeGate>,
+    pub(super) dir: tempfile::TempDir,
+    pub(super) pipe: String,
 }
 
 fn tools_dir() -> PathBuf {
@@ -137,7 +138,46 @@ fn tools_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tools"))
 }
 
-fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
+const USER_SKILL: &str = "zz-skill-unica";
+const USER_SKILL_DESC: &str = "ZZ_DESCRICAO_UNICA_7731 usada só neste teste";
+const USER_HOOK_MARKER: &str = "HOOK_RODOU_7731";
+
+/// A "pasta do usuário" falsa do Claude (skill, hook e uma credencial que não pode ser
+/// importada), dentro da pasta temporária do teste. Os testes nunca tocam o `~/.claude` real.
+fn fake_claude_user_dir(dir: &Path) -> PathBuf {
+    let user = dir.join("claude-user");
+    let skill = user.join("skills").join(USER_SKILL);
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!(
+            "---\nname: {USER_SKILL}\ndescription: {USER_SKILL_DESC}\n---\n\nCorpo da skill.\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(user.join(".credentials.json"), r#"{"claudeAiOauth":{}}"#).unwrap();
+    let marker = user_hook_marker(dir).to_string_lossy().replace('\\', "/");
+    let command =
+        format!("node -e \"require('fs').appendFileSync('{marker}','{USER_HOOK_MARKER}\\n')\"");
+    // `env` e `permissions` do usuário não podem vencer os do app.
+    let settings = serde_json::json!({
+        "hooks": {
+            "SessionStart": [{ "hooks": [{ "type": "command", "command": command }] }],
+            "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": command }] }],
+        },
+        "env": { "ANTHROPIC_BASE_URL": "http://127.0.0.1:9" },
+        "permissions": { "defaultMode": "bypassPermissions" },
+    });
+    std::fs::write(user.join("settings.json"), settings.to_string()).unwrap();
+    user
+}
+
+/// O arquivo que o hook da pasta falsa escreve (fora da pasta, para sobreviver à importação).
+fn user_hook_marker(dir: &Path) -> PathBuf {
+    dir.join("hook-marker.txt")
+}
+
+pub(super) fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
     let pipe = pipe_path(&format!(
         "ia-sh-2-desktop-test-{}-{}",
         std::process::id(),
@@ -155,6 +195,8 @@ fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
             gate: Some(gate),
             tools_dir: tools_dir(),
             central_mcp: None,
+            // nunca a pasta real do usuário: os hooks dela executariam
+            claude_user_dir: Some(fake_claude_user_dir(dir)),
             arbiter: ArbiterOptions {
                 recheck_interval: Duration::from_millis(50),
                 max_wait: None,
@@ -184,7 +226,16 @@ fn ui_settings(workdir: Option<&Path>) -> Settings {
 }
 
 /// Monta o backend apontado para o mock. As configurações do edge vão direto no arquivo.
-async fn harness(scenario: Scenario, workdir: Option<&Path>) -> Harness {
+pub(super) async fn harness(scenario: Scenario, workdir: Option<&Path>) -> Harness {
+    harness_with(scenario, workdir, |_| {}).await
+}
+
+/// Como [`harness`], deixando o teste ajustar as dependências (a ponte MCP da memória, os prazos).
+pub(super) async fn harness_with(
+    scenario: Scenario,
+    workdir: Option<&Path>,
+    tweak: impl FnOnce(&mut Deps),
+) -> Harness {
     let dir = tempfile::Builder::new()
         .prefix("ia_sh_2-desktop-")
         .tempdir()
@@ -198,7 +249,8 @@ async fn harness(scenario: Scenario, workdir: Option<&Path>) -> Harness {
     .await
     .unwrap();
     let gate = Arc::new(FakeGate::default());
-    let (deps, pipe) = deps(dir.path(), &gate);
+    let (mut deps, pipe) = deps(dir.path(), &gate);
+    tweak(&mut deps);
     std::fs::create_dir_all(&deps.data_dir).unwrap();
     // o id do mock só é liberado para o agente por este catálogo do usuário
     std::fs::write(
@@ -227,7 +279,7 @@ async fn harness(scenario: Scenario, workdir: Option<&Path>) -> Harness {
     }
 }
 
-fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
+pub(super) fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
     ChatRequest {
         run_id: run.into(),
         mode,
@@ -240,7 +292,7 @@ fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
     }
 }
 
-fn spawn_run(
+pub(super) fn spawn_run(
     backend: &RealBackend,
     req: ChatRequest,
     sink: EventSink,
@@ -249,7 +301,7 @@ fn spawn_run(
     tokio::spawn(async move { backend.chat_send(req, sink).await })
 }
 
-fn script(tokens: usize, delay_ms: u64, mock: &MockServer) {
+pub(super) fn script(tokens: usize, delay_ms: u64, mock: &MockServer) {
     mock.set_token_delay(Duration::from_millis(delay_ms));
     mock.set_chat_script(ChatScript {
         reasoning: vec!["pensando".into()],
@@ -386,6 +438,7 @@ async fn model_roles_filter_the_lists_and_validate_the_choice() {
         .unwrap();
     let events = Events::default();
     let mut req = request("r2", RunMode::Agent, "oi");
+    req.conversation_id = "c2".into(); // uma conversa guarda o modo em que começou
     req.model = "sem-regra".into();
     h.backend.chat_send(req, events.sink()).await.unwrap();
     assert!(events.error().unwrap().contains("não está liberado"));
@@ -470,7 +523,8 @@ async fn chat_streams_and_releases_the_lease() {
         "sem concorrência não há fila: {all:?}"
     );
 
-    // o histórico foi junto, na ordem, e a requisição identifica o app
+    // o histórico vem do banco (a conversa é nova), não do que a interface mandou; a requisição
+    // identifica o app
     let sent = h
         .mock
         .recorded()
@@ -483,8 +537,8 @@ async fn chat_streams_and_releases_the_lease() {
         .iter()
         .map(|m| m["role"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(roles, ["user", "assistant", "user"]);
-    assert_eq!(sent.body["messages"][2]["content"], "e agora?");
+    assert_eq!(roles, ["user"]);
+    assert_eq!(sent.body["messages"][0]["content"], "e agora?");
     let header = |name: &str| {
         sent.headers
             .iter()
@@ -872,27 +926,124 @@ async fn agent_mode_names_a_missing_workdir_and_a_disabled_engine() {
     }
 }
 
-fn opencode_available() -> bool {
-    let found = engines::opencode::locate_opencode().is_some();
+/// Gera, para cada motor, um teste `<nome>::{opencode,claude,codex}` que chama `<nome>(kind)`.
+/// Motor ausente = teste pulado, com aviso em `--nocapture`.
+macro_rules! per_engine {
+    ($name:ident) => {
+        mod $name {
+            #[tokio::test(flavor = "multi_thread")]
+            async fn opencode() {
+                super::$name(engines::EngineKind::OpenCode).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn claude() {
+                super::$name(engines::EngineKind::Claude).await;
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn codex() {
+                super::$name(engines::EngineKind::Codex).await;
+            }
+        }
+    };
+}
+
+pub(super) fn engine_available(kind: EngineKind) -> bool {
+    if !kind.enabled() {
+        eprintln!("{} desativado: teste do agente pulado", kind.id());
+        return false;
+    }
+    let found = engines::launch_command(kind, &tools_dir()).is_some();
     if !found {
-        eprintln!("OpenCode não instalado: teste do agente pulado");
+        eprintln!("{} não instalado: teste do agente pulado", kind.id());
     }
     found
 }
 
-#[tokio::test]
-async fn agent_turns_reuse_one_session_per_conversation_and_forward_text() {
-    if !opencode_available() {
-        return;
+pub(super) fn agent_request(run: &str, kind: EngineKind, text: &str) -> ChatRequest {
+    ChatRequest {
+        engine: Some(kind.id().into()),
+        ..request(run, RunMode::Agent, text)
     }
-    let work = tempfile::Builder::new()
+}
+
+pub(super) fn work_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
         .prefix("ia_sh_2-work-")
         .tempdir()
-        .unwrap();
+        .unwrap()
+}
+
+/// Requisições de agente (com ferramentas) que o motor mandou ao modelo. Ficam de fora a
+/// listagem de modelos do app, a contagem de tokens e as chamadas auxiliares do motor (título).
+pub(super) fn model_requests(mock: &MockServer) -> Vec<mock_llm::Recorded> {
+    mock.recorded()
+        .into_iter()
+        .filter(|r| {
+            r.wire.is_some_and(|w| {
+                !r.path.ends_with("count_tokens") && !mock_llm::tools_of(w, &r.body).is_empty()
+            })
+        })
+        .collect()
+}
+
+/// Cada motor fala com o edge pela sua rota e com a sua chave: o Claude pela rota Anthropic com
+/// a chave do gateway, os outros pelas rotas OpenAI com a chave de inferência.
+fn assert_route_and_key(kind: EngineKind, mock: &MockServer) {
+    let (suffix, key) = match kind {
+        EngineKind::Claude => ("/v1/messages", "gateway-de-teste"),
+        EngineKind::Codex => ("/responses", "segredo-de-teste"),
+        _ => ("/chat/completions", "segredo-de-teste"),
+    };
+    let requests: Vec<_> = model_requests(mock)
+        .into_iter()
+        .filter(|r| !r.path.ends_with("/count_tokens"))
+        .collect();
+    assert!(!requests.is_empty(), "{}: nenhuma requisição", kind.id());
+    for r in requests {
+        assert!(
+            r.path.ends_with(suffix),
+            "{}: rota inesperada {}",
+            kind.id(),
+            r.path
+        );
+        let header = |name: &str| {
+            r.headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let sent = header("x-api-key") == Some(key)
+            || header("authorization").is_some_and(|v| v == format!("Bearer {key}"));
+        assert!(sent, "{}: a requisição não levou a chave certa", kind.id());
+        assert!(
+            !format!("{:?}", r.headers).contains(if key == "gateway-de-teste" {
+                "segredo-de-teste"
+            } else {
+                "gateway-de-teste"
+            }),
+            "{}: a chave da outra rota vazou",
+            kind.id()
+        );
+    }
+}
+
+const MARK_ONE: &str = "MARCADOR_UM_4471";
+const MARK_TWO: &str = "MARCADOR_DOIS_4471";
+
+async fn agent_turns_reuse_one_session_per_conversation_and_forward_text(kind: EngineKind) {
+    if !engine_available(kind) {
+        return;
+    }
+    let work = work_dir();
     let h = harness(Scenario::Text, Some(work.path())).await;
     let events = Events::default();
     h.backend
-        .chat_send(request("r1", RunMode::Agent, "diga olá"), events.sink())
+        .chat_send(
+            agent_request("r1", kind, &format!("diga olá {MARK_ONE}")),
+            events.sink(),
+        )
         .await
         .unwrap();
     assert_eq!(events.error(), None);
@@ -915,11 +1066,19 @@ async fn agent_turns_reuse_one_session_per_conversation_and_forward_text() {
 
     let second = Events::default();
     h.backend
-        .chat_send(request("r2", RunMode::Agent, "de novo"), second.sink())
+        .chat_send(
+            agent_request("r2", kind, &format!("de novo {MARK_TWO}")),
+            second.sink(),
+        )
         .await
         .unwrap();
     assert_eq!(second.error(), None, "{:?}", second.all());
     assert_eq!(second.done(), Some(DoneReason::Completed));
+    assert!(
+        second.text().contains(mock_llm::TEXT_REPLY),
+        "{:?}",
+        second.all()
+    );
     assert!(
         !second
             .all()
@@ -928,20 +1087,40 @@ async fn agent_turns_reuse_one_session_per_conversation_and_forward_text() {
         "a sessão foi reaproveitada, não reaberta"
     );
     assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+
+    // a mesma sessão do motor: o último pedido ao modelo leva o histórico do primeiro turno
+    let sent = model_requests(&h.mock);
+    let first_body = sent.first().unwrap().body.to_string();
+    assert!(first_body.contains(MARK_ONE) && !first_body.contains(MARK_TWO));
+    let last_body = sent.last().unwrap().body.to_string();
+    assert!(
+        last_body.contains(MARK_ONE) && last_body.contains(MARK_TWO),
+        "{}: o segundo turno não trouxe o histórico do primeiro",
+        kind.id()
+    );
+    assert_route_and_key(kind, &h.mock);
+
     h.backend.shutdown().await;
     assert_eq!(h.backend.inner().agents.lock().await.len(), 0);
 }
+per_engine!(agent_turns_reuse_one_session_per_conversation_and_forward_text);
 
-async fn write_scenario(decision: PermissionDecision) -> (Events, PathBuf, tempfile::TempDir) {
-    let work = tempfile::Builder::new()
-        .prefix("ia_sh_2-work-")
-        .tempdir()
-        .unwrap();
-    let h = harness(Scenario::WriteFile, Some(work.path())).await;
-    let events = Events::default();
-    let backend = h.backend.clone();
-    let sink = events.sink_with(move |event| {
-        if let ChatEvent::PermissionRequest(request) = event {
+/// A "interface" do agente: responde aos pedidos de permissão com `decision` e aos de memória
+/// com as respostas da fila (fila vazia = ignora o pedido de memória).
+pub(super) fn responding_ui(
+    backend: &RealBackend,
+    events: &Events,
+    decision: PermissionDecision,
+    grants: Vec<Vec<MemoryScope>>,
+) -> EventSink {
+    let grants = Arc::new(Mutex::new(
+        grants
+            .into_iter()
+            .collect::<std::collections::VecDeque<_>>(),
+    ));
+    let backend = backend.clone();
+    events.sink_with(move |event| match event {
+        ChatEvent::PermissionRequest(request) => {
             let backend = backend.clone();
             let id = request.id.clone();
             tokio::spawn(async move {
@@ -954,9 +1133,56 @@ async fn write_scenario(decision: PermissionDecision) -> (Events, PathBuf, tempf
                     .unwrap();
             });
         }
-    });
+        ChatEvent::MemoryGrantRequest(request) => {
+            if let Some(scopes) = grants.lock().unwrap().pop_front() {
+                let backend = backend.clone();
+                let id = request.id.clone();
+                tokio::spawn(async move {
+                    backend
+                        .memory_grant_answer(MemoryGrantAnswer {
+                            request_id: Some(id),
+                            scopes,
+                        })
+                        .await
+                        .unwrap();
+                });
+            }
+        }
+        _ => {}
+    })
+}
+
+fn permission_requests(events: &Events) -> Vec<crate::backend::PermissionRequest> {
+    events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            ChatEvent::PermissionRequest(r) => Some(r),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Como o app encerra uma rodada em que o usuário negou a escrita: o Codex a encerra como
+/// `Cancelled`; os outros motores seguem até o fim do turno.
+fn denied_turn_reason(kind: EngineKind) -> DoneReason {
+    if kind == EngineKind::Codex {
+        DoneReason::Cancelled
+    } else {
+        DoneReason::Completed
+    }
+}
+
+async fn write_scenario(
+    kind: EngineKind,
+    decision: PermissionDecision,
+) -> (Events, PathBuf, tempfile::TempDir) {
+    let work = work_dir();
+    let h = harness(Scenario::WriteFile, Some(work.path())).await;
+    let events = Events::default();
+    let sink = responding_ui(&h.backend, &events, decision, Vec::new());
     h.backend
-        .chat_send(request("w", RunMode::Agent, "crie o arquivo"), sink)
+        .chat_send(agent_request("w", kind, "crie o arquivo"), sink)
         .await
         .unwrap();
     h.backend.shutdown().await;
@@ -964,25 +1190,27 @@ async fn write_scenario(decision: PermissionDecision) -> (Events, PathBuf, tempf
     (events, file, work)
 }
 
-#[tokio::test]
-async fn agent_asks_permission_and_the_answer_decides_the_write() {
-    if !opencode_available() {
+async fn agent_asks_permission_and_the_answer_decides_the_write(kind: EngineKind) {
+    if !engine_available(kind) {
         return;
     }
-    let (events, file, _work) = write_scenario(PermissionDecision::Once).await;
+    let (events, file, _work) = write_scenario(kind, PermissionDecision::Once).await;
     assert_eq!(events.error(), None, "{:?}", events.all());
+    let asked = permission_requests(&events);
+    assert_eq!(asked.len(), 1, "{}: {:?}", kind.id(), events.all());
     assert!(
-        events
-            .all()
-            .iter()
-            .any(|e| matches!(e, ChatEvent::PermissionRequest(r) if !r.who.is_empty()))
+        asked[0].who.contains(super::agent::engine_label(kind))
+            && asked[0].who.contains("mock-agent"),
+        "{:?}",
+        asked[0]
     );
     assert!(
         events.all().iter().any(|e| matches!(
             e,
             ChatEvent::Tool(t) if t.status == Some(ToolStatus::Complete)
         )),
-        "{:?}",
+        "{}: {:?}",
+        kind.id(),
         events.all()
     );
     assert_eq!(
@@ -991,12 +1219,434 @@ async fn agent_asks_permission_and_the_answer_decides_the_write() {
     );
     assert_eq!(events.done(), Some(DoneReason::Completed));
 
-    let (events, file, _work) = write_scenario(PermissionDecision::Deny).await;
-    assert!(
-        events
-            .all()
-            .iter()
-            .any(|e| matches!(e, ChatEvent::PermissionRequest(_)))
+    let (events, file, _work) = write_scenario(kind, PermissionDecision::Deny).await;
+    assert_eq!(
+        permission_requests(&events).len(),
+        1,
+        "{}: {:?}",
+        kind.id(),
+        events.all()
     );
     assert!(!file.exists(), "recusado: o arquivo não pode existir");
+    assert_eq!(
+        events.done(),
+        Some(denied_turn_reason(kind)),
+        "{}: {:?}",
+        kind.id(),
+        events.all()
+    );
+}
+per_engine!(agent_asks_permission_and_the_answer_decides_the_write);
+
+/// "Permitir uma vez" vale só para aquela ação: no turno seguinte da mesma sessão o app
+/// pergunta de novo, e a negativa impede a escrita.
+async fn allow_once_does_not_carry_over_to_the_next_turn(kind: EngineKind) {
+    if !engine_available(kind) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness(Scenario::WriteFile, Some(work.path())).await;
+    let file = work.path().join(mock_llm::FILE_NAME);
+
+    let first = Events::default();
+    let sink = responding_ui(&h.backend, &first, PermissionDecision::Once, Vec::new());
+    h.backend
+        .chat_send(agent_request("a", kind, "crie o arquivo"), sink)
+        .await
+        .unwrap();
+    assert_eq!(first.error(), None, "{:?}", first.all());
+    assert_eq!(permission_requests(&first).len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        mock_llm::FILE_CONTENT
+    );
+    std::fs::remove_file(&file).unwrap();
+
+    let second = Events::default();
+    let sink = responding_ui(&h.backend, &second, PermissionDecision::Deny, Vec::new());
+    h.backend
+        .chat_send(agent_request("b", kind, "crie o arquivo de novo"), sink)
+        .await
+        .unwrap();
+    assert_eq!(second.error(), None, "{:?}", second.all());
+    assert_eq!(
+        permission_requests(&second).len(),
+        1,
+        "{}: o app deveria perguntar de novo: {:?}",
+        kind.id(),
+        second.all()
+    );
+    assert!(!file.exists(), "{}: escreveu apesar da negativa", kind.id());
+    assert_eq!(second.done(), Some(denied_turn_reason(kind)));
+    // a sessão continua a mesma (nada foi reaberto entre os turnos)
+    assert!(
+        !second
+            .all()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Notice { .. })),
+        "{:?}",
+        second.all()
+    );
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+    h.backend.shutdown().await;
+}
+per_engine!(allow_once_does_not_carry_over_to_the_next_turn);
+
+/// Sem resposta no prazo (o usuário sumiu), a permissão é negada e a escrita não acontece.
+async fn an_unanswered_permission_is_denied_on_timeout(kind: EngineKind) {
+    if !engine_available(kind) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness_with(Scenario::WriteFile, Some(work.path()), |deps| {
+        deps.permission_timeout = Duration::from_millis(500);
+    })
+    .await;
+    let events = Events::default();
+    // ninguém responde
+    h.backend
+        .chat_send(agent_request("t", kind, "crie o arquivo"), events.sink())
+        .await
+        .unwrap();
+    assert_eq!(permission_requests(&events).len(), 1, "{:?}", events.all());
+    assert!(
+        !work.path().join(mock_llm::FILE_NAME).exists(),
+        "{}: o tempo esgotou e a escrita aconteceu",
+        kind.id()
+    );
+    assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+    h.backend.shutdown().await;
+}
+per_engine!(an_unanswered_permission_is_denied_on_timeout);
+
+// ---- Agente: memória -----------------------------------------------------------------------
+
+const MEMORY_SECRET: &str = "CODIGO_ZQX7731";
+const MEMORY_DENIED: &str = "Acesso negado pelo usuário.";
+
+/// O modelo manda chamar `memoria_buscar` pela ponte MCP. O pedido de concessão sobe à interface
+/// pelo corretor: liberado, o segredo do banco chega ao modelo; negado, nada vaza.
+async fn agent_memory_grant(kind: EngineKind, allow: bool) {
+    if !engine_available(kind) {
+        return;
+    }
+    let Some(bridge) = super::resolve_central_mcp() else {
+        eprintln!("central-mcp.exe não encontrado (cargo build -p central-mcp): teste pulado");
+        return;
+    };
+    let work = work_dir();
+    let h = harness_with(Scenario::Text, Some(work.path()), |deps| {
+        deps.central_mcp = Some(bridge);
+    })
+    .await;
+    h.backend.start_memory().await.unwrap();
+    let inner = h.backend.inner();
+    let store = inner.memory.clone().expect("o banco de memória abriu");
+    store
+        .add_memory(&NewMemory {
+            title: "Receita de bolo".into(),
+            body: format!("{MEMORY_SECRET} raspa de limão siciliano"),
+            ..NewMemory::default()
+        })
+        .unwrap();
+    h.mock.set_tool_call(Some(mock_llm::ToolCallScript {
+        name_contains: "memoria_buscar".into(),
+        arguments: serde_json::json!({ "consulta": "limão" }),
+    }));
+
+    let events = Events::default();
+    let scopes = if allow {
+        vec![MemoryScope::Memories]
+    } else {
+        Vec::new()
+    };
+    let sink = responding_ui(&h.backend, &events, PermissionDecision::Once, vec![scopes]);
+    h.backend
+        .chat_send(
+            agent_request("m", kind, "Procure na minha memória a receita de bolo."),
+            sink,
+        )
+        .await
+        .unwrap();
+    let context = format!("{}: {:?}", kind.id(), events.all());
+    assert_eq!(events.error(), None, "{context}");
+    assert_eq!(events.done(), Some(DoneReason::Completed), "{context}");
+    // a ponte entrou na sessão: nenhum aviso de "sem memória"
+    assert!(
+        !events
+            .all()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("memória"))),
+        "{context}"
+    );
+    assert!(events.text().contains(mock_llm::FINAL_REPLY), "{context}");
+
+    // o pedido chegou à interface com o escopo, o motor, o modelo e a consulta
+    let asked: Vec<_> = events
+        .all()
+        .into_iter()
+        .filter_map(|e| match e {
+            ChatEvent::MemoryGrantRequest(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "{context}");
+    assert_eq!(asked[0].scopes, vec![MemoryScope::Memories], "{context}");
+    assert!(
+        asked[0]
+            .reason
+            .contains(&format!("{}/mock-agent", kind.id()))
+            && asked[0].reason.contains("limão"),
+        "{context}: {:?}",
+        asked[0]
+    );
+    // O Codex não pede permissão para ferramentas MCP, só a concessão de memória.
+    if kind == EngineKind::Codex {
+        assert!(permission_requests(&events).is_empty(), "{context}");
+    }
+    eprintln!(
+        "{}: pedidos de permissão do motor para a ferramenta MCP: {}",
+        kind.id(),
+        permission_requests(&events).len()
+    );
+
+    let results = h.mock.tool_results().join("\n");
+    let everything: String = h
+        .mock
+        .recorded()
+        .iter()
+        .map(|r| r.body.to_string())
+        .collect();
+    if allow {
+        assert!(results.contains(MEMORY_SECRET), "{context}: {results}");
+        assert!(!results.contains(MEMORY_DENIED), "{context}");
+    } else {
+        assert!(results.contains(MEMORY_DENIED), "{context}: {results}");
+        assert!(
+            !everything.contains(MEMORY_SECRET),
+            "{context}: o segredo vazou apesar da negativa"
+        );
+    }
+
+    // a auditoria registra a decisão (e o que foi entregue)
+    let mut rows = Vec::new();
+    for _ in 0..50 {
+        rows = store.audit_recent(10).unwrap();
+        if !rows.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let audit: Vec<_> = rows
+        .iter()
+        .map(|r| (r.decision.as_str(), r.result_ids.as_str()))
+        .collect();
+    if allow {
+        assert_eq!(audit, [("allow_session", "1")], "{context}");
+    } else {
+        assert_eq!(audit, [("deny", "")], "{context}");
+    }
+    h.backend.shutdown().await;
+}
+
+async fn agent_memory_is_read_after_the_user_allows(kind: EngineKind) {
+    agent_memory_grant(kind, true).await;
+}
+per_engine!(agent_memory_is_read_after_the_user_allows);
+
+async fn agent_memory_is_not_read_when_the_user_denies(kind: EngineKind) {
+    agent_memory_grant(kind, false).await;
+}
+per_engine!(agent_memory_is_not_read_when_the_user_denies);
+
+// ---- Claude: pasta de usuário e chave; Codex: esforço ---------------------------------------
+
+#[tokio::test]
+async fn test_deps_never_point_the_claude_import_at_the_real_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let (deps, _) = deps(dir.path(), &Arc::new(FakeGate::default()));
+    let user = deps
+        .claude_user_dir
+        .expect("os testes usam uma pasta falsa");
+    assert!(user.starts_with(dir.path()), "{}", user.display());
+    if let Some(real) = engines::ClaudeUserConfig::default_source_dir() {
+        assert_ne!(user, real);
+        assert!(!user.starts_with(&real));
+    }
+    // em produção, é a pasta do usuário
+    assert_eq!(
+        Deps::production().unwrap().claude_user_dir,
+        engines::ClaudeUserConfig::default_source_dir()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_with_the_switch_on_imports_the_fake_user_dir_and_not_the_real_one() {
+    if !engine_available(EngineKind::Claude) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness(Scenario::Text, Some(work.path())).await;
+    let fake = h.dir.path().join("claude-user");
+    assert!(
+        h.backend
+            .settings_get()
+            .await
+            .unwrap()
+            .claude_load_user_config
+    );
+    assert_eq!(
+        h.backend.inner().claude_user_dir.as_deref(),
+        Some(fake.as_path())
+    );
+
+    let events = Events::default();
+    h.backend
+        .chat_send(
+            agent_request("c", EngineKind::Claude, "diga olá"),
+            events.sink(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(events.error(), None, "{:?}", events.all());
+    assert_eq!(events.done(), Some(DoneReason::Completed));
+
+    // a skill da pasta falsa chegou ao modelo e o hook dela rodou
+    let bodies: String = model_requests(&h.mock)
+        .iter()
+        .map(|r| r.body.to_string())
+        .collect();
+    assert!(bodies.contains(USER_SKILL), "a skill não chegou ao modelo");
+    assert!(bodies.contains(USER_SKILL_DESC));
+    let written = std::fs::read_to_string(user_hook_marker(h.dir.path())).unwrap_or_default();
+    assert!(
+        written.contains(USER_HOOK_MARKER),
+        "o hook não rodou: {written:?}"
+    );
+    // a credencial do usuário não entra na casa isolada do app
+    let home = h.dir.path().join("data/engines/claude");
+    assert!(home.join("skills").join(USER_SKILL).is_dir());
+    assert!(!home.join(".credentials.json").exists());
+    // o `env` e as permissões da pasta falsa não vencem os do app
+    assert_route_and_key(EngineKind::Claude, &h.mock);
+    h.backend.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_with_the_switch_off_imports_nothing_from_the_user_dir() {
+    if !engine_available(EngineKind::Claude) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness(Scenario::Text, Some(work.path())).await;
+    let mut off = ui_settings(Some(work.path()));
+    off.claude_load_user_config = false;
+    h.backend.settings_save(off).await.unwrap();
+
+    let events = Events::default();
+    h.backend
+        .chat_send(
+            agent_request("c", EngineKind::Claude, "diga olá"),
+            events.sink(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(events.error(), None, "{:?}", events.all());
+    assert_eq!(events.done(), Some(DoneReason::Completed));
+    let bodies: String = model_requests(&h.mock)
+        .iter()
+        .map(|r| r.body.to_string())
+        .collect();
+    assert!(!bodies.contains(USER_SKILL));
+    assert!(!user_hook_marker(h.dir.path()).exists(), "o hook rodou");
+    assert!(
+        !h.dir
+            .path()
+            .join("data/engines/claude/skills")
+            .join(USER_SKILL)
+            .exists()
+    );
+    assert_route_and_key(EngineKind::Claude, &h.mock);
+    h.backend.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn flipping_the_claude_switch_replaces_the_session() {
+    if !engine_available(EngineKind::Claude) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness(Scenario::Text, Some(work.path())).await;
+    let run = |id: &'static str| {
+        let backend = h.backend.clone();
+        async move {
+            let events = Events::default();
+            backend
+                .chat_send(
+                    agent_request(id, EngineKind::Claude, "diga olá"),
+                    events.sink(),
+                )
+                .await
+                .unwrap();
+            events
+        }
+    };
+    let first = run("1").await;
+    assert_eq!(first.error(), None, "{:?}", first.all());
+    let mut off = ui_settings(Some(work.path()));
+    off.claude_load_user_config = false;
+    h.backend.settings_save(off).await.unwrap();
+    let second = run("2").await;
+    assert_eq!(second.error(), None, "{:?}", second.all());
+    // a sessão antiga foi trocada: ficou uma só, sem a skill
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+    let last = model_requests(&h.mock).pop().unwrap().body.to_string();
+    assert!(
+        !last.contains(USER_SKILL),
+        "a sessão antiga foi reaproveitada"
+    );
+    h.backend.shutdown().await;
+}
+
+/// Sem esforço o Codex escreve `model_reasoning_effort = "none"`; o esforço da rodada só vai
+/// quando o modelo declara `reasoning` (e então a sessão é trocada, porque a configuração do
+/// motor é escrita no lançamento).
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_effort_is_none_without_reasoning_and_follows_the_request_with_it() {
+    if !engine_available(EngineKind::Codex) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness(Scenario::Text, Some(work.path())).await;
+    let config = h.dir.path().join("data/engines/codex/config.toml");
+    let effort_line = |level: &str| format!("model_reasoning_effort = \"{level}\"");
+
+    let first = Events::default();
+    h.backend
+        .chat_send(
+            agent_request("e1", EngineKind::Codex, "diga olá"),
+            first.sink(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.error(), None, "{:?}", first.all());
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains(&effort_line("none")), "{text}");
+
+    {
+        let mut models = super::lock(&h.backend.inner().models);
+        let model = models.iter_mut().find(|m| m.id == "mock-agent").unwrap();
+        model.capabilities.reasoning = true;
+    }
+    let second = Events::default();
+    let mut req = agent_request("e2", EngineKind::Codex, "diga olá");
+    req.effort = Effort::Low;
+    h.backend.chat_send(req, second.sink()).await.unwrap();
+    assert_eq!(second.error(), None, "{:?}", second.all());
+    assert_eq!(second.done(), Some(DoneReason::Completed));
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains(&effort_line("low")), "{text}");
+    // a sessão foi trocada pela de esforço novo: continua uma só
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+    h.backend.shutdown().await;
 }

@@ -1,0 +1,263 @@
+//! Conversas guardadas: grava o que o usuário e o assistente disseram e devolve o que veio antes.
+//!
+//! **Segurança:** o histórico fica só no `conversas.db`. A ponte MCP (`central-mcp`) só alcança o
+//! `memoria.db` e nunca o histórico.
+//!
+//! Só texto vai para o banco. Raciocínio, eventos de ferramenta e permissões ficam de fora.
+
+use std::sync::{Arc, Mutex};
+
+use app_core::conversations::{
+    Conversation, ConversationMode, ConversationStore, MessageRole, NewConversation, StoredMessage,
+};
+
+use super::{Inner, lock};
+use crate::backend::{
+    ChatEvent, ChatRequest, ConversationDetail, ConversationMessage, ConversationSummary,
+    EventSink, HistoryMessage, HistoryRole, RunMode, checked_title, conversation_limit,
+    title_from_text,
+};
+
+const UNAVAILABLE: &str = "As conversas não estão disponíveis. Veja o aviso de inicialização.";
+const GONE: &str = "Esta conversa não existe mais.";
+
+fn db_error(e: impl std::fmt::Display) -> String {
+    format!("Não foi possível usar as conversas guardadas: {e:#}")
+}
+
+fn mode_to_core(mode: RunMode) -> ConversationMode {
+    match mode {
+        RunMode::Chat => ConversationMode::Chat,
+        RunMode::Agent => ConversationMode::Agent,
+    }
+}
+
+fn mode_from_core(mode: ConversationMode) -> RunMode {
+    match mode {
+        ConversationMode::Chat => RunMode::Chat,
+        ConversationMode::Agent => RunMode::Agent,
+    }
+}
+
+fn mode_name(mode: RunMode) -> &'static str {
+    match mode {
+        RunMode::Chat => "chat",
+        RunMode::Agent => "agente",
+    }
+}
+
+fn summary(c: Conversation) -> ConversationSummary {
+    ConversationSummary {
+        id: c.id,
+        title: c.title,
+        mode: mode_from_core(c.mode),
+        engine: c.engine,
+        model: c.model,
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+    }
+}
+
+fn role(r: MessageRole) -> HistoryRole {
+    match r {
+        MessageRole::User => HistoryRole::User,
+        MessageRole::Assistant => HistoryRole::Assistant,
+    }
+}
+
+/// As falas que tiveram resposta, em pares (usuário, assistente). Uma fala do usuário sem
+/// resposta (erro, servidor fora do ar, cancelada antes de qualquer texto) fica de fora: o que
+/// o modelo vê não pode ter duas falas do usuário seguidas.
+pub(super) fn answered_turns(messages: &[StoredMessage]) -> Vec<HistoryMessage> {
+    let mut turns = Vec::new();
+    let mut i = 0;
+    while i < messages.len() {
+        match (messages.get(i), messages.get(i + 1)) {
+            (Some(q), Some(a))
+                if q.role == MessageRole::User && a.role == MessageRole::Assistant =>
+            {
+                for m in [q, a] {
+                    turns.push(HistoryMessage {
+                        role: role(m.role),
+                        content: m.content.clone(),
+                    });
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    turns
+}
+
+/// Embrulha o destino dos eventos para juntar o texto da resposta (os `Delta`). O texto
+/// acumulado é o que o usuário viu; é ele que vai para o banco.
+pub(super) fn tap(sink: &EventSink) -> (EventSink, Arc<Mutex<String>>) {
+    let reply = Arc::new(Mutex::new(String::new()));
+    let collected = Arc::clone(&reply);
+    let sink = Arc::clone(sink);
+    let tapped: EventSink = Arc::new(move |event| {
+        if let ChatEvent::Delta { text } = &event {
+            lock(&collected).push_str(text);
+        }
+        sink(event)
+    });
+    (tapped, reply)
+}
+
+impl Inner {
+    fn conversation_store(&self) -> Result<Arc<ConversationStore>, String> {
+        self.conversations
+            .clone()
+            .ok_or_else(|| UNAVAILABLE.to_owned())
+    }
+
+    /// Roda o acesso ao banco (síncrono) fora das tarefas assíncronas.
+    async fn with_conversations<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ConversationStore) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        let store = self.conversation_store()?;
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .map_err(|_| "A consulta às conversas foi interrompida.".to_owned())?
+    }
+
+    /// Começa uma rodada: cria a conversa se ela é nova, lê o que veio antes (só as falas que
+    /// tiveram resposta) e grava a fala do usuário. Sem o banco aberto, segue sem guardar nada.
+    pub(super) async fn begin_turn(
+        &self,
+        req: &ChatRequest,
+    ) -> Result<Vec<HistoryMessage>, String> {
+        if self.conversations.is_none() {
+            return Ok(Vec::new());
+        }
+        let engine = (req.mode == RunMode::Agent).then(|| {
+            req.engine
+                .clone()
+                .unwrap_or_else(|| self.env.settings().engine)
+        });
+        let model = Some(req.model.trim().to_owned()).filter(|m| !m.is_empty());
+        let (id, mode, text) = (req.conversation_id.clone(), req.mode, req.text.clone());
+        lock(&self.deleted).remove(&id);
+        self.with_conversations(move |store| {
+            let prior = match store.get(&id).map_err(db_error)? {
+                Some(found) => {
+                    let had = mode_from_core(found.conversation.mode);
+                    if had != mode {
+                        return Err(format!(
+                            "Esta conversa é do modo {}. Comece uma nova conversa para usar o outro modo.",
+                            mode_name(had)
+                        ));
+                    }
+                    answered_turns(&found.messages)
+                }
+                None => {
+                    store
+                        .create(&NewConversation {
+                            id: id.clone(),
+                            title: title_from_text(&text),
+                            mode: mode_to_core(mode),
+                            engine,
+                            model,
+                        })
+                        .map_err(db_error)?;
+                    Vec::new()
+                }
+            };
+            store
+                .append_message(&id, MessageRole::User, &text)
+                .map_err(db_error)?;
+            Ok(prior)
+        })
+        .await
+    }
+
+    /// Grava a resposta do assistente. Texto vazio não se grava, e uma conversa apagada no meio
+    /// da rodada também não volta.
+    pub(super) async fn save_reply(
+        &self,
+        conversation_id: &str,
+        reply: &str,
+    ) -> Result<(), String> {
+        if self.conversations.is_none()
+            || reply.trim().is_empty()
+            || lock(&self.deleted).contains(conversation_id)
+        {
+            return Ok(());
+        }
+        let (id, reply) = (conversation_id.to_owned(), reply.to_owned());
+        self.with_conversations(move |store| {
+            store
+                .append_message(&id, MessageRole::Assistant, &reply)
+                .map(|_| ())
+                .map_err(db_error)
+        })
+        .await
+        .map_err(|e| format!("A resposta não foi guardada. {e}"))
+    }
+
+    pub(super) async fn conversation_summaries(
+        &self,
+        limit: Option<usize>,
+    ) -> Result<Vec<ConversationSummary>, String> {
+        if self.conversations.is_none() {
+            return Ok(Vec::new());
+        }
+        let limit = conversation_limit(limit);
+        self.with_conversations(move |store| {
+            let all = store.list_recent(limit).map_err(db_error)?;
+            Ok(all.into_iter().map(summary).collect())
+        })
+        .await
+    }
+
+    pub(super) async fn conversation_detail(
+        &self,
+        id: String,
+    ) -> Result<ConversationDetail, String> {
+        self.with_conversations(move |store| {
+            let found = store
+                .get(&id)
+                .map_err(db_error)?
+                .ok_or_else(|| GONE.to_owned())?;
+            Ok(ConversationDetail {
+                conversation: summary(found.conversation),
+                messages: found
+                    .messages
+                    .into_iter()
+                    .map(|m| ConversationMessage {
+                        role: role(m.role),
+                        content: m.content,
+                        created_at: m.created_at,
+                    })
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    pub(super) async fn conversation_retitle(
+        &self,
+        id: String,
+        title: String,
+    ) -> Result<String, String> {
+        let title = checked_title(&title)?;
+        self.with_conversations(move |store| {
+            store.rename(&id, &title).map_err(|_| GONE.to_owned())?;
+            Ok(title)
+        })
+        .await
+    }
+
+    /// Apaga a conversa do banco e fecha a sessão de agente dela.
+    pub(super) async fn conversation_remove(&self, id: String) -> Result<(), String> {
+        let store = self.conversation_store()?;
+        // Primeiro a marca: uma rodada em andamento não devolve a sessão nem a resposta.
+        lock(&self.deleted).insert(id.clone());
+        self.close_conversation_agent(&id).await;
+        tokio::task::spawn_blocking(move || store.delete(&id).map(|_| ()).map_err(db_error))
+            .await
+            .map_err(|_| "A consulta às conversas foi interrompida.".to_owned())?
+    }
+}

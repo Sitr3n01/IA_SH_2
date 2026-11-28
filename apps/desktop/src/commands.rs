@@ -8,8 +8,9 @@ use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::backend::{
-    Backend, ChatEvent, ChatRequest, EventSink, MemoryGrantAnswer, ModeState, ModelInfo,
-    PermissionAnswer, Settings,
+    AuditItem, Backend, ChatEvent, ChatRequest, ConversationDetail, ConversationSummary, EventSink,
+    MemoryDraft, MemoryGrantAnswer, MemoryNote, ModeState, ModelInfo, PermissionAnswer,
+    ProfileFact, ProjectDraft, ProjectNote, Settings,
 };
 
 /// Backend compartilhado, registrado com `Builder::manage`.
@@ -77,6 +78,115 @@ pub async fn memory_grant_answer(
     backend.memory_grant_answer(answer).await
 }
 
+/// Lista as memórias, da mais recente para a mais antiga.
+#[tauri::command]
+pub async fn memory_list(backend: State<'_, SharedBackend>) -> Result<Vec<MemoryNote>, String> {
+    backend.memory_list().await
+}
+
+/// Cria (sem `id`) ou edita (com `id`) uma memória.
+#[tauri::command]
+pub async fn memory_save(
+    backend: State<'_, SharedBackend>,
+    draft: MemoryDraft,
+) -> Result<MemoryNote, String> {
+    backend.memory_save(draft).await
+}
+
+/// Apaga uma memória.
+#[tauri::command]
+pub async fn memory_delete(backend: State<'_, SharedBackend>, id: i64) -> Result<(), String> {
+    backend.memory_delete(id).await
+}
+
+/// Lista os projetos da memória pessoal.
+#[tauri::command]
+pub async fn project_list(backend: State<'_, SharedBackend>) -> Result<Vec<ProjectNote>, String> {
+    backend.project_list().await
+}
+
+/// Cria (sem `id`) ou edita (com `id`) um projeto.
+#[tauri::command]
+pub async fn project_save(
+    backend: State<'_, SharedBackend>,
+    draft: ProjectDraft,
+) -> Result<ProjectNote, String> {
+    backend.project_save(draft).await
+}
+
+/// Apaga um projeto (as memórias dele ficam sem projeto).
+#[tauri::command]
+pub async fn project_delete(backend: State<'_, SharedBackend>, id: i64) -> Result<(), String> {
+    backend.project_delete(id).await
+}
+
+/// Lê o perfil.
+#[tauri::command]
+pub async fn profile_get(backend: State<'_, SharedBackend>) -> Result<Vec<ProfileFact>, String> {
+    backend.profile_get().await
+}
+
+/// Cria ou substitui um fato do perfil.
+#[tauri::command]
+pub async fn profile_set(
+    backend: State<'_, SharedBackend>,
+    fact: ProfileFact,
+) -> Result<ProfileFact, String> {
+    backend.profile_set(fact).await
+}
+
+/// Apaga um fato do perfil.
+#[tauri::command]
+pub async fn profile_delete(backend: State<'_, SharedBackend>, key: String) -> Result<(), String> {
+    backend.profile_delete(key).await
+}
+
+/// Lê as leituras mais recentes da auditoria. Não existe comando que a edite ou apague.
+#[tauri::command]
+pub async fn audit_recent(
+    backend: State<'_, SharedBackend>,
+    limit: Option<usize>,
+) -> Result<Vec<AuditItem>, String> {
+    backend.audit_recent(limit).await
+}
+
+/// Lista as conversas guardadas, da mais recente para a mais antiga.
+#[tauri::command]
+pub async fn conversation_list(
+    backend: State<'_, SharedBackend>,
+    limit: Option<usize>,
+) -> Result<Vec<ConversationSummary>, String> {
+    backend.conversation_list(limit).await
+}
+
+/// Lê uma conversa com as mensagens.
+#[tauri::command]
+pub async fn conversation_get(
+    backend: State<'_, SharedBackend>,
+    id: String,
+) -> Result<ConversationDetail, String> {
+    backend.conversation_get(id).await
+}
+
+/// Troca o título de uma conversa e devolve como ficou.
+#[tauri::command]
+pub async fn conversation_rename(
+    backend: State<'_, SharedBackend>,
+    id: String,
+    title: String,
+) -> Result<String, String> {
+    backend.conversation_rename(id, title).await
+}
+
+/// Apaga uma conversa e fecha a sessão de agente dela.
+#[tauri::command]
+pub async fn conversation_delete(
+    backend: State<'_, SharedBackend>,
+    id: String,
+) -> Result<(), String> {
+    backend.conversation_delete(id).await
+}
+
 /// Avisos de inicialização, entregues uma vez.
 #[tauri::command]
 pub async fn notices_take(backend: State<'_, SharedBackend>) -> Result<Vec<String>, String> {
@@ -120,6 +230,25 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn every_conversation_command_is_registered_and_allowed() {
+        let capability = include_str!("../capabilities/main.json");
+        let manifest = include_str!("../build.rs");
+        for name in [
+            "conversation_list",
+            "conversation_get",
+            "conversation_rename",
+            "conversation_delete",
+        ] {
+            let allow = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(capability.contains(&allow), "{allow} falta no capability");
+            assert!(
+                manifest.contains(&format!("\"{name}\"")),
+                "{name} falta no build.rs"
+            );
+        }
+    }
 
     #[test]
     fn cancelled_dialog_gives_no_folder() {

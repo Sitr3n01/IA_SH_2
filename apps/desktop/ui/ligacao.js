@@ -4,7 +4,6 @@ const engineIds = { OpenCode: "opencode", "Claude Agent": "claude", Codex: "code
 const memoryScopeIds = { Perfil: "profile", Projetos: "projects", "Memórias": "memories" };
 const modelsByName = new Map();
 const modelOptionTemplate = document.querySelector("#model-menu [data-model-option]").cloneNode(true);
-const conversationHistory = new Map();
 let allModels = [];
 let modelsLoaded = false;
 let savedSettings = null;
@@ -122,14 +121,11 @@ function applyModeState(state) {
 }
 function pollModeState() { Api.modeState().then(applyModeState).catch(() => {}); }
 ["click", "keydown"].forEach(type => document.addEventListener(type, event => {
-  const blocked = document.querySelector('[data-mode-option][aria-disabled="true"]');
-  if (!blocked) return;
   const option = event.target.closest && event.target.closest("[data-mode-option]");
-  if (!option) return;
-  if (type === "click" && option.getAttribute("aria-disabled") !== "true") return;
-  if (type === "keydown" && !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  if (!option || option.getAttribute("aria-disabled") !== "true") return;
+  if (type === "keydown" && !["Enter", " "].includes(event.key)) return;
   event.stopPropagation(); event.preventDefault();
-  if (type === "click") toast(blocked.title);
+  toast(option.title || "Indisponível no momento.");
 }, true));
 
 /* ---- Envio, stream e cancelamento ---- */
@@ -141,20 +137,28 @@ function setRunning(running) {
 function stopRun() { if (activeRun) Api.chatCancel(activeRun.id).catch(failure); }
 document.querySelectorAll(".pg-composer__stop").forEach(button => button.addEventListener("click", stopRun));
 
-function startRun({ mode, conversationId, text, target }) {
+/* O histórico das conversas fica no backend (conversas.db): a interface só manda a mensagem nova. */
+function startRun({ mode, route, conversationId, text, target }) {
   const model = selectedModel();
-  const run = { id: Api.newRunId(), target, fresh: true, mode, conversationId, text, answer: "", reasoning: null };
-  if (!model) { target.textContent = "Nenhum modelo disponível. Verifique se o servidor local está rodando."; failure(target.textContent); return; }
+  const run = { id: Api.newRunId(), target, fresh: true, mode, route, conversationId, text, answer: "", reasoning: null };
+  if (!model) {
+    target.textContent = "Nenhum modelo disponível. Verifique se o servidor local está rodando.";
+    failure(target.textContent); refreshConversations(); return;
+  }
   activeRun = run; setRunning(true);
-  if (mode === "agent") document.querySelector(".activity-stack").replaceChildren();
+  if (mode === "agent") {
+    document.querySelector(".activity-stack").replaceChildren();
+    document.querySelector("#permission-section").hidden = true;
+  }
   const req = {
     runId: run.id, mode, conversationId, text, effort, model: model.id,
     engine: mode === "agent" ? (engineIds[document.querySelector("#engine-select").value] || "opencode") : null,
-    history: mode === "chat" ? (conversationHistory.get(conversationId) || []).slice() : []
+    history: []
   };
   Api.chatSend(req, event => handleChatEvent(run, event)).catch(failure).finally(() => {
     if (activeRun === run) { activeRun = null; setRunning(false); }
     pollModeState();
+    refreshConversations();
   });
 }
 function clearPlaceholder(run) { if (run.fresh) { run.target.textContent = ""; run.fresh = false; } }
@@ -220,11 +224,6 @@ function handleChatEvent(run, event) {
     case "memoryGrantRequest": showMemoryRequest(event); break;
     case "done":
       if (event.reason === "cancelled") toast("Resposta interrompida.");
-      else if (run.mode === "chat") {
-        const list = conversationHistory.get(run.conversationId) || [];
-        list.push({ role: "user", content: run.text }, { role: "assistant", content: run.answer });
-        conversationHistory.set(run.conversationId, list);
-      }
       break;
     case "error":
       if (run.fresh) clearPlaceholder(run), run.target.textContent = event.message;
@@ -240,6 +239,9 @@ document.addEventListener("keydown", event => {
 /* ---- Permissão do agente ---- */
 function showPermission(request) {
   pendingPermissionId = request.id;
+  // o pedido aparece na conversa do agente: se o usuário foi para outra tela, volta para ela
+  if (activeRun && activeRun.route !== activeRoute) navigate(activeRun.route);
+  document.querySelector("#permission-section").hidden = false;
   resetPermission();
   document.querySelector("#permission-title").textContent = request.title;
   document.querySelector(".permission-heading .pg-ask__who").textContent = request.who;

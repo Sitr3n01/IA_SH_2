@@ -1,9 +1,8 @@
 # ModeSwitch
 
-Seletor entre Chat e Agente que mostra quem está usando o servidor; enquanto um modo trabalha, o outro fica indisponível.
+Chat e Agente em um grupo de opções. Trilho com borda Warm Mist e raio de pílula; rótulos de 14px com padding de 8px × 12px.
 
-- Trilho com borda `line` e fundo `canvas-raised`, `radius-full`, padding `space-1`. Cada opção tem ícone e rótulo em `body`.
-- Modo atual (`aria-checked="true"`): fundo `accent`, texto `on-accent`.
-- Modo bloqueado (`aria-disabled="true"`): texto `ink-faint`, e logo abaixo uma linha `pg-mode__why` (estilo `small`, `ink-muted`) com o motivo e a posição na fila.
-- O consumidor fornece o modo atual, se o outro está bloqueado, o motivo e a posição na fila. Um pedido feito no modo bloqueado entra na fila e não é descartado.
-- Não esconda o modo bloqueado: a pessoa precisa ver que ele existe e por que está parado.
+- Selecionado: Deep Teal com Parchment; demais em Graphite.
+- Em grupos de radio, mantenha `aria-checked` e navegação por teclado na implementação.
+- Indisponível: `aria-disabled="true"`, sem executar ação e com motivo em texto de 12px.
+- Nos compositores da home e das conversas, Chat e Agente ficam sempre visíveis em um slider de 40px de altura e duas opções. O preenchimento desliza entre as seleções e respeita a preferência de movimento reduzido. Setas, Home e End alternam o modo no grupo em foco.

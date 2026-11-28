@@ -1,8 +1,8 @@
 # SuggestionCard
 
-Cartão clicável com uma tarefa pronta, na tela vazia, abaixo do compositor.
+Soft Paper, raio de 16px, padding de 16px e sombra única `shadow-subtle` (0 1px 2px rgba(0,0,0,.08)). Sem borda.
 
-- Fundo `canvas-raised`, sem borda, `radius-lg`, padding `space-3` × `space-4`, `shadow-subtle`. Grade de duas colunas (`pg-grid2`, gap `space-3`), uma coluna em tela estreita.
-- Ícone de 16px em `ink`, título em `body-lg` (`ink`), descrição em `body` (`ink-muted`).
-- Clicar preenche o compositor; não envia sozinho.
-- O consumidor fornece de duas a quatro sugestões tiradas dos projetos da memória, nunca genéricas ("Escreva um poema").
+- Ícone monocromático e título de 14px, peso 500, em Ink.
+- Descrição de 14px em Graphite, com 4px acima.
+- Grade em duas colunas, gap de 12px; uma coluna em telas estreitas.
+- Na interface, selecionar uma sugestão preenche o compositor e permite editar antes de enviar.
