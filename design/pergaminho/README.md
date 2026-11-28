@@ -7,11 +7,13 @@ Interface do IA_SH_2 baseada na referência fornecida: papel quente, tinta escur
 Na raiz do repositório:
 
 ```powershell
-python -m http.server 4317 --bind 127.0.0.1 --directory design/pergaminho
+python -I -m http.server 8765 --bind 127.0.0.1 --directory design/pergaminho
 ```
 
-- Interface: [http://127.0.0.1:4317/preview/painel.html](http://127.0.0.1:4317/preview/painel.html)
-- Componentes: [http://127.0.0.1:4317/preview/componentes.html](http://127.0.0.1:4317/preview/componentes.html)
+A mesma prévia está em `.claude/launch.json` como `pergaminho-preview`.
+
+- Interface: [http://127.0.0.1:8765/preview/painel.html](http://127.0.0.1:8765/preview/painel.html)
+- Componentes: [http://127.0.0.1:8765/preview/componentes.html](http://127.0.0.1:8765/preview/componentes.html)
 
 Também é possível abrir os HTML diretamente. Não há dependências de rede, bibliotecas ou build de frontend.
 
@@ -30,7 +32,7 @@ Também é possível abrir os HTML diretamente. Não há dependências de rede, 
 
 O valor incompleto `#27251` da referência foi normalizado para Ink, `#27251e`. Os nomes canônicos de cor, fonte, escala, espaçamento, raios e superfícies estão disponíveis no CSS. Aliases como `canvas`, `ink` e `accent` mantêm a compatibilidade dos componentes.
 
-- Fonte da prévia: Segoe UI local, explicitamente definida em `font-interface`, com fallback de sistema. O token canônico `font-pplxsans` preserva a referência original; o arquivo pplxSans não foi fornecido. Não há carregamento de fontes pela rede.
+- Fonte da prévia: Segoe UI local, explicitamente definida em `font-interface`, com fallback de sistema. Não há carregamento de fontes pela rede.
 - Escala: 11, 12, 14 e 16px, entrelinha 1,43, pesos 400 e 500, espaçamento entre letras zero.
 - Hierarquia: títulos em 16px/500, respostas em 16px/400; controles e navegação em 14px/400; títulos de sugestões em 14px/500; informações secundárias em 12px; selos e atalhos em 11px.
 - Controles: altura de 40px para botões, botões de ícone, chips, seletores e trilho Chat/Agente. Ícones de interface de 16px; a marca e os avatares mantêm suas escalas próprias. Os aliases `control-height`, `control-inner-height`, `icon-size` e `avatar-size` centralizam essas medidas.

@@ -32,7 +32,6 @@
   --surface-card-surface: var(--color-soft-paper);
   --surface-active-nav: var(--color-deep-teal);
   --surface-button-fill: var(--color-ink);
-  --font-pplxsans: 'pplxSans', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-weight-regular: 400;
   --font-weight-medium: 500;
   --spacing-unit: 4px;

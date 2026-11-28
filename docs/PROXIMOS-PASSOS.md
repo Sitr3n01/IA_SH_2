@@ -248,20 +248,17 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A9. Higiene do design antes de qualquer push
-- **Estado:** quase feito em 28/11. A pedido do dono, o design entrou no commit:
+- **Estado:** feito em 28/11. A pedido do dono, o design entrou no commit `f32fb92`:
   - o Pergaminho v2;
   - o `design/ahri/` (guia e 34 capturas) e o `docs/RESULTADOS-INTERFACE-AHRI.md`, trazidos do branch do Codex.
   - O nome completo do dono no preview do Pergaminho foi trocado por "Usuário" antes do commit.
-  - Falta só o que é cosmético: o token `font-pplxsans`, que nada usa, e a porta 4317 citada no README do design.
+  - Depois, saiu o token `font-pplxsans`, que nada usava: do `tokens.json`, do `tokens.css` regenerado, da cópia do app e das notas. O README do design passou a usar a porta 8765, a mesma do `pergaminho-preview` no `.claude/launch.json`.
 - **Interface definitiva (28/11):** é a "Ahri", feita pelo Codex no branch `codex/ahri-ui-preview-20261128`, na worktree `IA_SH_2-ahri-ui`.
   - Ela entrou em `apps/desktop/ui/` por merge de três vias, arquivo por arquivo, sem `git merge`: base `ef8cec9`, `main` com o A3 e `275ac88`. Não houve conflito.
   - Só as 3 imagens de `assets/ahri/` (3,8 MB) ficaram no branch, porque a interface ativa não as usa.
   - Foi conferida no app Tauri, em modo de demonstração: WebView2 com a CSP do app, envio pela ponte IPC, temas claro e escuro, e o log sem erros.
 - **Pergaminho:** é o design system anterior. Fica no repositório como referência, mas o app usa a Ahri.
-- **Itens que faltam (cosméticos):**
-  - O token `font-pplxsans` em `design/pergaminho/tokens.json` guarda o nome da fonte do Perplexity, mas nada o usa.
-  - O README do design cita a porta 4317, enquanto a prévia configurada usa a 8765.
-- **Autorização:** sim. O dono decide.
+- **Ficou:** nada.
 
 ## A10. Medir o peso do app
 - **Estado:** parcial em 28/11.
