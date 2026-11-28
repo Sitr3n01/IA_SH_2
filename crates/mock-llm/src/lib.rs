@@ -12,6 +12,11 @@
 //! - cenário `WriteFile`: chama a ferramenta de escrita do motor para criar `ola.txt` no
 //!   workspace (`write`, `Write`, `write_file`; no Codex, `apply_patch` ou `exec_command`).
 //!
+//! Com [`MockServer::set_tool_call`], o roteiro troca por "chamar a ferramenta oferecida cujo
+//! nome contém X, com estes argumentos, e depois responder `FINAL_REPLY`" (serve para os
+//! servidores MCP, que cada motor nomeia de um jeito). O texto que o motor devolve à ferramenta
+//! fica em [`MockServer::tool_results`].
+//!
 //! Toda requisição fica gravada em [`MockServer::requests`]; as rotas desconhecidas também,
 //! e respondem 404.
 
@@ -22,7 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{Method, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
@@ -34,6 +39,10 @@ pub const FINAL_REPLY: &str = "Pronto: o arquivo foi criado.";
 pub const TITLE_REPLY: &str = "Teste do motor";
 pub const FILE_NAME: &str = "ola.txt";
 pub const FILE_CONTENT: &str = "olá do IA_SH_2\n";
+/// Início da resposta quando o roteiro de chamada não acha a ferramenta pedida.
+/// Ferramenta do Claude Code que carrega os esquemas das ferramentas adiadas (MCP).
+pub const TOOL_SEARCH: &str = "ToolSearch";
+pub const NO_TOOL_PREFIX: &str = "sem ferramenta com o nome";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
@@ -61,6 +70,19 @@ pub struct ToolSpec {
     pub name: String,
     pub kind: String,
     pub schema: Value,
+    /// Espaço de nomes da ferramenta (o Codex agrupa as ferramentas MCP em `mcp__<servidor>`;
+    /// a chamada leva `namespace` e o nome curto).
+    pub namespace: Option<String>,
+}
+
+impl ToolSpec {
+    /// Nome completo (`<namespace>__<nome>` quando há espaço de nomes).
+    pub fn qualified_name(&self) -> String {
+        match &self.namespace {
+            Some(ns) => format!("{ns}__{}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// O que o roteiro decidiu responder.
@@ -72,11 +94,34 @@ pub enum Reply {
         name: String,
         arguments: Value,
     },
+    /// Chamada de ferramenta dentro de um espaço de nomes (formato Responses do Codex).
+    NamespacedToolCall {
+        namespace: String,
+        name: String,
+        arguments: Value,
+    },
     /// Chamada de ferramenta `custom` (texto livre), usada pelo `apply_patch` do Codex.
     CustomToolCall {
         name: String,
         input: String,
     },
+}
+
+impl Reply {
+    /// Para os formatos sem espaço de nomes: junta tudo no nome completo.
+    fn flattened(&self) -> Reply {
+        match self {
+            Reply::NamespacedToolCall {
+                namespace,
+                name,
+                arguments,
+            } => Reply::ToolCall {
+                name: format!("{namespace}__{name}"),
+                arguments: arguments.clone(),
+            },
+            other => other.clone(),
+        }
+    }
 }
 
 /// Uma requisição recebida.
@@ -86,16 +131,20 @@ pub struct Recorded {
     pub path: String,
     pub wire: Option<Wire>,
     pub body: Value,
+    /// Cabeçalhos da requisição, com nomes em minúsculas (ex.: `authorization`, `x-api-key`).
+    pub headers: Vec<(String, String)>,
 }
 
 struct Shared {
     config: MockConfig,
     requests: Arc<Mutex<Vec<Recorded>>>,
+    control: Arc<Control>,
 }
 
 pub struct MockServer {
     pub addr: SocketAddr,
     pub requests: Arc<Mutex<Vec<Recorded>>>,
+    control: Arc<Control>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -124,9 +173,11 @@ impl Drop for MockServer {
 /// Sobe o servidor numa porta livre de 127.0.0.1.
 pub async fn start(config: MockConfig) -> anyhow::Result<MockServer> {
     let requests = Arc::new(Mutex::new(Vec::new()));
+    let control = Arc::new(Control::default());
     let shared = Arc::new(Shared {
         config,
         requests: requests.clone(),
+        control: control.clone(),
     });
     let app = Router::new()
         .route("/v1/models", get(models))
@@ -134,6 +185,7 @@ pub async fn start(config: MockConfig) -> anyhow::Result<MockServer> {
         .route("/v1/messages", post(anthropic))
         .route("/v1/messages/count_tokens", post(count_tokens))
         .route("/v1/responses", post(responses))
+        .route("/api/v1/status", get(edge_status))
         .fallback(unknown)
         .with_state(shared);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -144,11 +196,24 @@ pub async fn start(config: MockConfig) -> anyhow::Result<MockServer> {
     Ok(MockServer {
         addr,
         requests,
+        control,
         task,
     })
 }
 
-fn record(shared: &Shared, path: &str, wire: Option<Wire>, body: &Value) {
+fn header_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_lowercase(),
+                v.to_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn record(shared: &Shared, headers: &HeaderMap, path: &str, wire: Option<Wire>, body: &Value) {
     shared
         .requests
         .lock()
@@ -158,10 +223,16 @@ fn record(shared: &Shared, path: &str, wire: Option<Wire>, body: &Value) {
             path: path.into(),
             wire,
             body: body.clone(),
+            headers: header_pairs(headers),
         });
 }
 
-async fn unknown(State(shared): State<Arc<Shared>>, method: Method, uri: Uri) -> Response {
+async fn unknown(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    method: Method,
+    uri: Uri,
+) -> Response {
     shared
         .requests
         .lock()
@@ -171,6 +242,7 @@ async fn unknown(State(shared): State<Arc<Shared>>, method: Method, uri: Uri) ->
             path: uri.path().to_string(),
             wire: None,
             body: Value::Null,
+            headers: header_pairs(&headers),
         });
     (
         StatusCode::NOT_FOUND,
@@ -179,7 +251,32 @@ async fn unknown(State(shared): State<Arc<Shared>>, method: Method, uri: Uri) ->
         .into_response()
 }
 
-async fn models() -> Json<Value> {
+async fn models(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
+    shared
+        .requests
+        .lock()
+        .expect("requests lock")
+        .push(Recorded {
+            method: "GET".into(),
+            path: "/v1/models".into(),
+            wire: None,
+            body: Value::Null,
+            headers: header_pairs(&headers),
+        });
+    if let Some(models) = shared.control.state().models.clone() {
+        let data: Vec<Value> = models
+            .iter()
+            .map(|m| {
+                let mut entry = json!({ "id": m.id, "object": "model", "created": 0,
+                                        "owned_by": "mock", "type": "model" });
+                if let Some(n) = m.context_length {
+                    entry["context_length"] = json!(n);
+                }
+                entry
+            })
+            .collect();
+        return Json(json!({ "object": "list", "data": data }));
+    }
     Json(json!({
         "object": "list",
         "data": [{ "id": MODEL_ID, "object": "model", "created": 0, "owned_by": "mock",
@@ -187,9 +284,14 @@ async fn models() -> Json<Value> {
     }))
 }
 
-async fn count_tokens(State(shared): State<Arc<Shared>>, Json(body): Json<Value>) -> Json<Value> {
+async fn count_tokens(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
     record(
         &shared,
+        &headers,
         "/v1/messages/count_tokens",
         Some(Wire::Anthropic),
         &body,
@@ -197,11 +299,251 @@ async fn count_tokens(State(shared): State<Arc<Shared>>, Json(body): Json<Value>
     Json(json!({ "input_tokens": weigh(Wire::Anthropic, &body).approx_tokens().max(1) }))
 }
 
-fn sse(events: Vec<Event>) -> Response {
-    Sse::new(tokio_stream::iter(
-        events.into_iter().map(Ok::<Event, Infallible>),
-    ))
-    .into_response()
+// ---------------------------------------------------------------- ganchos de teste
+
+/// Um modelo anunciado em `GET /v1/models`.
+#[derive(Clone, Debug)]
+pub struct MockModel {
+    pub id: String,
+    /// Quando `None`, o campo `context_length` não aparece (servidor antigo).
+    pub context_length: Option<u32>,
+}
+
+/// Roteiro de uma resposta de chat em streaming: raciocínio, texto e uso.
+#[derive(Clone, Debug)]
+pub struct ChatScript {
+    /// Pedaços enviados como `reasoning_content`.
+    pub reasoning: Vec<String>,
+    /// Pedaços enviados como `content`.
+    pub content: Vec<String>,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+}
+
+/// Recusa fixa das rotas de chat (por exemplo 429 com `Retry-After`).
+#[derive(Clone, Copy, Debug)]
+pub struct Rejection {
+    pub status: u16,
+    pub retry_after_s: Option<u32>,
+}
+
+/// Estado "ocupado" mostrado em `GET /api/v1/status`.
+#[derive(Clone, Debug)]
+pub struct MockBusy {
+    pub active_client: String,
+    pub active_model: String,
+    pub waiting: u32,
+    pub oldest_wait_seconds: f64,
+}
+
+#[derive(Default)]
+struct ControlState {
+    models: Option<Vec<MockModel>>,
+    script: Option<ChatScript>,
+    token_delay: std::time::Duration,
+    rejection: Option<Rejection>,
+    busy: Option<MockBusy>,
+    tool_call: Option<ToolCallScript>,
+    /// Ids de chamada cujo resultado o roteiro já respondeu (histórico de turnos anteriores).
+    answered_calls: std::collections::HashSet<String>,
+    /// Ids das chamadas de `ToolSearch` que o roteiro fez (o resultado leva à chamada de fato).
+    search_calls: std::collections::HashSet<String>,
+}
+
+/// Roteiro "chame a ferramenta cujo nome contém `name_contains`".
+#[derive(Clone, Debug)]
+pub struct ToolCallScript {
+    /// Trecho do nome da ferramenta (os motores prefixam as ferramentas MCP de formas
+    /// diferentes: `mcp__<servidor>__<ferramenta>`, `<servidor>_<ferramenta>`...).
+    pub name_contains: String,
+    /// Argumentos JSON da chamada.
+    pub arguments: Value,
+}
+
+#[derive(Default)]
+struct Control {
+    state: Mutex<ControlState>,
+    disconnects: std::sync::atomic::AtomicUsize,
+}
+
+impl Control {
+    fn state(&self) -> std::sync::MutexGuard<'_, ControlState> {
+        self.state.lock().expect("control lock")
+    }
+}
+
+impl MockServer {
+    /// Troca a lista de `/v1/models`.
+    pub fn set_models(&self, models: Vec<MockModel>) {
+        self.control.state().models = Some(models);
+    }
+
+    /// Define o roteiro de streaming do chat (só vale para respostas de texto).
+    pub fn set_chat_script(&self, script: ChatScript) {
+        self.control.state().script = Some(script);
+    }
+
+    /// Espera entre os pedaços do streaming do chat (padrão: nenhuma).
+    pub fn set_token_delay(&self, delay: std::time::Duration) {
+        self.control.state().token_delay = delay;
+    }
+
+    /// Faz o chat recusar toda requisição (`None` volta ao normal).
+    pub fn set_chat_rejection(&self, rejection: Option<Rejection>) {
+        self.control.state().rejection = rejection;
+    }
+
+    /// Define o estado ocupado do `/api/v1/status` (`None` = livre).
+    pub fn set_busy(&self, busy: Option<MockBusy>) {
+        self.control.state().busy = busy;
+    }
+
+    /// Troca o roteiro: na primeira requisição com ferramentas de cada turno, chama a
+    /// ferramenta oferecida cujo nome contém `script.name_contains` e, depois do resultado,
+    /// responde `FINAL_REPLY`. `None` volta ao roteiro do cenário.
+    pub fn set_tool_call(&self, script: Option<ToolCallScript>) {
+        self.control.state().tool_call = script;
+    }
+
+    /// Textos de resultado de ferramenta que os motores devolveram ao modelo (da última
+    /// requisição que traz algum, que carrega o histórico inteiro).
+    pub fn tool_results(&self) -> Vec<String> {
+        self.recorded()
+            .iter()
+            .rev()
+            .filter_map(|r| Some(tool_result_texts(r.wire?, &r.body)))
+            .find(|t| !t.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// Quantos streamings de chat foram abandonados pelo cliente antes do fim.
+    pub fn stream_disconnects(&self) -> usize {
+        self.control
+            .disconnects
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+fn rejection_response(r: Rejection) -> Response {
+    let status = StatusCode::from_u16(r.status).unwrap_or(StatusCode::TOO_MANY_REQUESTS);
+    let mut resp = (
+        status,
+        Json(json!({ "error": { "message": "servidor ocupado (mock)",
+                                "type": "rate_limit", "code": "queue_full" } })),
+    )
+        .into_response();
+    if let Some(s) = r.retry_after_s {
+        resp.headers_mut()
+            .insert("retry-after", s.to_string().parse().expect("header"));
+    }
+    resp
+}
+
+fn scripted_chat_stream(script: &ChatScript, include_usage: bool) -> Vec<String> {
+    let mut out = vec![chat_chunk(
+        json!({ "role": "assistant", "content": "" }),
+        None,
+    )];
+    for r in &script.reasoning {
+        out.push(chat_chunk(json!({ "reasoning_content": r }), None));
+    }
+    for c in &script.content {
+        out.push(chat_chunk(json!({ "content": c }), None));
+    }
+    out.push(chat_chunk(json!({}), Some("stop")));
+    if include_usage {
+        out.push(
+            json!({ "id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 0,
+                    "model": MODEL_ID, "choices": [],
+                    "usage": { "prompt_tokens": script.prompt_tokens,
+                               "completion_tokens": script.completion_tokens,
+                               "total_tokens": script.prompt_tokens + script.completion_tokens } })
+            .to_string(),
+        );
+    }
+    out.push("[DONE]".into());
+    out
+}
+
+/// Conta como desconexão se o corpo for descartado antes de o último pedaço sair.
+struct DisconnectGuard {
+    control: Arc<Control>,
+    finished: bool,
+}
+
+impl DisconnectGuard {
+    fn finish(&mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for DisconnectGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.control
+                .disconnects
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+fn paced_sse(events: Vec<Event>, delay: std::time::Duration, control: Arc<Control>) -> Response {
+    let guard = DisconnectGuard {
+        control,
+        finished: false,
+    };
+    let stream = futures::stream::unfold(
+        (guard, events.into_iter(), true),
+        move |(mut guard, mut it, first)| async move {
+            if !first && !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            match it.next() {
+                Some(event) => Some((Ok::<Event, Infallible>(event), (guard, it, false))),
+                None => {
+                    guard.finish();
+                    None
+                }
+            }
+        },
+    );
+    Sse::new(stream).into_response()
+}
+
+/// `GET /api/v1/status` com a forma do edge (campos de fila só quando ocupado).
+async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
+    shared
+        .requests
+        .lock()
+        .expect("requests lock")
+        .push(Recorded {
+            method: "GET".into(),
+            path: "/api/v1/status".into(),
+            wire: None,
+            body: Value::Null,
+            headers: header_pairs(&headers),
+        });
+    let busy = shared.control.state().busy.clone();
+    let mut gate = json!({ "active": 0, "queued": 0, "max_active": 1, "max_queue": 8,
+                           "wait_timeout_seconds": 120, "rejected_total": 0, "timed_out_total": 0 });
+    let mut active_model = String::new();
+    if let Some(b) = busy {
+        gate["active"] = json!(1);
+        gate["queued"] = json!(b.waiting);
+        gate["active_client"] = json!(b.active_client);
+        gate["active_model"] = json!(b.active_model);
+        gate["oldest_wait_seconds"] = json!(b.oldest_wait_seconds);
+        active_model = b.active_model;
+    }
+    Json(json!({
+        "service": "cia-edge", "version": "mock", "ready": true, "uptime_seconds": 1,
+        "upstream": { "url": "http://127.0.0.1:0", "reachable": true },
+        "active_model": active_model,
+        "gate": gate,
+        "maintenance": { "state": "running", "draining": false, "drained": false,
+                         "active": 0, "queued": 0, "rejected_total": 0 },
+        "model_statuses": [{ "id": MODEL_ID, "available": true, "context_tokens": 4096 }],
+    }))
 }
 
 fn wants_stream(body: &Value) -> bool {
@@ -216,7 +558,40 @@ pub fn tools_of(wire: Wire, body: &Value) -> Vec<ToolSpec> {
         .cloned()
         .unwrap_or_default();
     list.iter()
-        .filter_map(|t| match wire {
+        .flat_map(|t| {
+            // Responses: `{"type":"namespace","name":"mcp__x","tools":[{"type":"function",...}]}`
+            if wire == Wire::Responses && t.get("type").and_then(Value::as_str) == Some("namespace")
+            {
+                let ns = t.get("name").and_then(Value::as_str).unwrap_or_default();
+                let inner = t
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                return inner
+                    .iter()
+                    .filter_map(|i| {
+                        Some(ToolSpec {
+                            name: i.get("name")?.as_str()?.into(),
+                            kind: i
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("function")
+                                .into(),
+                            schema: i.get("parameters").cloned().unwrap_or(Value::Null),
+                            namespace: Some(ns.to_string()),
+                        })
+                    })
+                    .collect::<Vec<_>>();
+            }
+            tool_spec(wire, t).into_iter().collect()
+        })
+        .collect()
+}
+
+fn tool_spec(wire: Wire, t: &Value) -> Option<ToolSpec> {
+    {
+        match wire {
             Wire::Chat => Some(ToolSpec {
                 name: t.pointer("/function/name")?.as_str()?.into(),
                 kind: "function".into(),
@@ -224,11 +599,13 @@ pub fn tools_of(wire: Wire, body: &Value) -> Vec<ToolSpec> {
                     .pointer("/function/parameters")
                     .cloned()
                     .unwrap_or(Value::Null),
+                namespace: None,
             }),
             Wire::Anthropic => Some(ToolSpec {
                 name: t.get("name")?.as_str()?.into(),
                 kind: "function".into(),
                 schema: t.get("input_schema").cloned().unwrap_or(Value::Null),
+                namespace: None,
             }),
             Wire::Responses => Some(ToolSpec {
                 name: t.get("name")?.as_str()?.into(),
@@ -238,9 +615,10 @@ pub fn tools_of(wire: Wire, body: &Value) -> Vec<ToolSpec> {
                     .unwrap_or("function")
                     .into(),
                 schema: t.get("parameters").cloned().unwrap_or(Value::Null),
+                namespace: None,
             }),
-        })
-        .collect()
+        }
+    }
 }
 
 /// A última entrada da conversa é resultado de ferramenta?
@@ -320,11 +698,52 @@ pub fn powershell_write_command(file_path: &str) -> String {
 
 /// Aplica o roteiro. É pura, para poder ser testada sem rede.
 pub fn decide(config: &MockConfig, tools: &[ToolSpec], after_tool: bool) -> Reply {
+    decide_with(config, tools, after_tool, None)
+}
+
+/// Como [`decide`], com o roteiro opcional de "chamar a ferramenta cujo nome contém X".
+pub fn decide_with(
+    config: &MockConfig,
+    tools: &[ToolSpec],
+    after_tool: bool,
+    script: Option<&ToolCallScript>,
+) -> Reply {
     if tools.is_empty() {
         return Reply::Text(TITLE_REPLY.into());
     }
     if after_tool {
         return Reply::Text(FINAL_REPLY.into());
+    }
+    if let Some(script) = script {
+        if let Some(tool) = tools
+            .iter()
+            .find(|t| t.qualified_name().contains(&script.name_contains))
+        {
+            return match &tool.namespace {
+                Some(ns) => Reply::NamespacedToolCall {
+                    namespace: ns.clone(),
+                    name: tool.name.clone(),
+                    arguments: script.arguments.clone(),
+                },
+                None => Reply::ToolCall {
+                    name: tool.name.clone(),
+                    arguments: script.arguments.clone(),
+                },
+            };
+        }
+        // Claude Code adia as ferramentas MCP: primeiro busca o esquema com `ToolSearch`.
+        if let Some(search) = tools.iter().find(|t| t.name == TOOL_SEARCH) {
+            return Reply::ToolCall {
+                name: search.name.clone(),
+                arguments: json!({ "query": script.name_contains, "max_results": 5 }),
+            };
+        }
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        return Reply::Text(format!(
+            "{NO_TOOL_PREFIX} {:?}; ferramentas: {}",
+            script.name_contains,
+            names.join(",")
+        ));
     }
     match config.scenario {
         Scenario::Text => Reply::Text(TEXT_REPLY.into()),
@@ -369,26 +788,203 @@ pub fn decide(config: &MockConfig, tools: &[ToolSpec], after_tool: bool) -> Repl
     }
 }
 
+/// Identificador de chamada de ferramenta que os roteiros escrevem (e que o servidor troca por
+/// um único por resposta: motores como o Claude Code ignoram `tool_use` com id repetido).
+const CALL_ID: &str = "call_mock_1";
+const TOOLU_ID: &str = "toolu_mock_1";
+
+static CALL_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Número novo para cada resposta (a primeira usa `1`, como antes).
+fn next_call_n() -> usize {
+    CALL_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Troca os ids fixos de chamada de ferramenta por um id novo em todo o valor.
+fn renumbered(mut value: Value, n: usize) -> Value {
+    fn walk(v: &mut Value, id: &str, toolu: &str) {
+        match v {
+            Value::String(s) if s == CALL_ID => *s = id.to_string(),
+            Value::String(s) if s == TOOLU_ID => *s = toolu.to_string(),
+            Value::Array(items) => items.iter_mut().for_each(|i| walk(i, id, toolu)),
+            Value::Object(map) => map.values_mut().for_each(|i| walk(i, id, toolu)),
+            _ => {}
+        }
+    }
+    walk(
+        &mut value,
+        &format!("call_mock_{n}"),
+        &format!("toolu_mock_{n}"),
+    );
+    value
+}
+
+fn reply_for(shared: &Shared, wire: Wire, body: &Value, n: usize) -> Reply {
+    let tools = tools_of(wire, body);
+    let ids = tool_result_ids(wire, body);
+    let mut state = shared.control.state();
+    // Num segundo turno o histórico ainda traz o resultado do primeiro (e o Claude Code cola o
+    // texto novo na mesma mensagem). Só conta como "depois da ferramenta" um resultado cujo id
+    // ainda não foi respondido; sem ids, vale a regra simples de [`after_tool_result`].
+    let fresh: Vec<String> = ids
+        .iter()
+        .filter(|id| !state.answered_calls.contains(*id))
+        .cloned()
+        .collect();
+    let mut after_tool = if ids.is_empty() {
+        after_tool_result(wire, body)
+    } else {
+        !fresh.is_empty()
+    };
+    let script = state.tool_call.clone();
+    if after_tool && !tools.is_empty() {
+        state.answered_calls.extend(ids);
+        // O resultado do `ToolSearch` carrega a ferramenta pedida: agora é hora de chamá-la.
+        if let Some(script) = &script
+            && fresh.iter().any(|id| state.search_calls.contains(id))
+            && tools
+                .iter()
+                .any(|t| t.qualified_name().contains(&script.name_contains))
+        {
+            after_tool = false;
+        }
+    }
+    let reply = decide_with(&shared.config, &tools, after_tool, script.as_ref());
+    if let Reply::ToolCall { name, .. } = &reply
+        && name == TOOL_SEARCH
+        && script.is_some()
+    {
+        state.search_calls.insert(format!("call_mock_{n}"));
+        state.search_calls.insert(format!("toolu_mock_{n}"));
+    }
+    reply
+}
+
+/// Ids de chamada de ferramenta cujos resultados a requisição traz (o histórico inteiro).
+pub fn tool_result_ids(wire: Wire, body: &Value) -> Vec<String> {
+    let list = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let id = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    match wire {
+        Wire::Chat => list("messages")
+            .iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+            .filter_map(|m| id(m, "tool_call_id"))
+            .collect(),
+        Wire::Anthropic => list("messages")
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_array).cloned())
+            .flatten()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .filter_map(|b| id(&b, "tool_use_id"))
+            .collect(),
+        Wire::Responses => list("input")
+            .iter()
+            .filter(|i| {
+                i.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.ends_with("_call_output"))
+            })
+            .filter_map(|i| id(i, "call_id"))
+            .collect(),
+    }
+}
+
+/// Textos dos resultados de ferramenta presentes na requisição (o histórico inteiro).
+pub fn tool_result_texts(wire: Wire, body: &Value) -> Vec<String> {
+    fn text_of(v: Option<&Value>) -> String {
+        match v {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .map(|p| match p.get("text").and_then(Value::as_str) {
+                    Some(t) => t.to_string(),
+                    None => p.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        }
+    }
+    let list = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    match wire {
+        Wire::Chat => list("messages")
+            .iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+            .map(|m| text_of(m.get("content")))
+            .collect(),
+        Wire::Anthropic => list("messages")
+            .iter()
+            .filter_map(|m| m.get("content").and_then(Value::as_array).cloned())
+            .flatten()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            .map(|b| text_of(b.get("content")))
+            .collect(),
+        Wire::Responses => list("input")
+            .iter()
+            .filter(|i| {
+                i.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t.ends_with("_call_output"))
+            })
+            .map(|i| text_of(i.get("output")))
+            .collect(),
+    }
+}
+
 // ---------------------------------------------------------------- OpenAI Chat Completions
 
-async fn chat(State(shared): State<Arc<Shared>>, Json(body): Json<Value>) -> Response {
-    record(&shared, "/v1/chat/completions", Some(Wire::Chat), &body);
-    let reply = decide(
-        &shared.config,
-        &tools_of(Wire::Chat, &body),
-        after_tool_result(Wire::Chat, &body),
+async fn chat(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    record(
+        &shared,
+        &headers,
+        "/v1/chat/completions",
+        Some(Wire::Chat),
+        &body,
     );
+    let (rejection, script, delay) = {
+        let st = shared.control.state();
+        (st.rejection, st.script.clone(), st.token_delay)
+    };
+    if let Some(r) = rejection {
+        return rejection_response(r);
+    }
+    let n = next_call_n();
+    let reply = reply_for(&shared, Wire::Chat, &body, n);
+    let id = format!("call_mock_{n}");
     if wants_stream(&body) {
         let include_usage = body
             .pointer("/stream_options/include_usage")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        sse(chat_stream(&reply, include_usage)
-            .into_iter()
-            .map(|c| Event::default().data(c))
-            .collect())
+        let chunks = match (&reply, script) {
+            (Reply::Text(_), Some(script)) => scripted_chat_stream(&script, include_usage),
+            _ => chat_stream(&reply, include_usage),
+        };
+        paced_sse(
+            chunks
+                .into_iter()
+                .map(|c| Event::default().data(c.replace(CALL_ID, &id)))
+                .collect(),
+            delay,
+            shared.control.clone(),
+        )
     } else {
-        Json(chat_full(&reply)).into_response()
+        Json(renumbered(chat_full(&reply), n)).into_response()
     }
 }
 
@@ -406,11 +1002,13 @@ fn chat_tool_call(name: &str, arguments: &str) -> Value {
 }
 
 pub fn chat_stream(reply: &Reply, include_usage: bool) -> Vec<String> {
+    let reply = &reply.flattened();
     let mut out = vec![chat_chunk(
         json!({ "role": "assistant", "content": "" }),
         None,
     )];
     match reply {
+        Reply::NamespacedToolCall { .. } => unreachable!("já achatado"),
         Reply::Text(text) => {
             out.push(chat_chunk(json!({ "content": text }), None));
             out.push(chat_chunk(json!({}), Some("stop")));
@@ -446,7 +1044,9 @@ fn usage_openai() -> Value {
 }
 
 fn chat_full(reply: &Reply) -> Value {
+    let reply = &reply.flattened();
     let (message, finish) = match reply {
+        Reply::NamespacedToolCall { .. } => unreachable!("já achatado"),
         Reply::Text(text) => (json!({ "role": "assistant", "content": text }), "stop"),
         Reply::ToolCall { name, arguments } => (
             json!({ "role": "assistant", "content": null,
@@ -468,30 +1068,48 @@ fn chat_full(reply: &Reply) -> Value {
 
 // ---------------------------------------------------------------- Anthropic Messages
 
-async fn anthropic(State(shared): State<Arc<Shared>>, Json(body): Json<Value>) -> Response {
-    record(&shared, "/v1/messages", Some(Wire::Anthropic), &body);
-    let reply = decide(
-        &shared.config,
-        &tools_of(Wire::Anthropic, &body),
-        after_tool_result(Wire::Anthropic, &body),
+async fn anthropic(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    record(
+        &shared,
+        &headers,
+        "/v1/messages",
+        Some(Wire::Anthropic),
+        &body,
     );
+    let n = next_call_n();
+    let reply = reply_for(&shared, Wire::Anthropic, &body, n);
     let model = body
         .get("model")
         .and_then(Value::as_str)
         .unwrap_or(MODEL_ID)
         .to_string();
     if wants_stream(&body) {
-        sse(anthropic_stream(&reply, &model)
-            .into_iter()
-            .map(|(name, data)| Event::default().event(name).data(data.to_string()))
-            .collect())
+        let delay = shared.control.state().token_delay;
+        paced_sse(
+            anthropic_stream(&reply, &model)
+                .into_iter()
+                .map(|(name, data)| {
+                    Event::default()
+                        .event(name)
+                        .data(renumbered(data, n).to_string())
+                })
+                .collect(),
+            delay,
+            shared.control.clone(),
+        )
     } else {
-        Json(anthropic_full(&reply, &model)).into_response()
+        Json(renumbered(anthropic_full(&reply, &model), n)).into_response()
     }
 }
 
 fn anthropic_block(reply: &Reply) -> (Value, &'static str) {
+    let reply = &reply.flattened();
     match reply {
+        Reply::NamespacedToolCall { .. } => unreachable!("já achatado"),
         Reply::Text(text) => (json!({ "type": "text", "text": text }), "end_turn"),
         Reply::ToolCall { name, arguments } => (
             json!({ "type": "tool_use", "id": "toolu_mock_1", "name": name, "input": arguments }),
@@ -562,23 +1180,37 @@ fn anthropic_full(reply: &Reply, model: &str) -> Value {
 
 // ---------------------------------------------------------------- OpenAI Responses
 
-async fn responses(State(shared): State<Arc<Shared>>, Json(body): Json<Value>) -> Response {
-    record(&shared, "/v1/responses", Some(Wire::Responses), &body);
-    let reply = decide(
-        &shared.config,
-        &tools_of(Wire::Responses, &body),
-        after_tool_result(Wire::Responses, &body),
+async fn responses(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    record(
+        &shared,
+        &headers,
+        "/v1/responses",
+        Some(Wire::Responses),
+        &body,
     );
+    let n = next_call_n();
+    let reply = reply_for(&shared, Wire::Responses, &body, n);
     if wants_stream(&body) {
-        sse(responses_stream(&reply)
-            .into_iter()
-            .map(|data| {
-                let name = data["type"].as_str().unwrap_or("message").to_string();
-                Event::default().event(name).data(data.to_string())
-            })
-            .collect())
+        let delay = shared.control.state().token_delay;
+        paced_sse(
+            responses_stream(&reply)
+                .into_iter()
+                .map(|data| {
+                    let name = data["type"].as_str().unwrap_or("message").to_string();
+                    Event::default()
+                        .event(name)
+                        .data(renumbered(data, n).to_string())
+                })
+                .collect(),
+            delay,
+            shared.control.clone(),
+        )
     } else {
-        Json(responses_object(&reply, "completed")).into_response()
+        Json(renumbered(responses_object(&reply, "completed"), n)).into_response()
     }
 }
 
@@ -591,6 +1223,15 @@ fn responses_item(reply: &Reply) -> Value {
         Reply::ToolCall { name, arguments } => json!({
             "id": "fc_mock", "type": "function_call", "status": "completed",
             "call_id": "call_mock_1", "name": name, "arguments": arguments.to_string()
+        }),
+        Reply::NamespacedToolCall {
+            namespace,
+            name,
+            arguments,
+        } => json!({
+            "id": "fc_mock", "type": "function_call", "status": "completed",
+            "call_id": "call_mock_1", "namespace": namespace, "name": name,
+            "arguments": arguments.to_string()
         }),
         Reply::CustomToolCall { name, input } => json!({
             "id": "ctc_mock", "type": "custom_tool_call", "status": "completed",
@@ -631,7 +1272,7 @@ pub fn responses_stream(reply: &Reply) -> Vec<Value> {
                              "output_index": 0, "content_index": 0, "delta": text }),
             );
         }
-        Reply::ToolCall { arguments, .. } => {
+        Reply::ToolCall { arguments, .. } | Reply::NamespacedToolCall { arguments, .. } => {
             added["status"] = json!("in_progress");
             added["arguments"] = json!("");
             out.push(
@@ -782,6 +1423,7 @@ mod tests {
             name: name.into(),
             kind: "function".into(),
             schema: json!({ "type": "object", "properties": properties }),
+            namespace: None,
         }
     }
 
@@ -820,11 +1462,99 @@ mod tests {
     }
 
     #[test]
+    fn chama_a_ferramenta_cujo_nome_contem_o_trecho() {
+        let script = ToolCallScript {
+            name_contains: "memoria_buscar".into(),
+            arguments: json!({ "consulta": "x" }),
+        };
+        let c = cfg(Scenario::Text);
+        for name in ["mcp__central__memoria_buscar", "central_memoria_buscar"] {
+            let tools = [tool("read", &["path"]), tool(name, &["consulta"])];
+            assert_eq!(
+                decide_with(&c, &tools, false, Some(&script)),
+                Reply::ToolCall {
+                    name: name.into(),
+                    arguments: json!({ "consulta": "x" })
+                }
+            );
+            assert_eq!(
+                decide_with(&c, &tools, true, Some(&script)),
+                Reply::Text(FINAL_REPLY.into())
+            );
+        }
+        match decide_with(&c, &[tool("read", &[])], false, Some(&script)) {
+            Reply::Text(t) => assert!(t.starts_with(NO_TOOL_PREFIX)),
+            other => panic!("esperava texto, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extrai_resultados_de_ferramenta_dos_tres_formatos() {
+        let chat = json!({ "messages": [{ "role": "tool", "content": "a" }] });
+        let anthropic = json!({ "messages": [{ "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "t",
+              "content": [{ "type": "text", "text": "b" }] }] }] });
+        let responses = json!({ "input": [{ "type": "function_call_output", "output": "c" }] });
+        assert_eq!(tool_result_texts(Wire::Chat, &chat), ["a"]);
+        assert_eq!(tool_result_texts(Wire::Anthropic, &anthropic), ["b"]);
+        assert_eq!(tool_result_texts(Wire::Responses, &responses), ["c"]);
+    }
+
+    #[test]
+    fn ferramentas_em_namespace_e_busca_adiada() {
+        let responses = json!({ "tools": [
+            { "type": "function", "name": "exec_command", "parameters": {} },
+            { "type": "namespace", "name": "mcp__central", "tools": [
+                { "type": "function", "name": "memoria_buscar", "parameters": {} }] }] });
+        let tools = tools_of(Wire::Responses, &responses);
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[1].qualified_name(), "mcp__central__memoria_buscar");
+        let script = ToolCallScript {
+            name_contains: "memoria_buscar".into(),
+            arguments: json!({ "consulta": "x" }),
+        };
+        let c = cfg(Scenario::Text);
+        assert_eq!(
+            decide_with(&c, &tools, false, Some(&script)),
+            Reply::NamespacedToolCall {
+                namespace: "mcp__central".into(),
+                name: "memoria_buscar".into(),
+                arguments: json!({ "consulta": "x" })
+            }
+        );
+        let item = responses_item(&decide_with(&c, &tools, false, Some(&script)));
+        assert_eq!(item["namespace"], "mcp__central");
+        assert_eq!(item["name"], "memoria_buscar");
+        // Sem a ferramenta, mas com `ToolSearch`: busca primeiro.
+        let deferred = [tool("ToolSearch", &["query", "max_results"])];
+        match decide_with(&c, &deferred, false, Some(&script)) {
+            Reply::ToolCall { name, arguments } => {
+                assert_eq!(name, "ToolSearch");
+                assert_eq!(arguments["query"], "memoria_buscar");
+            }
+            other => panic!("esperava ToolSearch, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ids_de_resultado_nos_tres_formatos() {
+        let chat = json!({ "messages": [{ "role": "tool", "tool_call_id": "a", "content": "x" }] });
+        let anthropic = json!({ "messages": [{ "role": "user", "content": [
+            { "type": "tool_result", "tool_use_id": "b", "content": "x" },
+            { "type": "text", "text": "novo turno" }] }] });
+        let responses = json!({ "input": [{ "type": "function_call_output", "call_id": "c" }] });
+        assert_eq!(tool_result_ids(Wire::Chat, &chat), ["a"]);
+        assert_eq!(tool_result_ids(Wire::Anthropic, &anthropic), ["b"]);
+        assert_eq!(tool_result_ids(Wire::Responses, &responses), ["c"]);
+    }
+
+    #[test]
     fn codex_usa_apply_patch_custom() {
         let tools = [ToolSpec {
             name: "apply_patch".into(),
             kind: "custom".into(),
             schema: Value::Null,
+            namespace: None,
         }];
         match decide(&cfg(Scenario::WriteFile), &tools, false) {
             Reply::CustomToolCall { input, .. } => {

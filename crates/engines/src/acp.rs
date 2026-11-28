@@ -12,12 +12,15 @@ use std::time::Instant;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionKind, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, SetSessionModeRequest, TextContent,
+    InitializeRequest, PermissionOptionKind, RequestPermissionRequest,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, LineDirection};
 use serde_json::Value;
+
+use crate::session::{
+    AgentSession, MappedChoice, PermissionChoice, PermissionDecider, PermissionPrompt,
+    SessionConfig, map_choice,
+};
 
 /// Como lançar um agente ACP.
 #[derive(Clone, Debug, Default)]
@@ -104,7 +107,7 @@ pub const STDERR_TAIL: usize = 200;
 /// cortado neste número de caracteres por linha.
 pub const TRACE_LINE_MAX: usize = 600;
 
-fn trace_enabled() -> bool {
+pub(crate) fn trace_enabled() -> bool {
     std::env::var_os("IA_SH_ACP_TRACE").is_some_and(|v| v == "1")
 }
 
@@ -126,7 +129,59 @@ pub fn choose_option(
         .map(|o| o.option_id.to_string())
 }
 
+/// Decisor que aplica uma [`PermissionPolicy`] fixa e registra cada pedido no relatório.
+struct PolicyDecider {
+    policy: PermissionPolicy,
+    started: Instant,
+    report: Arc<Mutex<RunReport>>,
+}
+
+#[async_trait::async_trait]
+impl PermissionDecider for PolicyDecider {
+    async fn decide(&self, prompt: PermissionPrompt) -> PermissionChoice {
+        let choice = match self.policy {
+            PermissionPolicy::AllowOnce => PermissionChoice::AllowOnce,
+            PermissionPolicy::Reject => PermissionChoice::Reject,
+        };
+        let chosen = match map_choice(&prompt.options, choice) {
+            MappedChoice::Option(id) => Some(id),
+            MappedChoice::Cancel => None,
+        };
+        let record = PermissionRecord {
+            at_ms: self.started.elapsed().as_millis(),
+            title: prompt.title.clone(),
+            options: prompt
+                .options
+                .iter()
+                .map(|o| format!("{}:{}", pascal_case(&o.kind), o.name))
+                .collect(),
+            chosen,
+        };
+        self.report
+            .lock()
+            .expect("report lock")
+            .permissions
+            .push(record);
+        choice
+    }
+}
+
+/// `allow_once` → `AllowOnce` (o formato de depuração que o relatório sempre usou).
+fn pascal_case(snake: &str) -> String {
+    snake
+        .split('_')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 /// Roda um único prompt numa sessão nova e devolve o relatório.
+///
+/// É uma [`AgentSession`] de um turno só, com um decisor que aplica `policy`.
 pub async fn run_single_prompt(
     command: &AcpCommand,
     cwd: &Path,
@@ -136,146 +191,55 @@ pub async fn run_single_prompt(
 ) -> anyhow::Result<RunReport> {
     let started = Instant::now();
     let report = Arc::new(Mutex::new(RunReport::default()));
-
-    let stderr_report = report.clone();
-    let trace = trace_enabled();
-    let agent = AcpAgent::new(
-        AcpAgentConfig::new(&command.program)
-            .args(command.args.iter().cloned())
-            .envs(command.env.iter().map(|(k, v)| (k.clone(), v.clone()))),
-    )
-    .with_debug(move |line, direction| {
-        if trace {
-            let shown: String = line.chars().take(TRACE_LINE_MAX).collect();
-            eprintln!("[acp {direction:?}] {shown}");
-        }
-        if direction == LineDirection::Stderr {
-            let mut r = stderr_report.lock().expect("report lock");
-            r.stderr_tail.push(line.to_string());
-            let excess = r.stderr_tail.len().saturating_sub(STDERR_TAIL);
-            r.stderr_tail.drain(..excess);
-        }
+    let event_report = report.clone();
+    let sink: EventSink = Arc::new(move |event: &EngineEvent| {
+        on_event(event);
+        event_report
+            .lock()
+            .expect("report lock")
+            .events
+            .push(event.clone());
     });
-
-    let notif_report = report.clone();
-    let perm_report = report.clone();
-    let main_report = report.clone();
-    let cwd = cwd.to_path_buf();
-    let prompt = prompt.to_string();
-    let session_mode = command.session_mode.clone();
-
-    let outcome = agent_client_protocol::Client
-        .v1()
-        .name("ia-sh-2")
-        .on_receive_notification(
-            async move |notification: SessionNotification, _cx| {
-                let payload = serde_json::to_value(&notification.update).unwrap_or(Value::Null);
-                let kind = payload
-                    .get("sessionUpdate")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string();
-                let event = EngineEvent {
-                    at_ms: started.elapsed().as_millis(),
-                    kind,
-                    payload,
-                };
-                on_event(&event);
-                notif_report.lock().expect("report lock").events.push(event);
-                Ok(())
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_request(
-            async move |request: RequestPermissionRequest, responder, _cx| {
-                let chosen = choose_option(&request, policy);
-                let record = PermissionRecord {
-                    at_ms: started.elapsed().as_millis(),
-                    title: request.tool_call.fields.title.clone().unwrap_or_default(),
-                    options: request
-                        .options
-                        .iter()
-                        .map(|o| format!("{:?}:{}", o.kind, o.name))
-                        .collect(),
-                    chosen: chosen.clone(),
-                };
-                perm_report
-                    .lock()
-                    .expect("report lock")
-                    .permissions
-                    .push(record);
-                let outcome = match chosen {
-                    Some(id) => {
-                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id))
-                    }
-                    None => RequestPermissionOutcome::Cancelled,
-                };
-                responder.respond(RequestPermissionResponse::new(outcome))
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        .connect_with(agent, async move |connection: ConnectionTo<Agent>| {
-            let init = connection
-                .send_request(InitializeRequest::new(ProtocolVersion::V1))
-                .block_task()
-                .await?;
-            let session = connection
-                .send_request(NewSessionRequest::new(cwd))
-                .block_task()
-                .await?;
-            {
-                let mut r = main_report.lock().expect("report lock");
-                r.agent_info = serde_json::to_value(&init.agent_info).ok();
-                r.session_id = session.session_id.to_string();
-                r.session_modes = serde_json::to_value(&session.modes).ok();
-            }
-            if let Some(wanted) = &session_mode {
-                let offered = session.modes.as_ref().is_some_and(|m| {
-                    m.available_modes
-                        .iter()
-                        .any(|mode| mode.id.to_string() == *wanted)
-                });
-                if !offered {
-                    return Err(agent_client_protocol::Error::internal_error().data(
-                        Value::String(format!(
-                            "o motor não oferece o modo de sessão {wanted:?}; modos: {:?}",
-                            serde_json::to_value(&session.modes).unwrap_or(Value::Null)
-                        )),
-                    ));
-                }
-                connection
-                    .send_request(SetSessionModeRequest::new(
-                        session.session_id.clone(),
-                        wanted.clone(),
-                    ))
-                    .block_task()
-                    .await?;
-                main_report
-                    .lock()
-                    .expect("report lock")
-                    .session_mode_applied = Some(wanted.clone());
-            }
-            let response = connection
-                .send_request(PromptRequest::new(
-                    session.session_id.clone(),
-                    vec![ContentBlock::Text(TextContent::new(prompt))],
-                ))
-                .block_task()
-                .await?;
-            Ok(format!("{:?}", response.stop_reason))
-        })
-        .await;
+    let session = AgentSession::start(SessionConfig {
+        command: command.clone(),
+        cwd: cwd.to_path_buf(),
+        mcp_servers: Vec::new(),
+        decider: Arc::new(PolicyDecider {
+            policy,
+            started,
+            report: report.clone(),
+        }),
+        on_event: sink,
+    })
+    .await?;
+    {
+        let info = session.info();
+        let mut r = report.lock().expect("report lock");
+        r.agent_info = info.agent_info.clone();
+        r.session_id = session.session_id().to_string();
+        r.session_modes = info.session_modes.clone();
+        r.session_mode_applied = info.session_mode_applied.clone();
+    }
+    let outcome = session.prompt(prompt).await;
+    let stderr_tail = session.stderr_tail();
+    let _ = session.close().await;
 
     let mut final_report = report.lock().expect("report lock").clone();
     final_report.elapsed_ms = started.elapsed().as_millis();
+    final_report.stderr_tail = stderr_tail;
     match outcome {
         Ok(stop) => {
             final_report.stop_reason = stop;
             Ok(final_report)
         }
         Err(err) => Err(anyhow::anyhow!(
-            "a rodada ACP falhou: {err}\n--- stderr do agente (fim) ---\n{}",
-            final_report.stderr_tail.join("\n")
+            "a rodada ACP falhou: {err}
+--- stderr do agente (fim) ---
+{}",
+            final_report.stderr_tail.join(
+                "
+"
+            )
         )),
     }
 }

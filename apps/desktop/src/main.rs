@@ -1,0 +1,58 @@
+//! IA_SH_2: casca desktop (Tauri 2) da interface Pergaminho.
+//!
+//! A interface estática fica em `ui/`; os comandos em `commands.rs` falam com um
+//! [`backend::Backend`]. Por padrão o backend é o [`real::RealBackend`]; com `IA_SH_DEMO=1` o app
+//! abre com o `DemoBackend` (dados de mentira, sem rede e sem gravar nada).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod backend;
+mod commands;
+mod demo;
+mod real;
+
+use std::sync::Arc;
+
+use commands::SharedBackend;
+
+/// Escolhe o backend: real, ou demonstração com `IA_SH_DEMO=1`.
+fn build_backend() -> SharedBackend {
+    if std::env::var_os("IA_SH_DEMO").is_some_and(|v| v == "1") {
+        return Arc::new(demo::DemoBackend::new());
+    }
+    let deps = real::Deps::production().expect("não foi possível preparar o IA_SH_2");
+    let backend = real::RealBackend::new(deps);
+    let memory = backend.clone();
+    tauri::async_runtime::spawn(async move {
+        // Se falhar, o aviso já foi guardado e aparece na interface.
+        let _ = memory.start_memory().await;
+    });
+    Arc::new(backend)
+}
+
+fn main() {
+    let backend = build_backend();
+    let on_exit = Arc::clone(&backend);
+    tauri::Builder::default()
+        // Só o comando `workdir_pick` usa o plugin; nenhuma permissão `dialog:*` é concedida à UI.
+        .plugin(tauri_plugin_dialog::init())
+        .manage(backend)
+        .invoke_handler(tauri::generate_handler![
+            commands::settings_get,
+            commands::settings_save,
+            commands::models_list,
+            commands::chat_send,
+            commands::chat_cancel,
+            commands::mode_state,
+            commands::permission_answer,
+            commands::memory_grant_answer,
+            commands::notices_take,
+            commands::workdir_pick,
+        ])
+        .build(tauri::generate_context!())
+        .expect("falha ao iniciar o IA_SH_2")
+        .run(move |_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(on_exit.shutdown());
+            }
+        });
+}

@@ -1,0 +1,1002 @@
+//! RealBackend contra o `mock-llm` e peças falsas: nada de GPU, servidor real nem credencial real.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_core::arbiter::{ArbiterOptions, ServerGate};
+use async_trait::async_trait;
+use edge_client::{CredentialSource, EdgeError};
+use memory::Scope;
+use memory::broker::{Decision, GrantClient, GrantRequest, pipe_path};
+use mock_llm::{ChatScript, MockConfig, MockModel, MockServer, Scenario};
+
+use super::{Deps, RealBackend};
+use crate::backend::{
+    Backend, ChatEvent, ChatRequest, DoneReason, Effort, EventSink, HistoryMessage, HistoryRole,
+    Holder, MemoryGrantAnswer, MemoryScope, PermissionAnswer, PermissionDecision, RunMode,
+    SendShortcut, Settings, ToolStatus,
+};
+
+// ---- Peças falsas --------------------------------------------------------------------------
+
+struct FakeKey(&'static str);
+
+impl CredentialSource for FakeKey {
+    fn api_key(&self) -> edge_client::Result<Option<String>> {
+        Ok(Some(self.0.to_owned()))
+    }
+}
+
+/// Gate falso: livre, ocupado por outro app ou servidor fora do ar.
+#[derive(Default)]
+struct FakeGate {
+    busy: Mutex<Option<String>>,
+    down: Mutex<bool>,
+}
+
+impl FakeGate {
+    fn set_busy(&self, reason: Option<&str>) {
+        *self.busy.lock().unwrap() = reason.map(str::to_owned);
+    }
+
+    fn set_down(&self, down: bool) {
+        *self.down.lock().unwrap() = down;
+    }
+}
+
+#[async_trait]
+impl ServerGate for FakeGate {
+    async fn external_busy(&self) -> anyhow::Result<Option<String>> {
+        if *self.down.lock().unwrap() {
+            return Err(anyhow::Error::new(EdgeError::NotRunning));
+        }
+        Ok(self.busy.lock().unwrap().clone())
+    }
+}
+
+/// Registra os eventos de uma rodada e deixa o teste esperar por eles.
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<ChatEvent>>>);
+
+impl Events {
+    fn sink(&self) -> EventSink {
+        let events = self.0.clone();
+        Arc::new(move |event| {
+            events.lock().unwrap().push(event);
+            Ok(())
+        })
+    }
+
+    /// Como `sink`, mas também chama `react` a cada evento (a "interface" respondendo).
+    fn sink_with(&self, react: impl Fn(&ChatEvent) + Send + Sync + 'static) -> EventSink {
+        let events = self.0.clone();
+        Arc::new(move |event| {
+            react(&event);
+            events.lock().unwrap().push(event);
+            Ok(())
+        })
+    }
+
+    fn all(&self) -> Vec<ChatEvent> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn text(&self) -> String {
+        self.all()
+            .iter()
+            .filter_map(|e| match e {
+                ChatEvent::Delta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn wait_for(&self, what: &str, check: impl Fn(&[ChatEvent]) -> bool) {
+        for _ in 0..600 {
+            if check(&self.all()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!(
+            "tempo esgotado esperando: {what}; eventos: {:?}",
+            self.all()
+        );
+    }
+
+    fn done(&self) -> Option<DoneReason> {
+        self.all().iter().rev().find_map(|e| match e {
+            ChatEvent::Done { reason } => Some(*reason),
+            _ => None,
+        })
+    }
+
+    fn error(&self) -> Option<String> {
+        self.all().iter().find_map(|e| match e {
+            ChatEvent::Error { message } => Some(message.clone()),
+            _ => None,
+        })
+    }
+}
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct Harness {
+    backend: RealBackend,
+    mock: MockServer,
+    gate: Arc<FakeGate>,
+    dir: tempfile::TempDir,
+    pipe: String,
+}
+
+fn tools_dir() -> PathBuf {
+    std::env::var_os("IA_SH_TOOLS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tools"))
+}
+
+fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
+    let pipe = pipe_path(&format!(
+        "ia-sh-2-desktop-test-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let data = dir.join("data");
+    let gate: Arc<dyn ServerGate> = gate.clone();
+    (
+        Deps {
+            memory_db: data.join("memoria.db"),
+            data_dir: data,
+            pipe: pipe.clone(),
+            inference_key: Arc::new(FakeKey("segredo-de-teste")),
+            claude_key: Arc::new(FakeKey("gateway-de-teste")),
+            gate: Some(gate),
+            tools_dir: tools_dir(),
+            central_mcp: None,
+            arbiter: ArbiterOptions {
+                recheck_interval: Duration::from_millis(50),
+                max_wait: None,
+            },
+            memory_timeout: Duration::from_millis(400),
+            permission_timeout: Duration::from_secs(60),
+        },
+        pipe,
+    )
+}
+
+fn ui_settings(workdir: Option<&Path>) -> Settings {
+    Settings {
+        nickname: "ana".into(),
+        full_name: "Ana Souza".into(),
+        send_shortcut: SendShortcut::CtrlEnter,
+        reduce_motion: true,
+        model: "mock-agent".into(),
+        agent_model: "mock-agent".into(),
+        engine: "opencode".into(),
+        effort: Effort::High,
+        agent_workdir: workdir
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        claude_load_user_config: true,
+    }
+}
+
+/// Monta o backend apontado para o mock. As configurações do edge vão direto no arquivo.
+async fn harness(scenario: Scenario, workdir: Option<&Path>) -> Harness {
+    let dir = tempfile::Builder::new()
+        .prefix("ia_sh_2-desktop-")
+        .tempdir()
+        .unwrap();
+    let mock_workspace = workdir.map_or_else(|| dir.path().join("ws"), Path::to_path_buf);
+    std::fs::create_dir_all(&mock_workspace).unwrap();
+    let mock = mock_llm::start(MockConfig {
+        workspace: mock_workspace,
+        scenario,
+    })
+    .await
+    .unwrap();
+    let gate = Arc::new(FakeGate::default());
+    let (deps, pipe) = deps(dir.path(), &gate);
+    std::fs::create_dir_all(&deps.data_dir).unwrap();
+    // o id do mock só é liberado para o agente por este catálogo do usuário
+    std::fs::write(
+        deps.data_dir.join("modelos.toml"),
+        "[[rule]]\npattern = \"mock\"\nrole = \"both\"\n[[rule]]\npattern = \"so-agente\"\nrole = \"agent\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        deps.data_dir.join("settings.toml"),
+        format!(
+            "edge_base_url = \"{}\"\nedge_status_url = \"{}\"\n",
+            mock.root_url(),
+            mock.root_url()
+        ),
+    )
+    .unwrap();
+    let backend = RealBackend::new(deps);
+    backend.settings_save(ui_settings(workdir)).await.unwrap();
+    backend.models_list().await.unwrap();
+    Harness {
+        backend,
+        mock,
+        gate,
+        dir,
+        pipe,
+    }
+}
+
+fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
+    ChatRequest {
+        run_id: run.into(),
+        mode,
+        conversation_id: "c1".into(),
+        model: "mock-agent".into(),
+        engine: (mode == RunMode::Agent).then(|| "opencode".into()),
+        effort: Effort::Medium,
+        text: text.into(),
+        history: Vec::new(),
+    }
+}
+
+fn spawn_run(
+    backend: &RealBackend,
+    req: ChatRequest,
+    sink: EventSink,
+) -> tokio::task::JoinHandle<Result<(), String>> {
+    let backend = backend.clone();
+    tokio::spawn(async move { backend.chat_send(req, sink).await })
+}
+
+fn script(tokens: usize, delay_ms: u64, mock: &MockServer) {
+    mock.set_token_delay(Duration::from_millis(delay_ms));
+    mock.set_chat_script(ChatScript {
+        reasoning: vec!["pensando".into()],
+        content: (0..tokens).map(|i| format!("t{i} ")).collect(),
+        prompt_tokens: 11,
+        completion_tokens: tokens as u32,
+    });
+}
+
+// ---- Configurações -------------------------------------------------------------------------
+
+#[tokio::test]
+async fn settings_round_trip_survives_a_restart() {
+    let h = harness(Scenario::Text, None).await;
+    let work = h.dir.path().join("projeto");
+    std::fs::create_dir_all(&work).unwrap();
+    let wanted = ui_settings(Some(&work));
+    let saved = h.backend.settings_save(wanted).await.unwrap();
+    assert_eq!(saved.agent_workdir, work.to_string_lossy());
+
+    let (deps, _) = deps(h.dir.path(), &h.gate);
+    let again = RealBackend::new(deps);
+    let loaded = again.settings_get().await.unwrap();
+    assert_eq!(loaded, saved);
+    assert_eq!(loaded.nickname, "ana");
+    assert_eq!(loaded.full_name, "Ana Souza");
+    assert_eq!(loaded.send_shortcut, SendShortcut::CtrlEnter);
+    assert_eq!(loaded.model, "mock-agent");
+    // o que a interface não edita (o endereço do servidor) continua no arquivo
+    let text = std::fs::read_to_string(h.dir.path().join("data/settings.toml")).unwrap();
+    assert!(text.contains(&h.mock.root_url()), "{text}");
+    assert!(again.notices_take().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn claude_user_config_switch_is_saved_and_reaches_the_agent_settings() {
+    let h = harness(Scenario::Text, None).await;
+    assert!(
+        h.backend
+            .settings_get()
+            .await
+            .unwrap()
+            .claude_load_user_config
+    );
+
+    let mut off = ui_settings(None);
+    off.claude_load_user_config = false;
+    let saved = h.backend.settings_save(off).await.unwrap();
+    assert!(!saved.claude_load_user_config);
+    // é este valor que o `agent.rs` lê ao montar a sessão do Claude
+    assert!(!h.backend.inner.env.settings().claude_load_user_config);
+    let text = std::fs::read_to_string(h.dir.path().join("data/settings.toml")).unwrap();
+    assert!(text.contains("claude_load_user_config = false"), "{text}");
+
+    let (deps, _) = deps(h.dir.path(), &h.gate);
+    let again = RealBackend::new(deps);
+    assert!(!again.settings_get().await.unwrap().claude_load_user_config);
+
+    // sem o campo (uma interface antiga), o padrão é ligado
+    let json = r#"{"nickname":"a","fullName":"","sendShortcut":"enter","reduceMotion":false,"model":"","engine":"opencode","effort":"medium"}"#;
+    let old: Settings = serde_json::from_str(json).unwrap();
+    assert!(old.claude_load_user_config);
+}
+
+#[tokio::test]
+async fn invalid_settings_are_refused_and_a_broken_file_warns_once() {
+    let h = harness(Scenario::Text, None).await;
+    let mut bad = ui_settings(None);
+    bad.agent_workdir = h
+        .dir
+        .path()
+        .join("nao-existe")
+        .to_string_lossy()
+        .into_owned();
+    let err = h.backend.settings_save(bad).await.unwrap_err();
+    assert!(err.contains("não existe"), "{err}");
+    let mut bad = ui_settings(None);
+    bad.engine = "zzz".into();
+    assert!(h.backend.settings_save(bad).await.is_err());
+
+    std::fs::write(h.dir.path().join("data/settings.toml"), "effort = [[[ lixo").unwrap();
+    let (deps, _) = deps(h.dir.path(), &h.gate);
+    let broken = RealBackend::new(deps);
+    let notices = broken.notices_take().await.unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("inválido"), "{notices:?}");
+    assert!(broken.notices_take().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn model_roles_filter_the_lists_and_validate_the_choice() {
+    let h = harness(Scenario::Text, None).await;
+    let model = |id: &str| MockModel {
+        id: id.into(),
+        context_length: None,
+    };
+    h.mock.set_models(vec![
+        model("mock-agent"),
+        model("so-agente-1"),
+        model("sem-regra"),
+    ]);
+    let models = h.backend.models_list().await.unwrap();
+    let roles: Vec<_> = models
+        .iter()
+        .map(|m| (m.id.as_str(), m.role.as_str(), m.agent_capable))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("mock-agent", "both", true),
+            ("so-agente-1", "agent", true),
+            ("sem-regra", "chat", false)
+        ]
+    );
+    let mut s = ui_settings(None);
+    s.agent_model = "sem-regra".into();
+    let err = h.backend.settings_save(s).await.unwrap_err();
+    assert!(err.contains("não está liberado"), "{err}");
+    let mut s = ui_settings(None);
+    s.model = "so-agente-1".into();
+    let err = h.backend.settings_save(s).await.unwrap_err();
+    assert!(err.contains("só para o modo agente"), "{err}");
+    // na hora de rodar, o backend também recusa
+    let events = Events::default();
+    let mut req = request("r", RunMode::Chat, "oi");
+    req.model = "so-agente-1".into();
+    h.backend.chat_send(req, events.sink()).await.unwrap();
+    assert!(events.error().unwrap().contains("só para o modo agente"));
+    let work = h.dir.path().join("w");
+    std::fs::create_dir_all(&work).unwrap();
+    h.backend
+        .settings_save(ui_settings(Some(&work)))
+        .await
+        .unwrap();
+    let events = Events::default();
+    let mut req = request("r2", RunMode::Agent, "oi");
+    req.model = "sem-regra".into();
+    h.backend.chat_send(req, events.sink()).await.unwrap();
+    assert!(events.error().unwrap().contains("não está liberado"));
+}
+
+#[tokio::test]
+async fn a_broken_user_catalog_warns_and_falls_back_to_the_shipped_one() {
+    let h = harness(Scenario::Text, None).await;
+    std::fs::write(
+        h.dir.path().join("data/modelos.toml"),
+        "[[rule]]\npattern = ",
+    )
+    .unwrap();
+    let (deps, _) = deps(h.dir.path(), &h.gate);
+    let again = RealBackend::new(deps);
+    let notices = again.notices_take().await.unwrap();
+    assert!(
+        notices.iter().any(|n| n.contains("modelos.toml")),
+        "{notices:?}"
+    );
+    // o catálogo que acompanha o app classifica pelos ids do dono
+    let roles = &again.inner().roles;
+    assert!(roles.role_of("qwen36-35b").allows_agent());
+    assert!(!roles.role_of("qwen36-hauhaucs").allows_agent());
+    assert!(!roles.role_of("id-desconhecido").allows_agent());
+    assert!(!roles.role_of("gemma4-26b-x").allows_chat());
+}
+
+#[tokio::test]
+async fn models_come_with_context_and_agent_capability() {
+    let h = harness(Scenario::Text, None).await;
+    h.mock.set_models(vec![MockModel {
+        id: "mock-agent".into(),
+        context_length: Some(65536),
+    }]);
+    let models = h.backend.models_list().await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "mock-agent");
+    assert_eq!(models[0].name, "mock-agent");
+    assert_eq!(models[0].description, "65 mil tokens de contexto");
+    let info = h.backend.inner().model_info("mock-agent").unwrap();
+    assert_eq!(info.context_length, Some(65536));
+}
+
+// ---- Chat, fila e lease --------------------------------------------------------------------
+
+#[tokio::test]
+async fn chat_streams_and_releases_the_lease() {
+    let h = harness(Scenario::Text, None).await;
+    script(3, 0, &h.mock);
+    let events = Events::default();
+    let mut req = request("r1", RunMode::Chat, "e agora?");
+    req.history = vec![
+        HistoryMessage {
+            role: HistoryRole::User,
+            content: "oi".into(),
+        },
+        HistoryMessage {
+            role: HistoryRole::Assistant,
+            content: "olá".into(),
+        },
+    ];
+    h.backend.chat_send(req, events.sink()).await.unwrap();
+
+    let all = events.all();
+    assert!(matches!(all[0], ChatEvent::Started), "{all:?}");
+    assert!(
+        all.iter()
+            .any(|e| matches!(e, ChatEvent::Reasoning { text } if text == "pensando"))
+    );
+    assert_eq!(events.text(), "t0 t1 t2 ");
+    assert!(all.iter().any(|e| matches!(
+        e,
+        ChatEvent::Usage {
+            prompt_tokens: 11,
+            completion_tokens: 3
+        }
+    )));
+    assert_eq!(events.done(), Some(DoneReason::Completed));
+    assert!(
+        !all.iter().any(|e| matches!(e, ChatEvent::Queued { .. })),
+        "sem concorrência não há fila: {all:?}"
+    );
+
+    // o histórico foi junto, na ordem, e a requisição identifica o app
+    let sent = h
+        .mock
+        .recorded()
+        .into_iter()
+        .find(|r| r.path.ends_with("/chat/completions"))
+        .unwrap();
+    let roles: Vec<_> = sent.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    assert_eq!(sent.body["messages"][2]["content"], "e agora?");
+    let header = |name: &str| {
+        sent.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(header("x-cia-client").as_deref(), Some("ia-sh-2"));
+    assert_eq!(
+        header("authorization").as_deref(),
+        Some("Bearer segredo-de-teste")
+    );
+
+    // a vaga voltou
+    let state = h.backend.mode_state().await.unwrap();
+    assert_eq!(state.holder, Holder::Free);
+    assert!(state.chat_available && state.agent_available && state.server_online);
+}
+
+#[tokio::test]
+async fn a_second_request_queues_behind_the_first_with_position_one() {
+    let h = harness(Scenario::Text, None).await;
+    script(8, 60, &h.mock);
+    let first = Events::default();
+    let second = Events::default();
+    let task_a = spawn_run(&h.backend, request("a", RunMode::Chat, "um"), first.sink());
+    first
+        .wait_for("o primeiro começar", |e| {
+            e.iter().any(|x| matches!(x, ChatEvent::Started))
+        })
+        .await;
+    let task_b = spawn_run(
+        &h.backend,
+        request("b", RunMode::Chat, "dois"),
+        second.sink(),
+    );
+    second
+        .wait_for("o segundo ir para a fila", |e| {
+            e.iter()
+                .any(|x| matches!(x, ChatEvent::Queued { position: 1 }))
+        })
+        .await;
+
+    // enquanto isso, a interface vê o chat em uso, o agente bloqueado e a fila
+    let state = h.backend.mode_state().await.unwrap();
+    assert_eq!(state.holder, Holder::Chat);
+    assert!(!state.agent_available && state.chat_available);
+    assert_eq!(state.reason.as_deref(), Some("O chat está em uso."));
+    assert_eq!(state.queue_position, Some(1));
+    assert!(
+        !second.all().iter().any(|e| matches!(e, ChatEvent::Started)),
+        "o segundo não pode começar antes do primeiro terminar"
+    );
+
+    task_a.await.unwrap().unwrap();
+    task_b.await.unwrap().unwrap();
+    assert_eq!(first.done(), Some(DoneReason::Completed));
+    assert_eq!(second.done(), Some(DoneReason::Completed));
+    assert!(second.text().starts_with("t0 "));
+    assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+}
+
+#[tokio::test]
+async fn a_busy_server_is_reported_as_another_app() {
+    let h = harness(Scenario::Text, None).await;
+    script(2, 0, &h.mock);
+    h.gate
+        .set_busy(Some("O servidor local está ocupado com Claude Local."));
+    let events = Events::default();
+    let task = spawn_run(&h.backend, request("r", RunMode::Chat, "oi"), events.sink());
+    events
+        .wait_for("o aviso de fila", |e| {
+            e.iter()
+                .any(|x| matches!(x, ChatEvent::Queued { position: 1 }))
+        })
+        .await;
+    let state = h.backend.mode_state().await.unwrap();
+    assert!(!state.chat_available && !state.agent_available);
+    assert_eq!(state.reason.as_deref(), Some("Ocupado por outro app."));
+    assert!(state.server_online);
+    assert!(!events.all().iter().any(|e| matches!(e, ChatEvent::Started)));
+
+    h.gate.set_busy(None);
+    task.await.unwrap().unwrap();
+    assert_eq!(events.done(), Some(DoneReason::Completed));
+    assert_eq!(events.text(), "t0 t1 ");
+}
+
+#[tokio::test]
+async fn cancel_while_streaming_stops_the_stream_and_frees_the_lease() {
+    let h = harness(Scenario::Text, None).await;
+    script(200, 50, &h.mock);
+    let events = Events::default();
+    let task = spawn_run(
+        &h.backend,
+        request("r", RunMode::Chat, "longo"),
+        events.sink(),
+    );
+    events
+        .wait_for("o primeiro pedaço", |e| {
+            e.iter().any(|x| matches!(x, ChatEvent::Delta { .. }))
+        })
+        .await;
+    h.backend.chat_cancel("r".into()).await.unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(events.done(), Some(DoneReason::Cancelled));
+    for _ in 0..60 {
+        if h.mock.stream_disconnects() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        h.mock.stream_disconnects(),
+        1,
+        "o servidor deve ver a desconexão"
+    );
+    assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+}
+
+#[tokio::test]
+async fn cancel_while_queued_leaves_the_queue_clean() {
+    let h = harness(Scenario::Text, None).await;
+    script(6, 60, &h.mock);
+    let first = Events::default();
+    let second = Events::default();
+    let task_a = spawn_run(&h.backend, request("a", RunMode::Chat, "um"), first.sink());
+    first
+        .wait_for("o primeiro começar", |e| {
+            e.iter().any(|x| matches!(x, ChatEvent::Started))
+        })
+        .await;
+    let task_b = spawn_run(
+        &h.backend,
+        request("b", RunMode::Chat, "dois"),
+        second.sink(),
+    );
+    second
+        .wait_for("fila", |e| {
+            e.iter().any(|x| matches!(x, ChatEvent::Queued { .. }))
+        })
+        .await;
+    h.backend.chat_cancel("b".into()).await.unwrap();
+    task_b.await.unwrap().unwrap();
+    assert_eq!(second.done(), Some(DoneReason::Cancelled));
+    assert_eq!(h.backend.mode_state().await.unwrap().queue_position, None);
+    task_a.await.unwrap().unwrap();
+    assert_eq!(first.done(), Some(DoneReason::Completed));
+}
+
+#[tokio::test]
+async fn a_server_that_is_down_fails_fast_with_the_right_message() {
+    let h = harness(Scenario::Text, None).await;
+    h.gate.set_down(true);
+    let events = Events::default();
+    h.backend
+        .chat_send(request("r", RunMode::Chat, "oi"), events.sink())
+        .await
+        .unwrap();
+    assert_eq!(
+        events.error().as_deref(),
+        Some("O servidor local não está rodando.")
+    );
+    assert!(!events.all().iter().any(|e| matches!(e, ChatEvent::Started)));
+    let state = h.backend.mode_state().await.unwrap();
+    assert!(!state.server_online && !state.chat_available);
+    assert_eq!(
+        state.reason.as_deref(),
+        Some("O servidor local não está rodando.")
+    );
+    assert_eq!(state.holder, Holder::Free);
+}
+
+#[tokio::test]
+async fn a_server_error_reaches_the_ui_and_frees_the_lease() {
+    let h = harness(Scenario::Text, None).await;
+    h.mock.set_chat_rejection(Some(mock_llm::Rejection {
+        status: 429,
+        retry_after_s: Some(3),
+    }));
+    let events = Events::default();
+    h.backend
+        .chat_send(request("r", RunMode::Chat, "oi"), events.sink())
+        .await
+        .unwrap();
+    assert!(
+        events.error().unwrap().contains("ocupado"),
+        "{:?}",
+        events.error()
+    );
+    assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+}
+
+// ---- Memória -------------------------------------------------------------------------------
+
+/// A "interface": responde aos pedidos de memória com as respostas da fila (vazia = ignora).
+fn answering_ui(
+    backend: &RealBackend,
+    events: &Events,
+    answers: Vec<Vec<MemoryScope>>,
+) -> EventSink {
+    let answers = Arc::new(Mutex::new(
+        answers
+            .into_iter()
+            .collect::<std::collections::VecDeque<_>>(),
+    ));
+    let backend = backend.clone();
+    events.sink_with(move |event| {
+        if let ChatEvent::MemoryGrantRequest(request) = event
+            && let Some(scopes) = answers.lock().unwrap().pop_front()
+        {
+            let backend = backend.clone();
+            let id = request.id.clone();
+            tokio::spawn(async move {
+                backend
+                    .memory_grant_answer(MemoryGrantAnswer {
+                        request_id: Some(id),
+                        scopes,
+                    })
+                    .await
+                    .unwrap();
+            });
+        }
+    })
+}
+
+#[tokio::test]
+async fn memory_grants_go_through_the_broker_with_allow_deny_and_timeout() {
+    let h = harness(Scenario::Text, None).await;
+    h.backend.start_memory().await.unwrap();
+    let inner = h.backend.inner();
+    let events = Events::default();
+    // 1ª pergunta: libera memórias; 2ª: nega (lista vazia); 3ª: ninguém responde.
+    inner.active.set(answering_ui(
+        &h.backend,
+        &events,
+        vec![vec![MemoryScope::Memories], vec![]],
+    ));
+    let token = inner.registry.register("sessao-t");
+    let mut client = GrantClient::connect(&h.pipe).await.unwrap();
+    let ask = |scope: Scope, query: &str| {
+        GrantRequest::new(
+            &token,
+            "sessao-t",
+            "opencode/qwen",
+            scope,
+            "memoria_buscar",
+            query,
+        )
+    };
+
+    let allowed = client.ask(&ask(Scope::Memories, "bolo")).await;
+    assert_eq!(allowed.decision, Decision::AllowSession);
+    let request = events
+        .all()
+        .into_iter()
+        .find_map(|e| match e {
+            ChatEvent::MemoryGrantRequest(r) => Some(r),
+            _ => None,
+        })
+        .expect("a interface recebeu o pedido");
+    assert_eq!(request.scopes, vec![MemoryScope::Memories]);
+    assert!(request.reason.contains("opencode/qwen") && request.reason.contains("bolo"));
+
+    // a liberação vale para a sessão: a mesma leitura não pergunta de novo
+    let again = client.ask(&ask(Scope::Memories, "outro")).await;
+    assert_eq!(again.decision, Decision::AllowSession);
+    assert_eq!(
+        events
+            .all()
+            .iter()
+            .filter(|e| matches!(e, ChatEvent::MemoryGrantRequest(_)))
+            .count(),
+        1
+    );
+
+    let denied = client.ask(&ask(Scope::Profile, "")).await;
+    assert_eq!(denied.decision, Decision::Deny);
+
+    let silent = client.ask(&ask(Scope::Projects, "")).await;
+    assert_eq!(
+        silent.decision,
+        Decision::Deny,
+        "sem resposta no prazo, nega"
+    );
+
+    let audit = inner.memory.as_ref().unwrap().audit_recent(10).unwrap();
+    let decisions: Vec<_> = audit.iter().rev().map(|r| r.decision.as_str()).collect();
+    assert_eq!(
+        decisions,
+        [
+            "allow_session",
+            "allow_session_cached",
+            "deny",
+            "deny_timeout"
+        ]
+    );
+    h.backend.shutdown().await;
+}
+
+#[tokio::test]
+async fn memory_is_denied_with_no_run_and_after_a_spontaneous_grant_it_is_pre_authorized() {
+    let h = harness(Scenario::Text, None).await;
+    h.backend.start_memory().await.unwrap();
+    let inner = h.backend.inner();
+    let token = inner.registry.register("s1");
+    let mut client = GrantClient::connect(&h.pipe).await.unwrap();
+    let request = GrantRequest::new(&token, "s1", "codex/x", Scope::Profile, "perfil_ler", "");
+    // sem rodada ativa não há a quem perguntar
+    assert_eq!(client.ask(&request).await.decision, Decision::Deny);
+
+    // o usuário liberou o perfil "para a próxima conversa"; a próxima sessão herda
+    h.backend
+        .memory_grant_answer(MemoryGrantAnswer {
+            request_id: None,
+            scopes: vec![MemoryScope::Profile],
+        })
+        .await
+        .unwrap();
+    inner.grants.start_session("s2");
+    let token2 = inner.registry.register("s2");
+    let request2 = GrantRequest::new(&token2, "s2", "codex/x", Scope::Profile, "perfil_ler", "");
+    assert_eq!(client.ask(&request2).await.decision, Decision::AllowSession);
+    // e só o perfil, só nessa sessão
+    let projects = GrantRequest::new(
+        &token2,
+        "s2",
+        "codex/x",
+        Scope::Projects,
+        "projetos_listar",
+        "",
+    );
+    assert_eq!(client.ask(&projects).await.decision, Decision::Deny);
+    // a liberação foi consumida: uma sessão seguinte começa sem nada
+    inner.grants.start_session("s3");
+    let token3 = inner.registry.register("s3");
+    let request3 = GrantRequest::new(&token3, "s3", "codex/x", Scope::Profile, "perfil_ler", "");
+    assert_eq!(client.ask(&request3).await.decision, Decision::Deny);
+    h.backend.shutdown().await;
+}
+
+// ---- Agente --------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn agent_mode_refuses_to_start_without_a_workdir() {
+    let h = harness(Scenario::Text, None).await;
+    let events = Events::default();
+    h.backend
+        .chat_send(request("r", RunMode::Agent, "faça algo"), events.sink())
+        .await
+        .unwrap();
+    let message = events.error().expect("deve recusar");
+    assert!(message.contains("pasta de trabalho"), "{message}");
+    assert!(!events.all().iter().any(|e| matches!(e, ChatEvent::Started)));
+    assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+}
+
+#[tokio::test]
+async fn agent_mode_names_a_missing_workdir_and_a_disabled_engine() {
+    let h = harness(Scenario::Text, None).await;
+    let work = h.dir.path().join("proj");
+    std::fs::create_dir_all(&work).unwrap();
+    h.backend
+        .settings_save(ui_settings(Some(&work)))
+        .await
+        .unwrap();
+    std::fs::remove_dir(&work).unwrap();
+    let events = Events::default();
+    h.backend
+        .chat_send(request("r", RunMode::Agent, "x"), events.sink())
+        .await
+        .unwrap();
+    assert!(events.error().unwrap().contains("não existe"));
+
+    std::fs::create_dir_all(&work).unwrap();
+    let mut req = request("r2", RunMode::Agent, "x");
+    req.engine = Some("hermes".into());
+    let events = Events::default();
+    h.backend.chat_send(req, events.sink()).await.unwrap();
+    if !engines::EngineKind::Hermes.enabled() {
+        assert!(
+            events.error().unwrap().contains("desativado"),
+            "{:?}",
+            events.error()
+        );
+    }
+}
+
+fn opencode_available() -> bool {
+    let found = engines::opencode::locate_opencode().is_some();
+    if !found {
+        eprintln!("OpenCode não instalado: teste do agente pulado");
+    }
+    found
+}
+
+#[tokio::test]
+async fn agent_turns_reuse_one_session_per_conversation_and_forward_text() {
+    if !opencode_available() {
+        return;
+    }
+    let work = tempfile::Builder::new()
+        .prefix("ia_sh_2-work-")
+        .tempdir()
+        .unwrap();
+    let h = harness(Scenario::Text, Some(work.path())).await;
+    let events = Events::default();
+    h.backend
+        .chat_send(request("r1", RunMode::Agent, "diga olá"), events.sink())
+        .await
+        .unwrap();
+    assert_eq!(events.error(), None);
+    assert!(
+        events.text().contains(mock_llm::TEXT_REPLY),
+        "{:?}",
+        events.all()
+    );
+    assert_eq!(events.done(), Some(DoneReason::Completed));
+    assert!(matches!(events.all()[0], ChatEvent::Started));
+    // sem a ponte `central-mcp.exe` o agente roda sem memória e o usuário é avisado
+    assert!(
+        events
+            .all()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("memória")))
+    );
+    assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+
+    let second = Events::default();
+    h.backend
+        .chat_send(request("r2", RunMode::Agent, "de novo"), second.sink())
+        .await
+        .unwrap();
+    assert_eq!(second.error(), None, "{:?}", second.all());
+    assert_eq!(second.done(), Some(DoneReason::Completed));
+    assert!(
+        !second
+            .all()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Notice { .. })),
+        "a sessão foi reaproveitada, não reaberta"
+    );
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+    h.backend.shutdown().await;
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 0);
+}
+
+async fn write_scenario(decision: PermissionDecision) -> (Events, PathBuf, tempfile::TempDir) {
+    let work = tempfile::Builder::new()
+        .prefix("ia_sh_2-work-")
+        .tempdir()
+        .unwrap();
+    let h = harness(Scenario::WriteFile, Some(work.path())).await;
+    let events = Events::default();
+    let backend = h.backend.clone();
+    let sink = events.sink_with(move |event| {
+        if let ChatEvent::PermissionRequest(request) = event {
+            let backend = backend.clone();
+            let id = request.id.clone();
+            tokio::spawn(async move {
+                backend
+                    .permission_answer(PermissionAnswer {
+                        request_id: id,
+                        decision,
+                    })
+                    .await
+                    .unwrap();
+            });
+        }
+    });
+    h.backend
+        .chat_send(request("w", RunMode::Agent, "crie o arquivo"), sink)
+        .await
+        .unwrap();
+    h.backend.shutdown().await;
+    let file = work.path().join(mock_llm::FILE_NAME);
+    (events, file, work)
+}
+
+#[tokio::test]
+async fn agent_asks_permission_and_the_answer_decides_the_write() {
+    if !opencode_available() {
+        return;
+    }
+    let (events, file, _work) = write_scenario(PermissionDecision::Once).await;
+    assert_eq!(events.error(), None, "{:?}", events.all());
+    assert!(
+        events
+            .all()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::PermissionRequest(r) if !r.who.is_empty()))
+    );
+    assert!(
+        events.all().iter().any(|e| matches!(
+            e,
+            ChatEvent::Tool(t) if t.status == Some(ToolStatus::Complete)
+        )),
+        "{:?}",
+        events.all()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        mock_llm::FILE_CONTENT
+    );
+    assert_eq!(events.done(), Some(DoneReason::Completed));
+
+    let (events, file, _work) = write_scenario(PermissionDecision::Deny).await;
+    assert!(
+        events
+            .all()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::PermissionRequest(_)))
+    );
+    assert!(!file.exists(), "recusado: o arquivo não pode existir");
+}

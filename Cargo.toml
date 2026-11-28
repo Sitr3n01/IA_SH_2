@@ -1,6 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/engines", "crates/mock-llm", "apps/spike-acp"]
+members = [
+    "crates/engines",
+    "crates/mock-llm",
+    "crates/app-core",
+    "crates/memory",
+    "crates/edge-client",
+    "apps/spike-acp",
+    "apps/central-mcp",
+    "apps/desktop",
+]
 
 [workspace.package]
 edition = "2024"

@@ -1,0 +1,784 @@
+//! Modo agente: uma `AgentSession` ACP por conversa, permissões e memória pela interface.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use app_core::arbiter::Mode;
+use app_core::settings::Settings;
+use async_trait::async_trait;
+use engines::session::{PermissionChoice, PermissionDecider, PermissionPrompt};
+use engines::{
+    AgentSession, ClaudeUserConfig, EngineEvent, EngineKind, McpStdioServer, ModelEndpoint,
+    SessionConfig,
+};
+use serde_json::Value;
+use tokio::sync::Notify;
+
+use super::chat::effort_label;
+use super::pending::Pending;
+use super::sink::{ActiveSink, emit, next_id};
+use super::{Finish, Inner};
+use crate::backend::{
+    ChatEvent, ChatRequest, Effort, EventSink, PermissionDecision, PermissionRequest, ToolEvent,
+    ToolStatus,
+};
+
+/// Teto de sessões de agente abertas ao mesmo tempo (cada uma é um processo).
+const MAX_SESSIONS: usize = 3;
+/// Quanto esperar o motor encerrar o turno depois de cancelar.
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
+/// Janela de contexto assumida quando o servidor não informa.
+const DEFAULT_CONTEXT: u32 = 65_536;
+const DETAIL_MAX_CHARS: usize = 2000;
+
+pub fn engine_label(kind: EngineKind) -> &'static str {
+    match kind {
+        EngineKind::OpenCode => "OpenCode",
+        EngineKind::Claude => "Claude Agent",
+        EngineKind::Codex => "Codex",
+        EngineKind::Hermes => "Hermes",
+    }
+}
+
+/// O que identifica uma sessão: se mudar, a sessão antiga é trocada por uma nova.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionKey {
+    engine: &'static str,
+    model: String,
+    workdir: PathBuf,
+    base_url: String,
+    claude_user_config: bool,
+    /// Esforço de raciocínio enviado ao motor (`None` = não envia). Fica gravado na
+    /// configuração do motor no lançamento, então mudar o esforço troca a sessão.
+    effort: Option<String>,
+}
+
+pub struct AgentEntry {
+    session: AgentSession,
+    key: SessionKey,
+    /// Id da sessão no corretor da memória (revogado ao fechar).
+    broker_id: String,
+}
+
+/// Sessões abertas, da mais antiga para a mais recente.
+#[derive(Default)]
+pub struct AgentStore {
+    entries: Vec<(String, AgentEntry)>,
+}
+
+impl AgentStore {
+    fn take(&mut self, conversation: &str) -> Option<AgentEntry> {
+        let at = self.entries.iter().position(|(c, _)| c == conversation)?;
+        Some(self.entries.remove(at).1)
+    }
+
+    /// Guarda a sessão; devolve as que passaram do teto, para fechar.
+    fn put(&mut self, conversation: String, entry: AgentEntry) -> Vec<AgentEntry> {
+        self.entries.push((conversation, entry));
+        let excess = self.entries.len().saturating_sub(MAX_SESSIONS);
+        self.entries.drain(..excess).map(|(_, e)| e).collect()
+    }
+
+    pub fn drain(&mut self) -> Vec<AgentEntry> {
+        self.entries.drain(..).map(|(_, e)| e).collect()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+impl Inner {
+    pub(super) async fn close_entry(&self, entry: AgentEntry) {
+        self.registry.revoke(&entry.broker_id);
+        self.grants.end_session(&entry.broker_id);
+        let _ = entry.session.close().await;
+    }
+
+    pub(super) async fn close_agents(&self) {
+        let entries = self.agents.lock().await.drain();
+        for entry in entries {
+            self.close_entry(entry).await;
+        }
+    }
+}
+
+// ---- Eventos do motor para a interface -------------------------------------------------------
+
+fn tool_status(raw: &str) -> Option<ToolStatus> {
+    match raw {
+        "pending" => Some(ToolStatus::Pending),
+        "in_progress" => Some(ToolStatus::Running),
+        "completed" => Some(ToolStatus::Complete),
+        "failed" => Some(ToolStatus::Failed),
+        _ => None,
+    }
+}
+
+fn limit(text: &str) -> String {
+    let mut short: String = text.chars().take(DETAIL_MAX_CHARS).collect();
+    if text.chars().count() > DETAIL_MAX_CHARS {
+        short.push('…');
+    }
+    short
+}
+
+/// Comando, arquivo ou entrada principal de uma ferramenta, em texto curto.
+fn input_summary(raw_input: &Value) -> Option<String> {
+    for key in [
+        "command",
+        "cmd",
+        "filePath",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+    ] {
+        match raw_input.get(key) {
+            Some(Value::String(s)) if !s.trim().is_empty() => return Some(s.clone()),
+            Some(Value::Array(parts)) => {
+                let joined: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
+                if !joined.is_empty() {
+                    return Some(joined.join(" "));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn diff_text(item: &Value) -> Option<String> {
+    let path = item
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("arquivo");
+    let new = item.get("newText").and_then(Value::as_str)?;
+    let mut out = format!("{path}\n");
+    if let Some(old) = item.get("oldText").and_then(Value::as_str) {
+        out.extend(old.lines().map(|l| format!("- {l}\n")));
+    }
+    out.extend(new.lines().map(|l| format!("+ {l}\n")));
+    Some(out)
+}
+
+/// Texto de detalhe de um `tool_call` / `tool_call_update`: conteúdo, senão a entrada.
+fn tool_detail(payload: &Value) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(items) = payload.get("content").and_then(Value::as_array) {
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("diff") => parts.extend(diff_text(item)),
+                _ => parts.extend(
+                    item.pointer("/content/text")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                ),
+            }
+        }
+    }
+    if parts.is_empty() {
+        parts.extend(payload.get("rawInput").and_then(input_summary));
+    }
+    let text = parts.join("\n");
+    (!text.trim().is_empty()).then(|| limit(&text))
+}
+
+/// Converte um evento do motor no que a interface mostra. O que não interessa vira `None`.
+pub fn map_engine_event(event: &EngineEvent) -> Option<ChatEvent> {
+    let payload = &event.payload;
+    match event.kind.as_str() {
+        "agent_message_chunk" => event.text().map(|t| ChatEvent::Delta { text: t.into() }),
+        "agent_thought_chunk" => event
+            .text()
+            .map(|t| ChatEvent::Reasoning { text: t.into() }),
+        "tool_call" | "tool_call_update" => {
+            let id = payload
+                .get("toolCallId")
+                .and_then(Value::as_str)?
+                .to_owned();
+            let text = |key: &str| payload.get(key).and_then(Value::as_str).map(str::to_owned);
+            let first = event.kind == "tool_call";
+            Some(ChatEvent::Tool(ToolEvent {
+                id,
+                title: text("title"),
+                kind: text("kind"),
+                status: text("status")
+                    .as_deref()
+                    .and_then(tool_status)
+                    .or(first.then_some(ToolStatus::Pending)),
+                detail: tool_detail(payload),
+            }))
+        }
+        _ => None,
+    }
+}
+
+// ---- Permissões -----------------------------------------------------------------------------
+
+/// Título, comando e descrição de um pedido de permissão, em português.
+pub fn permission_texts(prompt: &PermissionPrompt) -> (String, String, String) {
+    let title = match prompt.kind.as_deref() {
+        Some("execute") => "Posso executar este comando?",
+        Some("edit" | "delete" | "move") => "Posso alterar estes arquivos?",
+        Some("read" | "search") => "Posso ler isto?",
+        Some("fetch") => "Posso acessar este endereço?",
+        _ => "Posso fazer isto?",
+    };
+    let command = prompt
+        .raw_input
+        .as_ref()
+        .and_then(input_summary)
+        .unwrap_or_else(|| prompt.title.clone());
+    let description = if prompt.title.trim().is_empty() {
+        "O motor pediu autorização para esta ação.".to_owned()
+    } else {
+        prompt.title.clone()
+    };
+    (title.into(), limit(&command), limit(&description))
+}
+
+struct UiPermissionDecider {
+    pending: Arc<Pending<PermissionDecision>>,
+    active: Arc<ActiveSink>,
+    who: String,
+    timeout: Duration,
+}
+
+#[async_trait]
+impl PermissionDecider for UiPermissionDecider {
+    async fn decide(&self, prompt: PermissionPrompt) -> PermissionChoice {
+        let id = next_id("perm");
+        let waiter = self.pending.register(id.clone());
+        let (title, command, description) = permission_texts(&prompt);
+        let shown = self
+            .active
+            .emit(ChatEvent::PermissionRequest(PermissionRequest {
+                id,
+                title,
+                command,
+                description,
+                who: self.who.clone(),
+            }));
+        if !shown {
+            return PermissionChoice::Reject;
+        }
+        match waiter.wait(self.timeout).await {
+            Some(PermissionDecision::Once) => PermissionChoice::AllowOnce,
+            Some(PermissionDecision::Session) => PermissionChoice::AllowAlways,
+            Some(PermissionDecision::Deny) | None => PermissionChoice::Reject,
+        }
+    }
+}
+
+// ---- Sessão ---------------------------------------------------------------------------------
+
+fn project_name(workdir: &Path) -> String {
+    workdir.file_name().map_or_else(
+        || workdir.display().to_string(),
+        |n| n.to_string_lossy().into(),
+    )
+}
+
+/// A primeira linha de um erro (o resto costuma ser o stderr do motor).
+fn first_line(text: &str) -> String {
+    text.lines().next().unwrap_or(text).trim().to_owned()
+}
+
+/// O esforço só vai ao motor se o modelo declara a capacidade `reasoning`: o servidor
+/// responde 400 a `reasoning_effort` para um modelo sem ela (mesma regra do chat).
+fn agent_effort(model: Option<&edge_client::ModelInfo>, effort: Effort) -> Option<String> {
+    model
+        .is_some_and(|m| m.capabilities.reasoning)
+        .then(|| effort_label(effort).to_owned())
+}
+
+fn session_key(kind: EngineKind, target: &Target<'_>) -> SessionKey {
+    SessionKey {
+        engine: kind.id(),
+        model: target.model.to_owned(),
+        workdir: target.workdir.to_path_buf(),
+        base_url: target
+            .settings
+            .edge_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_owned(),
+        claude_user_config: kind == EngineKind::Claude && target.settings.claude_load_user_config,
+        effort: target.effort.clone(),
+    }
+}
+
+impl Inner {
+    fn model_endpoint(&self, kind: EngineKind, key: &SessionKey) -> Result<ModelEndpoint, String> {
+        let (source, target) = if kind == EngineKind::Claude {
+            (&self.claude_key, "CIA Local AI/claude-gateway")
+        } else {
+            (&self.inference_key, "CIA Local AI/inference")
+        };
+        let api_key = source
+            .api_key()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "A chave do servidor local não foi encontrada no Gerenciador de Credenciais do Windows ({target})."
+                )
+            })?;
+        let context = self
+            .model_info(&key.model)
+            .and_then(|m| m.context_length)
+            .unwrap_or(DEFAULT_CONTEXT);
+        Ok(ModelEndpoint {
+            openai_base_url: format!("{}/v1", key.base_url),
+            anthropic_base_url: key.base_url.clone(),
+            api_key,
+            model_id: key.model.clone(),
+            context_tokens: u64::from(context),
+            output_tokens: u64::from((context / 4).clamp(1024, 8192)),
+            effort: key.effort.clone(),
+        })
+    }
+
+    /// Servidor MCP da memória, se o app consegue servi-la. `Err` traz o aviso ao usuário.
+    fn memory_server(&self, broker_id: &str, subject: &str) -> Result<McpStdioServer, String> {
+        let binary = self.central_mcp.clone().ok_or(
+            "A ponte de memória (central-mcp.exe) não foi encontrada; o agente roda sem acesso à memória.",
+        )?;
+        if self.memory.is_none() || !self.memory_ready() {
+            return Err(
+                "A memória pessoal não está disponível; o agente roda sem acesso a ela.".into(),
+            );
+        }
+        let token = self.registry.register(broker_id);
+        let env = [
+            (
+                "IA_SH_MEMORY_DB",
+                self.memory_db.to_string_lossy().into_owned(),
+            ),
+            ("IA_SH_PIPE", self.pipe.clone()),
+            ("IA_SH_TOKEN", token),
+            ("IA_SH_SESSION", broker_id.to_owned()),
+            ("IA_SH_SUBJECT", subject.to_owned()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
+        Ok(McpStdioServer {
+            name: "memoria".into(),
+            command: binary,
+            args: Vec::new(),
+            env,
+        })
+    }
+
+    async fn start_session(
+        &self,
+        kind: EngineKind,
+        key: SessionKey,
+        settings: &Settings,
+        sink: &EventSink,
+    ) -> Result<AgentEntry, String> {
+        let endpoint = self.model_endpoint(kind, &key)?;
+        let user = settings
+            .claude_load_user_config
+            .then(ClaudeUserConfig::default_source_dir)
+            .flatten()
+            .map(ClaudeUserConfig::new);
+        let command = engines::isolated_command_with(
+            kind,
+            &self.tools_dir,
+            &self.engines_home,
+            &key.workdir,
+            &endpoint,
+            user.as_ref(),
+        )
+        .map_err(|e| {
+            format!(
+                "Não foi possível preparar o motor {}: {}",
+                engine_label(kind),
+                first_line(&e.to_string())
+            )
+        })?;
+
+        let broker_id = format!("sessao-{}", self.next_session());
+        let subject = format!("{}/{}", kind.id(), key.model);
+        let mut mcp_servers = Vec::new();
+        match self.memory_server(&broker_id, &subject) {
+            Ok(server) => {
+                self.grants.start_session(&broker_id);
+                mcp_servers.push(server);
+            }
+            Err(notice) => emit(sink, ChatEvent::Notice { message: notice })?,
+        }
+
+        let active = Arc::clone(&self.active);
+        let on_event: engines::EventSink = Arc::new(move |event: &EngineEvent| {
+            if let Some(mapped) = map_engine_event(event) {
+                active.emit(mapped);
+            }
+        });
+        let decider = Arc::new(UiPermissionDecider {
+            pending: Arc::clone(&self.permissions),
+            active: Arc::clone(&self.active),
+            who: format!(
+                "{} · {} · no projeto {}",
+                engine_label(kind),
+                key.model,
+                project_name(&key.workdir)
+            ),
+            timeout: self.permission_timeout,
+        });
+        let started = AgentSession::start(SessionConfig {
+            command,
+            cwd: key.workdir.clone(),
+            mcp_servers,
+            decider,
+            on_event,
+        })
+        .await;
+        match started {
+            Ok(session) => Ok(AgentEntry {
+                session,
+                key,
+                broker_id,
+            }),
+            Err(e) => {
+                self.registry.revoke(&broker_id);
+                self.grants.end_session(&broker_id);
+                Err(first_line(&format!(
+                    "Não foi possível iniciar o motor {}: {e}",
+                    engine_label(kind)
+                )))
+            }
+        }
+    }
+}
+
+pub(super) async fn run(
+    inner: &Arc<Inner>,
+    req: &ChatRequest,
+    sink: &EventSink,
+    cancel: &Notify,
+) -> Result<Finish, String> {
+    let settings = inner.env.settings();
+    let workdir = settings
+        .agent_workdir
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or("Escolha a pasta de trabalho do agente em Configurações (Modelos e agentes) antes de usar o modo agente.")?;
+    if !workdir.is_dir() {
+        return Err(format!(
+            "A pasta de trabalho do agente não existe: {}.",
+            workdir.display()
+        ));
+    }
+    let engine_id = req
+        .engine
+        .clone()
+        .unwrap_or_else(|| settings.engine.clone());
+    let kind = Settings {
+        engine: engine_id,
+        ..Settings::default()
+    }
+    .engine_kind()
+    .map_err(|e| e.to_string())?;
+    let model = if req.model.trim().is_empty() {
+        settings.agent_model.clone().unwrap_or_default()
+    } else {
+        req.model.clone()
+    };
+    if model.trim().is_empty() {
+        return Err("Escolha um modelo antes de enviar.".into());
+    }
+    if !inner.roles.role_of(&model).allows_agent() {
+        return Err(format!(
+            "O modelo \"{model}\" não está liberado para o modo agente; escolha outro."
+        ));
+    }
+    inner.ensure_online().await?;
+
+    let label = format!("agente {}", req.conversation_id);
+    let Some(lease) = inner.lease(Mode::Agent, &label, sink, cancel).await? else {
+        return Ok(Finish::Cancelled);
+    };
+    emit(sink, ChatEvent::Started)?;
+    inner.active.set(Arc::clone(sink));
+    let target = Target {
+        kind,
+        model: &model,
+        workdir: &workdir,
+        settings: &settings,
+        effort: agent_effort(inner.model_info(&model).as_ref(), req.effort),
+    };
+    let result = turn(inner, req, sink, cancel, &target).await;
+    inner.active.clear();
+    drop(lease);
+    result
+}
+
+struct Target<'a> {
+    kind: EngineKind,
+    model: &'a str,
+    workdir: &'a Path,
+    settings: &'a Settings,
+    effort: Option<String>,
+}
+
+async fn turn(
+    inner: &Arc<Inner>,
+    req: &ChatRequest,
+    sink: &EventSink,
+    cancel: &Notify,
+    target: &Target<'_>,
+) -> Result<Finish, String> {
+    let wanted = session_key(target.kind, target);
+    let existing = inner.agents.lock().await.take(&req.conversation_id);
+    let entry = match existing {
+        Some(entry) if entry.key == wanted => entry,
+        stale => {
+            if let Some(old) = stale {
+                inner.close_entry(old).await;
+            }
+            let start = inner.start_session(target.kind, wanted, target.settings, sink);
+            tokio::select! {
+                biased;
+                _ = cancel.notified() => return Ok(Finish::Cancelled),
+                started = start => started?,
+            }
+        }
+    };
+
+    let mut cancelled = false;
+    let result = {
+        let prompt = entry.session.prompt(&req.text);
+        tokio::pin!(prompt);
+        let mut deadline: Option<tokio::time::Instant> = None;
+        loop {
+            tokio::select! {
+                biased;
+                r = &mut prompt => break Some(r),
+                _ = cancel.notified(), if !cancelled => {
+                    cancelled = true;
+                    deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
+                    let _ = entry.session.cancel().await;
+                }
+                _ = async { tokio::time::sleep_until(deadline.expect("prazo")).await }, if deadline.is_some() => {
+                    break None; // o motor não respondeu ao cancelamento: a sessão é descartada
+                }
+            }
+        }
+    };
+
+    let (finish, keep) = match result {
+        Some(Ok(reason)) => (stop_reason(&reason, cancelled, sink)?, true),
+        Some(Err(e)) => {
+            inner.close_entry(entry).await;
+            return if cancelled {
+                Ok(Finish::Cancelled)
+            } else {
+                Err(first_line(&e.to_string()))
+            };
+        }
+        None => (Finish::Cancelled, false),
+    };
+    if keep {
+        let evicted = inner
+            .agents
+            .lock()
+            .await
+            .put(req.conversation_id.clone(), entry);
+        for old in evicted {
+            inner.close_entry(old).await;
+        }
+    } else {
+        inner.close_entry(entry).await;
+    }
+    Ok(finish)
+}
+
+fn stop_reason(reason: &str, cancelled: bool, sink: &EventSink) -> Result<Finish, String> {
+    let notice = |message: &str| {
+        emit(
+            sink,
+            ChatEvent::Notice {
+                message: message.into(),
+            },
+        )
+    };
+    match reason {
+        "Cancelled" => Ok(Finish::Cancelled),
+        _ if cancelled => Ok(Finish::Cancelled),
+        "MaxTokens" | "MaxTurnRequests" => {
+            notice("O agente parou por atingir um limite. Envie outra mensagem para continuar.")?;
+            Ok(Finish::Completed)
+        }
+        "Refusal" => {
+            notice("O modelo recusou este pedido.")?;
+            Ok(Finish::Completed)
+        }
+        _ => Ok(Finish::Completed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn event(kind: &str, payload: Value) -> EngineEvent {
+        EngineEvent {
+            at_ms: 0,
+            kind: kind.into(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn message_and_thought_chunks_become_text() {
+        let m = event(
+            "agent_message_chunk",
+            json!({"content": {"type": "text", "text": "oi"}}),
+        );
+        assert!(matches!(map_engine_event(&m), Some(ChatEvent::Delta { text }) if text == "oi"));
+        let t = event(
+            "agent_thought_chunk",
+            json!({"content": {"type": "text", "text": "hm"}}),
+        );
+        assert!(
+            matches!(map_engine_event(&t), Some(ChatEvent::Reasoning { text }) if text == "hm")
+        );
+        assert!(map_engine_event(&event("usage_update", json!({}))).is_none());
+    }
+
+    #[test]
+    fn tool_calls_carry_status_and_detail() {
+        let call = event(
+            "tool_call",
+            json!({"toolCallId": "t1", "title": "bash", "kind": "execute",
+                   "status": "pending", "rawInput": {"command": "cargo test"}}),
+        );
+        let Some(ChatEvent::Tool(t)) = map_engine_event(&call) else {
+            panic!("esperava Tool");
+        };
+        assert_eq!(t.id, "t1");
+        assert_eq!(t.status, Some(ToolStatus::Pending));
+        assert_eq!(t.detail.as_deref(), Some("cargo test"));
+        assert_eq!(t.kind.as_deref(), Some("execute"));
+
+        let update = event(
+            "tool_call_update",
+            json!({"toolCallId": "t1", "status": "completed",
+                   "content": [{"type": "content", "content": {"type": "text", "text": "ok"}},
+                               {"type": "diff", "path": "a.txt", "oldText": "x", "newText": "y"}]}),
+        );
+        let Some(ChatEvent::Tool(t)) = map_engine_event(&update) else {
+            panic!("esperava Tool");
+        };
+        assert_eq!(t.status, Some(ToolStatus::Complete));
+        assert_eq!(t.title, None);
+        let detail = t.detail.unwrap();
+        assert!(detail.contains("ok") && detail.contains("- x") && detail.contains("+ y"));
+
+        let bare = event("tool_call_update", json!({"toolCallId": "t1"}));
+        let Some(ChatEvent::Tool(t)) = map_engine_event(&bare) else {
+            panic!("esperava Tool");
+        };
+        assert_eq!(
+            t.status, None,
+            "uma atualização sem status não muda o status"
+        );
+        assert!(map_engine_event(&event("tool_call", json!({}))).is_none());
+    }
+
+    #[test]
+    fn long_detail_is_cut() {
+        let long = "z".repeat(5000);
+        let call = event(
+            "tool_call",
+            json!({"toolCallId": "t", "rawInput": {"command": long}}),
+        );
+        let Some(ChatEvent::Tool(t)) = map_engine_event(&call) else {
+            panic!("esperava Tool");
+        };
+        assert_eq!(t.detail.unwrap().chars().count(), DETAIL_MAX_CHARS + 1);
+    }
+
+    fn model_info(reasoning: bool) -> edge_client::ModelInfo {
+        edge_client::ModelInfo {
+            id: "m".into(),
+            context_length: None,
+            owned_by: None,
+            display_name: None,
+            capabilities: edge_client::ModelCapabilities {
+                reasoning,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn effort_goes_to_the_engine_only_for_reasoning_models() {
+        let with = model_info(true);
+        let without = model_info(false);
+        assert_eq!(
+            agent_effort(Some(&with), Effort::Low).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            agent_effort(Some(&with), Effort::Medium).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            agent_effort(Some(&with), Effort::High).as_deref(),
+            Some("high")
+        );
+        assert_eq!(agent_effort(Some(&without), Effort::High), None);
+        assert_eq!(agent_effort(None, Effort::High), None);
+    }
+
+    #[test]
+    fn effort_is_part_of_the_session_key() {
+        let settings = Settings::default();
+        let workdir = PathBuf::from("w");
+        let key = |effort: Option<&str>| {
+            session_key(
+                EngineKind::Codex,
+                &Target {
+                    kind: EngineKind::Codex,
+                    model: "m",
+                    workdir: &workdir,
+                    settings: &settings,
+                    effort: effort.map(str::to_owned),
+                },
+            )
+        };
+        assert_eq!(key(Some("low")), key(Some("low")));
+        assert_ne!(key(Some("low")), key(Some("high")));
+        assert_ne!(key(Some("low")), key(None));
+    }
+
+    #[test]
+    fn permission_text_uses_the_command_when_there_is_one() {
+        let prompt = PermissionPrompt {
+            session_id: "s".into(),
+            tool_call_id: "t".into(),
+            title: "bash: cargo test".into(),
+            kind: Some("execute".into()),
+            raw_input: Some(json!({"command": "cargo test --workspace"})),
+            options: Vec::new(),
+        };
+        let (title, command, description) = permission_texts(&prompt);
+        assert_eq!(title, "Posso executar este comando?");
+        assert_eq!(command, "cargo test --workspace");
+        assert_eq!(description, "bash: cargo test");
+        let plain = PermissionPrompt {
+            raw_input: None,
+            kind: None,
+            ..prompt
+        };
+        assert_eq!(permission_texts(&plain).1, "bash: cargo test");
+    }
+}

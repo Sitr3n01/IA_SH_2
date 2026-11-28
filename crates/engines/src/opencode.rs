@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::acp::AcpCommand;
+use crate::launch::{CLIENT_HEADER, CLIENT_LABEL};
 
 pub const PROVIDER_ID: &str = "ia-sh-2";
 
@@ -54,12 +55,14 @@ pub struct ProviderModel {
     pub display_name: String,
     pub context_tokens: u64,
     pub output_tokens: u64,
+    /// Esforço de raciocínio (`low`, `medium` ou `high`); `None` não manda nada.
+    pub effort: Option<String>,
 }
 
 /// Configuração mínima do OpenCode: um único provedor e um único modelo, com edição e
-/// shell pedindo permissão e acesso à web negado.
+/// shell pedindo permissão e acesso à web negado. Toda requisição leva `X-CIA-Client`.
 pub fn config_for(model: &ProviderModel) -> Value {
-    json!({
+    let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": false,
         "share": "disabled",
@@ -70,7 +73,11 @@ pub fn config_for(model: &ProviderModel) -> Value {
             PROVIDER_ID: {
                 "npm": "@ai-sdk/openai-compatible",
                 "name": "IA_SH_2",
-                "options": { "baseURL": model.base_url, "apiKey": model.api_key },
+                "options": {
+                    "baseURL": model.base_url,
+                    "apiKey": model.api_key,
+                    "headers": { CLIENT_HEADER: CLIENT_LABEL }
+                },
                 "models": {
                     model.model_id.clone(): {
                         "name": model.display_name,
@@ -84,7 +91,12 @@ pub fn config_for(model: &ProviderModel) -> Value {
         },
         "permission": { "edit": "ask", "bash": "ask", "webfetch": "deny" },
         "mcp": {}
-    })
+    });
+    if let Some(effort) = &model.effort {
+        let entry = &mut config["provider"][PROVIDER_ID]["models"][&model.model_id];
+        entry["options"] = json!({ "reasoningEffort": effort });
+    }
+    config
 }
 
 /// Monta o comando `opencode acp --cwd <cwd>` com o ambiente isolado em `home`.
@@ -135,6 +147,7 @@ mod tests {
             display_name: "M".into(),
             context_tokens: 1000,
             output_tokens: 100,
+            effort: None,
         }
     }
 
@@ -150,6 +163,35 @@ mod tests {
         assert_eq!(c["permission"]["edit"], "ask");
         assert_eq!(c["permission"]["bash"], "ask");
         assert_eq!(c["permission"]["webfetch"], "deny");
+    }
+
+    #[test]
+    fn config_sem_esforco_nao_tem_opcoes_de_raciocinio() {
+        let c = config_for(&model());
+        let entry = &c["provider"]["ia-sh-2"]["models"]["m"];
+        assert!(entry.get("options").is_none());
+        assert_eq!(entry["reasoning"], false);
+    }
+
+    #[test]
+    fn config_com_esforco_poe_reasoning_effort_nas_opcoes_do_modelo() {
+        let c = config_for(&ProviderModel {
+            effort: Some("high".into()),
+            ..model()
+        });
+        let entry = &c["provider"]["ia-sh-2"]["models"]["m"];
+        assert_eq!(entry["options"], json!({ "reasoningEffort": "high" }));
+        // `reasoning: true` faria o OpenCode gerar variantes e escolher "low" por padrão.
+        assert_eq!(entry["reasoning"], false);
+    }
+
+    #[test]
+    fn config_rotula_o_cliente() {
+        let c = config_for(&model());
+        assert_eq!(
+            c["provider"]["ia-sh-2"]["options"]["headers"],
+            json!({ "X-CIA-Client": "ia-sh-2" })
+        );
     }
 
     #[test]

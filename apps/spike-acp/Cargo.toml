@@ -15,3 +15,7 @@ mock-llm = { path = "../../crates/mock-llm" }
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+async-trait = "0.1"
+memory = { path = "../../crates/memory" }

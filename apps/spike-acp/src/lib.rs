@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use engines::{
-    EngineKind, EventSink, ModelEndpoint, PermissionPolicy, RunReport, run_single_prompt,
+    ClaudeUserConfig, EngineKind, EventSink, ModelEndpoint, PermissionPolicy, RunReport,
+    run_single_prompt,
 };
 use mock_llm::{MockConfig, RequestWeight, Scenario};
 
@@ -18,6 +19,9 @@ pub struct ScenarioOutcome {
     pub routes: Vec<String>,
     /// Corpo de cada requisição recebida pelo mock (para diagnóstico).
     pub request_bodies: Vec<serde_json::Value>,
+    /// Cabeçalhos de cada requisição recebida pelo mock (nomes em minúsculas), na mesma ordem
+    /// de `request_bodies`.
+    pub request_headers: Vec<Vec<(String, String)>>,
     /// Peso da primeira requisição com ferramentas (instruções + esquemas).
     pub weight: Option<RequestWeight>,
     pub failures: Vec<String>,
@@ -49,6 +53,25 @@ pub async fn run_engine_mock(
     timeout: Duration,
     on_event: EventSink,
 ) -> anyhow::Result<ScenarioOutcome> {
+    run_engine_mock_with(
+        kind, tools_dir, scenario, policy, base, timeout, on_event, None,
+    )
+    .await
+}
+
+/// Como [`run_engine_mock`], com a importação da configuração do usuário no Claude
+/// (`None` = isolado por completo).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_engine_mock_with(
+    kind: EngineKind,
+    tools_dir: &Path,
+    scenario: Scenario,
+    policy: PermissionPolicy,
+    base: &Path,
+    timeout: Duration,
+    on_event: EventSink,
+    user: Option<&ClaudeUserConfig>,
+) -> anyhow::Result<ScenarioOutcome> {
     let workspace = base.join("ws");
     let home = base.join("home");
     std::fs::create_dir_all(&workspace)?;
@@ -66,8 +89,10 @@ pub async fn run_engine_mock(
         model_id: mock_llm::MODEL_ID.into(),
         context_tokens: 65_536,
         output_tokens: 4_096,
+        effort: None,
     };
-    let command = engines::isolated_command(kind, tools_dir, &home, &workspace, &endpoint)?;
+    let command =
+        engines::isolated_command_with(kind, tools_dir, &home, &workspace, &endpoint, user)?;
 
     let result = tokio::time::timeout(
         timeout,
@@ -147,6 +172,7 @@ pub async fn run_engine_mock(
             .iter()
             .map(|r| serde_json::json!({ "method": r.method, "path": r.path, "body": r.body }))
             .collect(),
+        request_headers: recorded.iter().map(|r| r.headers.clone()).collect(),
         weight,
         failures,
     })

@@ -1,0 +1,68 @@
+# Papéis dos modelos: quais servem ao chat, quais ao agente.
+#
+# Cada regra tem um trecho do id do modelo no servidor (sem diferenciar maiúsculas) e o papel:
+# "chat", "agent" ou "both". A PRIMEIRA regra que casa vale, então as restritivas vêm antes.
+# Um id sem regra é só de chat: o modo agente nunca oferece um modelo sem classificação.
+#
+# Para mudar, copie este arquivo para %APPDATA%\IA_SH_2\modelos.toml e edite lá: se a cópia
+# existir, ela substitui este arquivo por inteiro.
+# Classificação do dono em 2026-11-28.
+
+[[rule]]
+pattern = "hauhaucs"
+role = "chat"
+note = "sem censura: só chat"
+
+[[rule]]
+pattern = "uncensored"
+role = "chat"
+note = "sem censura: só chat"
+
+[[rule]]
+pattern = "gpt-oss"
+role = "both"
+
+[[rule]]
+pattern = "swift"
+role = "both"
+
+[[rule]]
+pattern = "byteshape"
+role = "both"
+
+[[rule]]
+pattern = "qwen36"
+role = "both"
+
+[[rule]]
+pattern = "qwen38-27b-deep"
+role = "both"
+
+[[rule]]
+pattern = "qwen38-27b-agent"
+role = "both"
+
+[[rule]]
+pattern = "gemma-4-26b"
+role = "agent"
+
+[[rule]]
+pattern = "gemma4-26b"
+role = "agent"
+
+[[rule]]
+pattern = "coding-monkey"
+role = "agent"
+
+[[rule]]
+pattern = "grug"
+role = "chat"
+
+[[rule]]
+pattern = "gemma4-12b-qat"
+role = "chat"
+
+[[rule]]
+pattern = "inkling"
+role = "chat"
+note = "pendente de avaliação; o dono pode editar"

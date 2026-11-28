@@ -5,12 +5,21 @@
 
 pub mod acp;
 pub mod catalog;
+pub mod claude_user;
 pub mod launch;
 pub mod opencode;
+pub mod session;
 
 pub use acp::{
     AcpCommand, EngineEvent, EventSink, PermissionPolicy, PermissionRecord, RunReport,
     probe_initialize, run_single_prompt,
 };
 pub use catalog::{EngineKind, launch_command};
-pub use launch::{ModelEndpoint, isolated_command};
+pub use claude_user::{ClaudeUserConfig, ImportReport};
+pub use launch::{
+    CLIENT_HEADER, CLIENT_LABEL, ModelEndpoint, isolated_command, isolated_command_with,
+};
+pub use session::{
+    AgentSession, McpStdioServer, PermissionChoice, PermissionDecider, PermissionOptionInfo,
+    PermissionPrompt, SessionConfig,
+};

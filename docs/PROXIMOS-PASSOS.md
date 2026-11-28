@@ -1,0 +1,287 @@
+# Próximos passos do IA_SH_2 (backlog para agentes, 28/11/2026)
+
+Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e os comandos. O que já existe está em [`RESULTADOS-FASE-2.md`](RESULTADOS-FASE-2.md). O backlog do servidor e da campanha com GPU fica em `C:\IA\IA_local_server\docs\plans\PROXIMOS-PASSOS-20261128.md`.
+
+## Estado em 28/11
+- **Testes:** a fase 2 está pronta e verde contra o `mock-llm`. São 188 testes, clippy e fmt limpos. Nada rodou com GPU nem contra o servidor real.
+- **Commits:** nada da fase 2 foi commitado. O `main` tem 2 commits, e o repositório não tem remoto. Commit só quando o dono pedir.
+- **Pendente do dono em `design/`:** os ajustes de design feitos com o GPT (Pergaminho v2) também não foram commitados. Veja A9.
+
+## Como pegar uma tarefa
+1. Escolha um card com **Estado: aberto** cujas dependências estejam prontas.
+2. Mexa só nos arquivos listados em **Arquivos**. Se precisar de outro, registre no card e combine antes.
+3. Ao terminar, rode o que está em **Testes**, marque o card como "feito em <data>" e anote o que ficou.
+4. Cards com **Autorização** diferente de "não" esperam o OK do dono para a parte indicada.
+
+## Grupos que podem rodar em paralelo (sem arquivos em comum)
+- **Grupo 1:**
+  - A1 (`crates/engines/src/launch.rs`, `opencode.rs`)
+  - A5 (`crates/memory/src/broker.rs`)
+  - A11 (`apps/central-mcp`)
+  - A13 (`crates/app-core/src/settings.rs`)
+- **Grupo 2:**
+  - A3 (`apps/desktop/ui`, Tauri e `src/commands.rs`)
+  - A2 (`scripts/`, empacotamento)
+- **Grupo 3, depois do Grupo 2:** A6 e A7 mexem em `apps/desktop` e em `crates/memory`, então rodam em sequência.
+- **Precisam da GPU e do OK do dono:** A15 e o fim do A4.
+
+---
+
+## A1. O seletor de esforço chega aos motores de agente
+- **Estado:** feito em 28/11 nos motores. O teste do `desktop` espera o patch do A3 em `real/mod.rs`.
+- **O que cada motor manda** (provado pelos corpos gravados em `apps/spike-acp/tests/effort_headers.rs`):
+  - **OpenCode:** `reasoning_effort` via `options.reasoningEffort` na entrada do modelo. O `"reasoning"` do modelo continua `false`: com `true`, o OpenCode abre a sessão na variante `low` e ignora o pedido.
+  - **Codex:** `reasoning.effort` via `model_reasoning_effort`. **Sem esforço, o app escreve `"none"`:** o Codex mandava `"medium"` por conta própria para modelo desconhecido, e o edge recusa (400) esforço em modelo sem `reasoning`.
+  - **Claude:** `output_config.effort` via `CLAUDE_CODE_EFFORT_LEVEL`. Sem efeito real hoje: o gateway Anthropic do edge descarta `output_config` e `thinking`. Sem a variável, o CLI manda `"high"` por padrão, também descartado.
+- **No app** (`apps/desktop/src/real/agent.rs`): o esforço só vai quando o modelo tem `capabilities.reasoning`, como no chat. Ele faz parte do `SessionKey`: mudar o esforço troca a sessão.
+- **Testes:** `cargo test -p engines` (17) e `-p spike-acp --test effort_headers` (9, nenhum motor pulado).
+- **Ficou:** o esforço do Claude depende de o servidor repassar `output_config`. Isso vai para o backlog do servidor.
+- **Contexto original:**
+- **Objetivo:** o esforço (Baixo, Médio, Alto) já vai para o chat como `reasoning_effort` (`apps/desktop/src/real/chat.rs`, `effort_label`). No modo agente, porém, ele não chega a nenhum motor.
+- **Arquivos:**
+  - `crates/engines/src/launch.rs`: `ModelEndpoint` ganha `effort: Option<String>`;
+  - `crates/engines/src/opencode.rs` (`config_for`);
+  - `crates/engines/src/launch.rs` (`codex_config_toml` e o ambiente do Claude);
+  - `apps/desktop/src/real/agent.rs` (`model_endpoint`).
+- **Pontos de partida (confira cada um no código ou na documentação do motor antes de usar):**
+  - **Codex:** `model_reasoning_effort = "low|medium|high"` no `config.toml`.
+  - **OpenCode:** opções do modelo no provider dentro de `OPENCODE_CONFIG_CONTENT` (por exemplo `options.reasoningEffort`).
+  - **Claude:** variável de ambiente ou configuração de pensamento do Claude Code. Veja também como o gateway Anthropic do edge traduz `thinking` para o llama.cpp: `C:\IA\IA_local_server\internal\edge\anthropic.go`.
+- **Pronto quando:** cada motor envia ao `mock-llm` o campo de esforço correspondente, e um teste prova isso pelos corpos gravados (`Recorded.body`).
+- **Testes:**
+  - `cargo test -p engines -p spike-acp`;
+  - um teste novo por motor em `apps/spike-acp/tests/`.
+- **Autorização:** não.
+
+## A2. Empacotar o app com a ponte e os adaptadores
+- **Estado:** script escrito em 28/11. A montagem e a abertura do `dist/` ainda não foram verificadas, porque esperam o `desktop` compilar.
+- **O que existe:** `scripts/empacotar.ps1`.
+  - Compila em release `desktop` e `central-mcp`, respeitando `CARGO_TARGET_DIR`.
+  - Monta `dist\IA_SH_2\` com `desktop.exe`, `central-mcp.exe`, `modelos.toml` e `.tools\`, que tem cerca de 1 GB.
+  - Opções: `-SkipTools`, `-SkipBuild` e `-Out`, que precisa ficar dentro de `dist\`.
+  - Não apaga nada. `/dist/` foi para o `.gitignore`.
+  - O app já acha a ponte ao lado do executável e o `.tools` na pasta dele, sem mudança de código.
+- **Ficou:**
+  - Rodar o script.
+  - Abrir o `desktop.exe` com um `APPDATA` temporário apontado para uma porta fechada.
+  - O MSI e o `tauri-cli`, que pedem OK.
+- **Contexto original:**
+- **Objetivo:** hoje o `central-mcp.exe` só é encontrado quando está ao lado do executável (`resolve_central_mcp` em `apps/desktop/src/real/mod.rs`) ou em `IA_SH_CENTRAL_MCP`. Os adaptadores Node vêm de `.tools/` ou de `IA_SH_TOOLS`. Sem a ponte, o agente roda sem memória e mostra um aviso.
+- **Arquivos:**
+  - `scripts/empacotar.ps1` (novo);
+  - `apps/desktop/tauri.conf.json` (o bloco `bundle` hoje está com `active: false`).
+- **Caminho sugerido:**
+  1. Primeiro, um script sem dependência nova. Ele compila em release `desktop` e `central-mcp` e monta `dist/IA_SH_2/` com `desktop.exe`, `central-mcp.exe` e `modelos.toml`. Os adaptadores entram por `.tools` copiado ou por um passo de `npm install --prefix`.
+  2. Depois, se o dono quiser um instalador: `bundle.externalBin` do Tauri, com o nome do binário levando o sufixo do alvo (`central-mcp-x86_64-pc-windows-msvc.exe`). Isso exige o `tauri-cli`, que é download novo.
+- **Pronto quando:** `dist/IA_SH_2/desktop.exe` abre, encontra a ponte e mostra "servidor não está rodando" quando o edge está parado.
+- **Autorização:** só para instalar o `tauri-cli` ou gerar um MSI.
+
+## A3. Configurações: pasta de trabalho, skills do Claude e esforço
+- **Estado:** código escrito em 28/11. Faltam 2 linhas em `apps/desktop/src/real/mod.rs`, que esperam o OK do dono: `claude_load_user_config` em `settings_to_ui` e em `apply_ui`. Sem elas, o `desktop` não compila.
+- **O que existe:**
+  - O comando `workdir_pick` abre o diálogo nativo de pasta pela API Rust do `tauri-plugin-dialog` 2.7.3. A UI não ganhou nenhuma permissão `dialog:*`, só `allow-workdir-pick`.
+  - O botão "Escolher…" fica ao lado do campo, que continua editável.
+  - O interruptor "Claude carrega minhas skills e hooks" vem ligado por padrão.
+  - Na prévia do navegador, o botão usa uma pasta de exemplo.
+- **Testes:** 38 passaram, numa cópia com o patch.
+- **Ficou:** abrir o diálogo nativo no app real. A UI não tem tema escuro.
+- **Contexto original:**
+- **Objetivo:**
+  - Seletor de pasta para `agent_workdir`. Hoje é um campo de texto, e o modo agente se recusa a rodar sem ele.
+  - Um interruptor "Claude carrega minhas skills e hooks" (`claude_load_user_config`, padrão ligado por decisão do dono).
+- **Arquivos:**
+  - `apps/desktop/ui/{painel.html,configuracoes.js,configuracoes.css,api.js}`;
+  - `apps/desktop/src/commands.rs`;
+  - `apps/desktop/Cargo.toml`;
+  - `apps/desktop/capabilities/main.json`.
+- **Caminho sugerido:** usar o `tauri-plugin-dialog` (crates.io) com só a permissão `dialog:allow-open`, em modo diretório. Ou um comando Rust que abra o diálogo nativo. Não abra outras permissões de plugin e mantenha a CSP.
+- **Pronto quando:** a pasta escolhida aparece em `settings.toml`. O interruptor muda o que `apps/desktop/src/real/agent.rs` passa para `isolated_command_with`.
+- **Testes:** `cargo test -p desktop`, mais a conferência visual com a prévia em `apps/desktop/ui`.
+- **Autorização:** não.
+
+## A4. Modo agente do Claude e do Codex pelo app completo
+- **Estado:** aberto.
+- **Objetivo:** os testes do `RealBackend` (`apps/desktop/src/real/tests.rs`) só cobrem o OpenCode. Pela sessão de motor (`apps/spike-acp/tests/session.rs`), o Claude e o Codex já passam.
+- **Arquivos:** `apps/desktop/src/real/{tests.rs,agent.rs}`.
+- **Pontos de atenção:**
+  - O Claude usa a rota Anthropic do edge com a credencial `claude-gateway`. Nos testes, use uma chave falsa por ambiente.
+  - O Claude adia as ferramentas MCP: o modelo precisa chamar `ToolSearch` antes. O `mock-llm` já trata isso.
+  - O Codex encerra uma rodada negada como `Cancelled`.
+  - O Codex não pede permissão para ferramentas MCP, só a concessão de memória.
+- **Pronto quando:** existem testes equivalentes aos do OpenCode (reuso de sessão, permissão uma vez ou negada, eventos de ferramenta, arquivo escrito ou não) para o Claude e o Codex.
+- **Autorização:** não para o mock. A rodada com modelo real entra no A15.
+
+## A5. Restringir o named pipe ao usuário atual
+- **Estado:** feito em 28/11.
+- **O que mudou:** `crates/memory/src/pipe_security.rs` monta o descritor `D:P(A;;GRGW;;;<SID do usuário>)`. É uma DACL protegida, com um único ACE. O `GENERIC_WRITE` já cobre `FILE_CREATE_PIPE_INSTANCE`. Toda instância do pipe, inclusive as do laço de aceite, nasce com esse descritor e com `reject_remote_clients(true)`. Sem descritor, o `bind` falha.
+- **Testes:** um teste lê a DACL de volta (`GetSecurityInfo`) e acha 1 ACE, do usuário, protegida. Outro faz 6 conexões seguidas. Os testes da ponte passam com os três motores.
+- **Ficou:** não foi testado que outro usuário fica de fora, porque não há outra conta para tentar. Processos do mesmo usuário continuam passando, e quem os barra é o token por sessão.
+- **Contexto original:**
+- **Objetivo:** o pipe de concessões (`crates/memory/src/broker.rs`, `Broker::bind`) usa as permissões padrão do Windows. Hoje quem protege é o token por sessão. O objetivo é que só o usuário dono do processo consiga abrir o pipe.
+- **Arquivos:** `crates/memory/src/broker.rs` e `crates/memory/Cargo.toml` (`windows-sys`).
+- **Caminho sugerido:**
+  1. Montar um descritor de segurança a partir de SDDL com o SID do usuário atual: `ConvertStringSecurityDescriptorToSecurityDescriptorW`, com uma DACL só para o usuário e `GENERIC_READ|GENERIC_WRITE`.
+  2. Criar o pipe com `ServerOptions::create_with_security_attributes_raw` do tokio, que é `unsafe`. Documente o invariante.
+  3. Manter `reject_remote_clients(true)`.
+- **Pronto quando:** um teste confirma que o pipe abre para o próprio usuário. A DACL é lida de volta (`GetSecurityInfo`) e só tem o SID do usuário. Os testes do broker continuam verdes.
+- **Autorização:** não.
+
+## A6. Tela de memória: perfil, projetos, memórias e auditoria
+- **Estado:** aberto. Depende de A3, porque mexe nos mesmos arquivos de UI.
+- **Objetivo:** hoje a memória só existe pela API (`MemoryStore`). O dono precisa ver, criar, editar e apagar perfil, projetos e memórias, e consultar a auditoria (quem leu o quê e quando, e o que foi negado).
+- **Arquivos:**
+  - `apps/desktop/src/{backend.rs,commands.rs,real/mod.rs,demo.rs}` com comandos novos: `memory_list`, `memory_save`, `memory_delete`, `profile_get`, `profile_set`, `audit_recent`;
+  - `apps/desktop/build.rs` e `capabilities/main.json` (registrar os comandos);
+  - `apps/desktop/ui/*`.
+- **Regras:**
+  - Só o app escreve no banco.
+  - A ponte MCP continua só leitura.
+  - Apagar pede confirmação na UI.
+  - A auditoria não pode ser editada.
+- **Pronto quando:** dá para cadastrar uma memória na UI e encontrá-la pelo `memoria_buscar` de um agente com concessão. A auditoria mostra a leitura.
+- **Autorização:** não.
+
+## A7. Guardar as conversas
+- **Estado:** parte 1 (o banco) feita em 28/11. A ligação com o app espera o `desktop` compilar e roda em sequência com o A6.
+- **O que existe:** `app_core::conversations::ConversationStore`, em `%APPDATA%\IA_SH_2\conversas.db`.
+  - Recusa um arquivo chamado `memoria.db`.
+  - Usa `foreign_keys`, `secure_delete` e `user_version = 1`.
+  - Operações: `create`, `append_message`, `list_recent`, `get`, `rename` e `delete`.
+  - O id vem de quem chama (o `conversationId` da UI), com até 128 bytes. A API é síncrona: em tokio, chame em `spawn_blocking`.
+  - Testes: `cargo test -p app-core` (43, 12 do módulo).
+- **Falta na ligação:**
+  - Gravar a mensagem do usuário ao enviar e a do assistente ao fim do stream. Decidir o que fazer com uma resposta parcial em erro ou cancelamento.
+  - Comandos para a barra lateral listar, abrir, renomear e apagar conversas.
+  - No chat, montar o histórico pelo banco e não mais pelo que a UI reenvia, sem duplicar a mensagem atual.
+  - No agente, uma conversa antiga ganha sessão nova, que não conhece o histórico. É preciso reinjetar o contexto. O `session/load` do ACP não foi verificado.
+- **Contexto original:**
+- **Objetivo:** hoje as conversas vivem só na aba (a UI reenvia o histórico). Elas precisam persistir entre aberturas do app, e a barra lateral precisa listar as recentes e os projetos de verdade.
+- **Arquivos:**
+  - um módulo novo, por exemplo `crates/app-core/src/conversations.rs` ou um crate próprio;
+  - `apps/desktop/src/*`;
+  - `apps/desktop/ui/*`.
+- **Regra importante:** as conversas ficam num banco separado (por exemplo `%APPDATA%\IA_SH_2\conversas.db`), e não no `memoria.db`. A ponte MCP só pode alcançar a memória que o dono cadastrou, nunca o histórico.
+- **Pronto quando:**
+  - abrir o app de novo mostra as conversas anteriores;
+  - a sessão de agente de uma conversa antiga é recriada sob demanda (o `AgentSession` não sobrevive ao fechamento do app);
+  - apagar uma conversa a remove do banco.
+- **Autorização:** não.
+
+## A8. Rotular o tráfego dos motores no edge
+- **Estado:** feito em 28/11.
+- **O que mudou:** os três motores mandam `X-CIA-Client: ia-sh-2` em toda requisição. O teste confere todas as requisições gravadas, não só as de geração.
+  - Claude: `ANTHROPIC_CUSTOM_HEADERS`.
+  - Codex: `http_headers` no provedor.
+  - OpenCode: `headers` nas opções do provedor.
+  - As constantes são `engines::CLIENT_HEADER` e `engines::CLIENT_LABEL`.
+- **Nome:** ficou `ia-sh-2`. O edge do `feat/edge-gate-fifo` aceita qualquer rótulo explícito válido, e o cabeçalho vale mais que o palpite pelo User-Agent, então o servidor não precisa de mudança. A constante `clientCentralApp = "ia-sh"` de lá só serve ao palpite pelo User-Agent. Renomear é opcional, no S1.
+- **Contexto original:**
+- **Objetivo:**
+  - O app envia `X-CIA-Client: ia-sh-2` nas requisições dele, mas os motores (opencode, claude, codex) falam direto com o edge, e o edge os rotula pelo User-Agent. No status, então, não dá para saber se o agente do app está usando a vaga.
+  - O servidor conhece o rótulo `ia-sh` (`clientCentralApp` em `internal/edge/clients.go`, no branch `feat/edge-gate-fifo`), mas o app envia `ia-sh-2`. Combine um nome só com o card S1 do backlog do servidor.
+- **Arquivos:** `crates/engines/src/{launch.rs,opencode.rs}` e `crates/edge-client/src/lib.rs` (se o nome mudar).
+- **Pontos de partida (confira cada um antes de usar):**
+  - Claude Code aceita cabeçalhos extras por `ANTHROPIC_CUSTOM_HEADERS`.
+  - O Codex aceita `http_headers` no provider do `config.toml`.
+  - O OpenCode aceita `headers` nas opções do provider.
+- **Pronto quando:** o `mock-llm` recebe `X-CIA-Client` em toda requisição de cada motor, provado por `Recorded.headers`.
+- **Autorização:** não.
+
+## A9. Higiene do design antes de qualquer push
+- **Estado:** aberto. Precisa do dono.
+- **Itens:**
+  - `design/pergaminho/preview/painel.html` tem o nome completo do dono no formulário de configurações (a cópia em `apps/desktop/ui/` já usa um nome de exemplo).
+  - O token `font-pplxsans` em `design/pergaminho/tokens.json` guarda o nome da fonte do Perplexity, mas nada o usa.
+  - O README do design cita a porta 4317, enquanto a prévia configurada usa a 8765.
+- **Autorização:** sim. O dono decide e faz o commit do design.
+
+## A10. Medir o peso do app
+- **Estado:** aberto.
+- **Objetivo:** com o WebView2, o app soma ~361 MB de RAM, dos quais ~183 MB são privados. O processo do app é de 35 MB. Falta medir com o app ocioso por 10 min, com conversa longa e com sessão de agente aberta. Depois, avaliar opções do WebView2 (`additionalBrowserArgs` no `tauri.conf.json`) e se vale encerrar sessões de agente ociosas (hoje são até 3 por conversa, guardadas).
+- **Pronto quando:** existe uma tabela de medições em `docs/RESULTADOS-FASE-2.md` ou num relatório novo, com a recomendação.
+- **Autorização:** não. O servidor fica parado, e o app roda em modo real mostrando "servidor parado" ou em `IA_SH_DEMO=1`.
+
+## A11. Acentos embaralhados nas descrições MCP vistas pelo Codex
+- **Estado:** não reproduzido em 28/11, com teste de regressão.
+- **O que se viu:**
+  - O Codex (adaptador 2.12.1) manda as 4 descrições em UTF-8 correto ao `mock-llm`, inclusive sob `chcp 850`, `1252` e `437`.
+  - O stdout do `central-mcp` é UTF-8 limpo.
+  - O relato original pode ter sido de exibição (console com outra página de código), de outra versão do Codex ou da UI.
+- **Teste:** o `bridge()` de `mcp_bridge.rs` compara cada descrição recebida com a esperada, em todo motor.
+- **Ficou:** rever no A15, com o Codex e um modelo reais.
+- **Contexto original:**
+- **Objetivo:** o Codex mostra as descrições das ferramentas do `central-mcp` com os acentos quebrados (mojibake). Os resultados das ferramentas chegam certos.
+- **Arquivos:** `apps/central-mcp/src/*` e um teste em `apps/spike-acp/tests/mcp_bridge.rs`.
+- **Caminho sugerido:** capture com `IA_SH_ACP_TRACE=1` e com o corpo gravado pelo `mock-llm`. Veja se o defeito está no stdout do `central-mcp` (UTF-8 garantido?) ou na leitura do Codex. Se for do Codex, contorne no texto: descrições sem acento ou com escape, o que for mais limpo.
+- **Autorização:** não.
+
+## A12. Travamento do Hermes (adiado pelo dono)
+- **Estado:** adiado. Só comece se o dono pedir.
+- **Sintoma:** depois de uma escrita aprovada, o Hermes trava em "Creating new local environment" (`tools/environments/local.py`). O `HERMES_GIT_BASH_PATH` não resolveu.
+- **Hipóteses:**
+  - o `bash.exe` do WSL em WindowsApps, que vem antes no PATH;
+  - `_find_bash` recusando o Git do sistema;
+  - o bash de login herdando o stdin do ACP;
+  - o `.bashrc` do dono.
+- **Como reativar para testar:** `IA_SH_ENABLE_HERMES=1`. O teste de permitir escrita fica com `#[ignore]` em `apps/spike-acp/tests/engines_mock.rs`.
+
+## A13. Configurações mais tolerantes
+- **Estado:** feito em 28/11.
+- **O que mudou:** o `settings.toml` é lido primeiro como tabela TOML. Se algum valor não serve (enum inválido ou tipo errado, inclusive dentro de `[profile]`), o app parte dos padrões e aceita um campo por vez. Cai só o que é inválido, e o aviso diz qual (`effort = "enorme"`). O `.bak` ficou só para o arquivo que nem é TOML. O arquivo não é regravado na leitura.
+- **Testes:** `cargo test -p app-core` (31 testes, 4 novos) e clippy limpo.
+- **Ficou:** nada.
+
+## A14. A auditoria registra o que foi entregue
+- **Estado:** feito em 28/11. Falta rodar o `cargo test -p desktop`, que espera o patch do A3.
+- **Protocolo (aditivo no v1):**
+  - O pedido ganha `notify_delivery: true`.
+  - A permissão volta com `audit_id`.
+  - A ponte manda `{"type":"delivered","audit_id","result_ids"}` pela mesma conexão e recebe `{"ack":"delivered"}` ou `{"ack":"ignored"}`. Essa resposta não tem `decision`, então nunca é lida como permissão.
+- **Regras:**
+  - O aviso só preenche `result_ids` de uma permissão que aquela conexão recebeu, uma vez.
+  - Token errado, sessão errada, aviso repetido ou aviso desconhecido viram `ack ignored` e uma linha `delivered_*` na auditoria.
+  - Se a ponte prometeu avisar e a conexão fechou sem o aviso, a auditoria ganha uma linha `delivery_unconfirmed`.
+  - Pontes antigas recebem a mesma resposta de antes, byte a byte.
+  - A lista guarda no máximo 100 ids, cada um com até 64 caracteres.
+- **Testes:** `memory` (42), `central-mcp` (8) e `mcp_bridge` (6). Na ponte, permitir grava `("allow_once","1")` e negar grava `("deny","")`.
+- **Ficou:** uma leitura com zero resultados não se distingue de uma ponte antiga. O A6 deve mostrar `result_ids` como lista, porque ele pode trazer chaves do perfil.
+- **Contexto original:**
+- **Objetivo:** a coluna `result_ids` da auditoria fica vazia, porque o broker só vê o pedido. A ponte deve mandar um segundo aviso, "entregue", com os ids devolvidos.
+- **Arquivos:**
+  - `crates/memory/src/broker.rs`: mensagem nova do protocolo v1, aditiva;
+  - `apps/central-mcp/src/server.rs`.
+- **Regra:** o aviso de entrega nunca conta como permissão. Se ele falhar, a leitura já aconteceu, e o broker registra a falha.
+- **Autorização:** não.
+
+## A15. Primeira rodada com modelo real (precisa da GPU)
+- **Estado:** bloqueado até o "start" do dono.
+- **Pré-requisitos:**
+  - o servidor com o branch `feat/edge-gate-fifo` em produção (veja o backlog do servidor);
+  - o edge ocioso;
+  - o Eigent e o Claude Local fechados.
+- **Roteiro:**
+  1. Chat com o modelo público (Gemma 4 12B QAT).
+  2. Modo agente com o OpenCode e um modelo de agente que já tenha `function_calling` (hoje `qwen38-27b-agent-128k`), numa pasta de teste descartável.
+  3. Repetir com o Claude e o Codex.
+  4. Concessão de memória liberada e negada.
+  5. Cancelar no meio.
+- **O que medir:** tempo até o primeiro token, t/s, RAM e VRAM (com `C:\IA\tmp\ram-otimizacao-20261127\Medir-Memoria.ps1`), e o peso do prompt de sistema de cada motor (`--dump-requests` no `spike-acp`).
+- **Pronto quando:** existe um relatório `docs/RESULTADOS-FASE-3.md` com os números e os problemas encontrados.
+- **Autorização:** sim, o "start" do dono para usar a GPU.
+
+## A16. Papéis dos modelos (chat, agente, ambos)
+- **Estado:** contínuo.
+- **Onde:** `apps/desktop/modelos.toml`. Uma cópia em `%APPDATA%\IA_SH_2\modelos.toml` substitui a embutida. Vale a primeira regra que casar com o nome do modelo, e um modelo sem regra só aparece no chat.
+- **Classificação do dono (28/11):**
+  - **Ambos:** gpt-oss-20b, Swift-1.5 Qwen3.8, Qwen 3.8 byteshape, Qwen 3.6, Qwen 3.8.
+  - **Agente:** gemma-4-26B-A4B-agentic, Coding-Monkey.
+  - **Só chat:** Gemma 4 12B QAT, Gemma Uncensored, HauhauCS, Grug, Inkling. O Inkling ainda não foi avaliado para agente.
+- **Ao mudar:** quando a campanha com GPU aprovar ou reprovar um modelo, atualize a regra e os testes de `crates/app-core/src/roles.rs`.
+
+---
+
+## Decisões que esperam o dono
+1. Commit local da fase 2 e do design v2 (A9).
+2. O atalho do ping de saúde do Claude Desktop no servidor (ADR 0026, no branch `feat/edge-gate-fifo`): manter ligado ou desligar.
+3. O "start" para a GPU: A15 e a campanha de qualificação dos 5 modelos novos (backlog do servidor).
+4. Instalador (A2): só o script, ou MSI com `tauri-cli`.

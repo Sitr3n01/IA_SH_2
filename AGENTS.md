@@ -1,0 +1,81 @@
+# Guia para agentes: IA_SH_2
+
+Leia este arquivo antes de mexer no repositório. O backlog com as tarefas abertas está em [`docs/PROXIMOS-PASSOS.md`](docs/PROXIMOS-PASSOS.md).
+
+## O que é
+IA_SH_2 é um app desktop pessoal em Rust (Windows 11, Tauri 2) que centraliza o uso de modelos locais:
+- **Modo chat:** fala direto com o servidor local de IA, o "edge".
+- **Modo agente:** usa harnesses prontos via ACP (Agent Client Protocol): OpenCode, Claude Agent e Codex. O Hermes está desativado.
+- **Memória pessoal:** perfil, projetos e memórias num SQLite local. Um agente só lê com a concessão do dono, pedida a cada leitura.
+
+Chat e agente nunca rodam juntos. Os dois dividem uma vaga só, numa fila em ordem de chegada, porque o servidor tem uma GPU e uma vaga de inferência.
+
+O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai-provider). A instalação ativa fica em `C:\IA\local-ai-v2`. A API OpenAI/Anthropic responde em `http://127.0.0.1:18090` e o status em `http://127.0.0.1:18091/api/v1/status`. As tarefas do servidor estão em `C:\IA\IA_local_server\docs\plans\PROXIMOS-PASSOS-20261128.md`.
+
+## Regras que não se negociam
+1. **GPU e servidor real só com o OK explícito do dono.** Não chame `127.0.0.1:18090/18091`, não carregue modelos e não inicie `llama-server`. Os testes usam o `crates/mock-llm`. O dono revisa cada modelo antes de qualquer teste com GPU.
+2. **Git:** commit, push, criação de branch e merge só quando o dono pedir. Nunca reescreva histórico.
+3. **Downloads:** pacotes de build do crates.io são permitidos. Modelos, binários, adaptadores novos e instaladores pedem OK (diga o nome, a origem e o tamanho).
+4. **Segredos:**
+   - As chaves do edge ficam no Gerenciador de Credenciais do Windows (`CIA Local AI/inference` e `CIA Local AI/claude-gateway`). Leia com `edge_client::WindowsCredential`. Nunca imprima, registre em log ou grave uma chave em arquivo. Nos testes, use `IA_SH_EDGE_KEY` com valores falsos.
+   - Nunca use o login do claude.ai dentro do app. O Claude fala com o edge por `ANTHROPIC_BASE_URL` e a chave do gateway.
+5. **O `~/.claude` real do dono:** nunca rode nada contra ele, porque os hooks dele executariam. Nos testes, use uma pasta falsa (veja `apps/spike-acp/tests/claude_user.rs`).
+6. **Permissões falham fechadas:**
+   - O app sempre abre a sessão no modo que pergunta: Claude em `default`, Codex em `read-only`. Se o motor não oferecer o modo, a rodada falha.
+   - Nenhum caminho aprova uma ação sozinho.
+   - Em concessões de memória, erro, tempo esgotado ou token errado significam negar.
+7. **`design/`** é o design system Pergaminho, cuja última revisão o dono fez com o GPT. Não edite sem pedido. O app usa cópias em `apps/desktop/ui/`.
+
+## Mapa do código
+| Caminho | Papel | Entrada principal |
+|---|---|---|
+| `crates/app-core` | Árbitro de modos, configurações, papéis dos modelos | `arbiter::ModeArbiter`, `settings::SettingsStore`, `roles` |
+| `crates/edge-client` | Cliente do edge (modelos, chat em streaming, status, credenciais) | `EdgeClient`, `ChatEvent`, `EdgeStatus::busy_reason`, `WindowsCredential` |
+| `crates/memory` | SQLite + FTS5, auditoria, canal de concessões (named pipe) | `MemoryStore`, `broker::{Broker, serve, SessionRegistry, GrantDecider, GrantClient}` |
+| `crates/engines` | Motores ACP | `session::AgentSession` (sessão longa), `launch::isolated_command_with`, `claude_user::ClaudeUserConfig`, `catalog::EngineKind` |
+| `crates/mock-llm` | LLM falso: OpenAI Chat (com stream), Anthropic Messages, OpenAI Responses e status do edge | `MockServer` e os setters `set_*` |
+| `apps/central-mcp` | Ponte MCP (stdio, rmcp 3.12) da memória, só leitura, com concessão por chamada | `README.md` tem o contrato de variáveis de ambiente |
+| `apps/desktop` | App Tauri 2: `src/real/` (backend real), `src/demo.rs`, `ui/` (HTML/CSS/JS), `modelos.toml` (papéis) | `backend::Backend`, `commands.rs` |
+| `apps/spike-acp` | CLI de teste e testes de ponta a ponta dos motores | `tests/{engines_mock,session,mcp_bridge,claude_user}.rs` |
+
+As decisões e a arquitetura estão em `docs/ARQUITETURA.md`. Os resultados ficam em `docs/RESULTADOS-SPIKE-0{1,2}.md` e `docs/RESULTADOS-FASE-2.md`.
+
+## Pré-requisitos locais
+- Rust 1.88 ou mais novo (o dono usa 1.99), alvo MSVC.
+- OpenCode no PATH ou no npm global: `%APPDATA%\npm\node_modules\opencode-ai\bin\opencode.exe`. Também pode vir de `IA_SH_OPENCODE`.
+- Adaptadores do Claude e do Codex em `.tools/`, que fica fora do git:
+  ```powershell
+  npm install --prefix .tools @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
+  ```
+- O WebView2 já vem no Windows 11.
+
+## Como compilar e testar
+```powershell
+cargo build -p central-mcp          # os testes da ponte e o app usam este binário
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo run -p desktop                # o app; com IA_SH_DEMO=1 usa o backend de demonstração
+```
+- Testes que dependem de `opencode.exe`, de `.tools` ou do `central-mcp.exe` são pulados com aviso quando falta o binário. Quando isso acontecer, diga no seu relatório.
+- Prévia da interface no navegador, sem Tauri: sirva `apps/desktop/ui` (`python -I -m http.server 8766 --bind 127.0.0.1 --directory apps/desktop/ui`). O `api.js` cai no modo de demonstração fora do Tauri.
+- Variáveis úteis:
+  - `IA_SH_DEMO=1`: backend de demonstração;
+  - `IA_SH_CENTRAL_MCP`: caminho do `central-mcp.exe`;
+  - `IA_SH_TOOLS`: pasta dos adaptadores;
+  - `IA_SH_ACP_TRACE=1`: registra cada linha ACP;
+  - `IA_SH_ENABLE_HERMES=1`: reativa o Hermes, que trava;
+  - `IA_SH_EDGE_KEY`: chave de teste.
+
+## Trabalho em paralelo (vários agentes ao mesmo tempo)
+- Cada agente fica com uma lista fechada de arquivos ou crates. Os cards do backlog dizem quais.
+- Não edite o `Cargo.toml` da raiz nem o `Cargo.lock` à mão. Declare dependências no `Cargo.toml` do seu crate.
+- Use uma pasta de build própria e limite os jobs, para o PC do dono continuar usável: `CARGO_TARGET_DIR=target/<seu-nome> CARGO_BUILD_JOBS=3`. O PC tem 16 threads e 32 GiB de RAM, e pode estar rodando um modelo.
+- Compile e teste só os seus pacotes (`-p ...`). O `--workspace` fica para quem integra no fim.
+- Mudanças no `mock-llm` só podem acrescentar: os testes de outros crates dependem do comportamento atual.
+
+## Convenções
+- Edition 2024. Identificadores em inglês. Comentários de documentação, mensagens ao usuário e erros em português do Brasil, curtos e diretos.
+- Nada de recurso especulativo: API pública pequena, com doc comments.
+- Todo teste novo de motor usa o `mock-llm`, e todo teste de memória usa um nome de pipe único.
+- Ao terminar uma tarefa, atualize o card em `docs/PROXIMOS-PASSOS.md` (estado e o que ficou) e, se mudar comportamento, o `docs/RESULTADOS-*.md` correspondente.

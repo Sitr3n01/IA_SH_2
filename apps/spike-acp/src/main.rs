@@ -46,6 +46,20 @@ struct Cli {
     dump_requests: Option<PathBuf>,
     #[arg(long, default_value_t = 180)]
     timeout_secs: u64,
+    /// Claude: importa skills e hooks de uma pasta `.claude` (padrão: nada, isolado).
+    /// Use `--user-config <pasta>`; com `--user-config default`, usa %USERPROFILE%\.claude
+    /// (CUIDADO: os hooks reais do usuário vão rodar).
+    #[arg(long)]
+    user_config: Option<String>,
+    /// Com `--user-config`: não importa as skills.
+    #[arg(long)]
+    no_skills: bool,
+    /// Com `--user-config`: não importa os hooks.
+    #[arg(long)]
+    no_hooks: bool,
+    /// Com `--user-config`: importa também o CLAUDE.md do usuário.
+    #[arg(long)]
+    claude_md: bool,
     /// Só sonda o motor com `initialize` (opencode, claude, codex, hermes ou all) e sai.
     #[arg(long)]
     probe: Option<String>,
@@ -149,7 +163,24 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("[{:>6} ms] {:<24} {}", e.at_ms, e.kind, text);
         }
     });
-    let outcome = spike_acp::run_engine_mock(
+    let user = match cli.user_config.as_deref() {
+        None => None,
+        Some(dir) => {
+            let source = if dir == "default" {
+                engines::ClaudeUserConfig::default_source_dir()
+                    .ok_or_else(|| anyhow::anyhow!("perfil do usuário desconhecido"))?
+            } else {
+                PathBuf::from(dir)
+            };
+            let mut cfg = engines::ClaudeUserConfig::new(source);
+            cfg.skills = !cli.no_skills;
+            cfg.hooks = !cli.no_hooks;
+            cfg.claude_md = cli.claude_md;
+            eprintln!("importando de {}: {cfg:?}", cfg.source_dir.display());
+            Some(cfg)
+        }
+    };
+    let outcome = spike_acp::run_engine_mock_with(
         kind,
         &tools_dir(),
         scenario,
@@ -157,6 +188,7 @@ async fn main() -> anyhow::Result<()> {
         tmp.path(),
         Duration::from_secs(cli.timeout_secs),
         sink,
+        user.as_ref(),
     )
     .await?;
 

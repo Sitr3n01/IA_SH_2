@@ -1,0 +1,31 @@
+[package]
+name = "desktop"
+description = "App desktop do IA_SH_2 (Tauri)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+app-core = { path = "../../crates/app-core" }
+async-trait = "0.1"
+edge-client = { path = "../../crates/edge-client" }
+engines = { path = "../../crates/engines" }
+futures = { workspace = true }
+memory = { path = "../../crates/memory" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dev-dependencies]
+mock-llm = { path = "../../crates/mock-llm" }
+tempfile = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "test-util"] }
