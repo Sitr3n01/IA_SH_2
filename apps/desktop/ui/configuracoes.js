@@ -2,9 +2,7 @@
 const settingsSearch = document.querySelector("#settings-search");
 const settingsTabs = [...document.querySelectorAll("[data-settings-tab]")];
 const settingsPanels = [...document.querySelectorAll("[data-settings-panel]")];
-let profileAvatarUrl = null;
 let currentNickname = "Usuário";
-let pendingAvatarUrl = null;
 let settingsOpener = null;
 
 function showSettings(section = "conta") {
@@ -42,19 +40,13 @@ dialog.addEventListener("close", () => {
 });
 
 const profileNickname = document.querySelector("#profile-nickname");
-const profileFullname = document.querySelector("#profile-fullname");
-let currentFullname = profileFullname.value;
 const profileStatus = document.querySelector("#profile-save-status");
-function renderAvatar(element, url, nickname) {
-  element.replaceChildren();
-  if (url) {
-    const photo = document.createElement("img"); photo.src = url; photo.alt = ""; element.append(photo);
-  } else element.textContent = nickname.charAt(0).toLocaleUpperCase("pt-BR") || "S";
-}
+/* Conta tem só o apelido: o nome que identifica este espaço (barra lateral e menu do usuário). O que
+   os modelos sabem de você fica em Personalização → Sobre você, liberado pela memória. */
 function renderProfile() {
   document.querySelectorAll("[data-profile-nickname]").forEach(element => { element.textContent = currentNickname; });
   document.querySelectorAll("[data-profile-avatar]").forEach(element => {
-    renderAvatar(element, profileAvatarUrl, currentNickname);
+    element.textContent = currentNickname.charAt(0).toLocaleUpperCase("pt-BR") || "U";
   });
 }
 function validateNickname() {
@@ -65,26 +57,20 @@ function validateNickname() {
 }
 function updateProfileDraft() {
   const nickname = profileNickname.value.trim();
-  const dirty = profileNickname.value !== currentNickname || profileFullname.value !== currentFullname || pendingAvatarUrl !== null;
+  const dirty = profileNickname.value !== currentNickname;
   document.querySelector("#profile-save").disabled = !dirty;
   document.querySelector("#profile-cancel").hidden = !dirty;
   profileStatus.textContent = dirty ? "Alterações não salvas." : "";
   document.querySelector("#profile-nickname-preview").textContent = nickname || "Seu apelido";
-  document.querySelectorAll("[data-profile-preview-avatar]").forEach(element => renderAvatar(element, pendingAvatarUrl || profileAvatarUrl, nickname));
 }
 profileNickname.addEventListener("input", () => {
   if (profileNickname.getAttribute("aria-invalid") === "true") validateNickname();
   updateProfileDraft();
 });
 profileNickname.addEventListener("blur", validateNickname);
-profileFullname.addEventListener("input", updateProfileDraft);
 
 document.querySelector("#profile-cancel").addEventListener("click", () => {
-  if (pendingAvatarUrl) URL.revokeObjectURL(pendingAvatarUrl);
-  pendingAvatarUrl = null;
-  profileNickname.value = currentNickname; profileFullname.value = currentFullname;
-  document.querySelector("#avatar-input").value = "";
-  document.querySelector("#avatar-error").hidden = true;
+  profileNickname.value = currentNickname;
   validateNickname(); updateProfileDraft();
   profileStatus.textContent = "Alterações descartadas.";
   profileNickname.focus();
@@ -94,34 +80,13 @@ document.querySelector("#profile-form").addEventListener("submit", event => {
   if (!validateNickname()) { profileNickname.focus(); return; }
   profileNickname.value = profileNickname.value.trim();
   currentNickname = profileNickname.value;
-  profileFullname.value = profileFullname.value.trim(); currentFullname = profileFullname.value;
-  if (pendingAvatarUrl) {
-    if (profileAvatarUrl) URL.revokeObjectURL(profileAvatarUrl);
-    profileAvatarUrl = pendingAvatarUrl; pendingAvatarUrl = null;
-  }
   renderProfile(); updateProfileDraft();
-  document.querySelector("#avatar-input").value = "";
-  profileStatus.textContent = "Alterações salvas nesta aba.";
-});
-document.querySelector("#change-avatar").addEventListener("click", () => document.querySelector("#avatar-input").click());
-document.querySelector("#avatar-input").addEventListener("change", event => {
-  const file = event.target.files[0];
-  if (!file) return;
-  const error = document.querySelector("#avatar-error");
-  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) { error.hidden = false; error.textContent = "Escolha uma imagem PNG, JPEG ou WebP."; event.target.value = ""; return; }
-  error.hidden = true;
-  if (pendingAvatarUrl) URL.revokeObjectURL(pendingAvatarUrl);
-  pendingAvatarUrl = URL.createObjectURL(file);
-  updateProfileDraft();
-});
-window.addEventListener("pagehide", () => {
-  if (profileAvatarUrl) URL.revokeObjectURL(profileAvatarUrl);
-  if (pendingAvatarUrl) URL.revokeObjectURL(pendingAvatarUrl);
+  // no app, quem confirma é o backend (ligacao.js); a prévia guarda só nesta aba
+  profileStatus.textContent = Api.inTauri ? "Salvando…" : "Alterações salvas nesta aba.";
 });
 updateProfileDraft();
 
 document.querySelector("#reduce-motion").addEventListener("change", event => { app.dataset.reduceMotion = String(event.target.checked); });
-document.querySelector("#engine-select").addEventListener("change", event => { document.querySelector("#settings-engine-name").textContent = event.target.value; });
 
 const requestedSettings = new URLSearchParams(location.search).get("configuracoes");
 if (requestedSettings) openSettings(requestedSettings);

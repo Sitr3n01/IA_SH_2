@@ -422,6 +422,13 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **a grade `.app` rolava de lado** (por foco, Ctrl+F ou `scrollIntoView`), porque o painel fechado fica além da borda. Agora é `overflow: clip`;
   - **trocar de tela depressa** deixava um `AbortError` sem tratamento no console, e a transição pulada tirava a marca `data-vt` da que ainda rodava. Agora o `withTransition` ignora o pulo, e só a transição mais recente limpa a marca.
 - **Refinos visuais:** estão no `design/ahri/README.md` (seção "Revisão de ponta a ponta").
+- **Auditoria dos botões e menus contra o backend** (29/11, pelo código):
+  - as 30 chamadas da interface têm cada uma o seu comando Rust, registrado no `build.rs` e liberado em `capabilities/main.json`;
+  - corrigido: "Copiar resposta" levava junto o texto do raciocínio;
+  - corrigido (o dono viu no app): ao fechar, o menu + se empilhava numa coluna e crescia 128 px por cima da caixa de texto enquanto esmaecia. As colunas e a largura dependiam de `:popover-open`, que deixa de valer no primeiro quadro do fechamento. Agora só o `display: grid` depende dele;
+  - corrigido: textos de prévia que apareciam no app ("Permitir nesta aba", o rodapé das configurações, "Alterações salvas nesta aba", a nota de Uso e desempenho). No app, o perfil só diz "salvas" depois que o backend confirma;
+  - **Placeholders fora do roadmap, removidos a pedido do dono:** as abas Notificações, Conectores, Plugins e Skills, Uso e desempenho e Sobre; o menu + inteiro (seis itens "Em breve" e o anexo, que não ia para o modelo); em Conta, a foto e o nome completo. O anexo volta quando houver backend e card para ele. Veja `design/ahri/README.md` ("Fora do roadmap").
+- **Barra de título sem o nome do app** (pedido do dono): `title_bar.rs` usa `SetWindowThemeAttribute` (`WTNCA_NODRAWCAPTION`); o `windows-sys` ganhou a feature `Win32_UI_Controls`. Passou em `fmt`, `clippy` e nos testes; falta ver no próximo build.
 
 ---
 

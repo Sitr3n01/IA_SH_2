@@ -20,7 +20,6 @@ const threadInput = document.querySelector("#thread-input");
 let mode = "Chat";
 let effort = "medium";
 let toastTimer;
-let attachment = null;
 const menuInvokers = new Map();
 function toast(message) {
   const el = document.querySelector("#toast");
@@ -152,27 +151,6 @@ document.querySelectorAll("[data-mode-option]").forEach(option => {
   });
 });
 function positionMenu(menu, trigger) {
-  if (menu.id === "resources-menu") {
-    const glass = trigger.closest(".ahri-dock");
-    // O formulário não anima: a escala de entrada do vidro não desloca o painel.
-    const composer = glass.closest(".ahri-composer").getBoundingClientRect();
-    const dock = { left: composer.left, top: composer.top, width: composer.width,
-      bottom: composer.top + glass.offsetHeight };
-    const gap = 8;
-    const edge = 8;
-    menu.style.width = dock.width + "px";
-    menu.style.maxHeight = (innerHeight - edge * 2) + "px";
-    menu.dataset.compact = String(dock.width < 560);
-    const naturalHeight = menu.getBoundingClientRect().height;
-    const above = Math.max(0, dock.top - gap - edge);
-    const below = Math.max(0, innerHeight - dock.bottom - gap - edge);
-    const opensBelow = below >= naturalHeight || below > above;
-    menu.style.maxHeight = (opensBelow ? below : above) + "px";
-    const height = menu.getBoundingClientRect().height;
-    menu.style.left = dock.left + "px";
-    menu.style.top = (opensBelow ? dock.bottom + gap : dock.top - gap - height) + "px";
-    return;
-  }
   const anchor = trigger.getBoundingClientRect();
   const bounds = menu.getBoundingClientRect();
   const below = anchor.bottom + 8;
@@ -260,28 +238,6 @@ document.querySelectorAll("[data-model-option]").forEach(option => option.addEve
 }));
 document.querySelector("[data-effort-back]").addEventListener("click", () => closeComposerMenu("#effort-menu", "#model-effort"));
 document.querySelector("[data-context-back]").addEventListener("click", () => closeComposerMenu("#context-menu", "#model-context"));
-const resourceDescriptions = {
-  files: ["Adicionar imagens e arquivos", "Selecione imagens, PDFs e documentos do seu computador para acompanhar a mensagem.", "#i-attach"],
-  cloud: ["Arquivos da nuvem", "Reúna documentos de seus serviços de armazenamento sem sair da conversa.", "#i-cloud"],
-  plugins: ["Usar um plugin", "Conecte ferramentas e serviços para ampliar o que você pode fazer na conversa.", "#i-plugin"],
-  project: ["Trabalhar em um projeto", "Reúna arquivos, instruções e conversas em um único espaço de trabalho.", "#i-folder"],
-  research: ["Pesquisa aprofundada", "Explore uma pergunta em várias etapas e organize as referências encontradas.", "#i-search"],
-  council: ["Conselho de modelos", "Compare perspectivas de diferentes modelos sobre a mesma pergunta.", "#i-mark"],
-  skills: ["Skills", "Use habilidades especializadas para tarefas e fluxos de trabalho recorrentes.", "#i-book"]
-};
-document.querySelectorAll("[data-resource]").forEach(item => {
-  function previewResource() {
-    const [title, description, icon] = resourceDescriptions[item.dataset.resource];
-    document.querySelector("#resource-title").textContent = title;
-    document.querySelector("#resource-description").textContent = description;
-    document.querySelector("#resource-icon").setAttribute("href", icon);
-    document.querySelector("#resource-availability").hidden = item.dataset.resource === "files";
-    document.querySelectorAll("[data-resource]").forEach(option => { option.dataset.preview = String(option === item); });
-  }
-  item.addEventListener("pointerenter", previewResource);
-  item.addEventListener("focus", previewResource);
-  item.addEventListener("click", event => { if (item.getAttribute("aria-disabled") === "true") { event.preventDefault(); previewResource(); } });
-});
 function closeComposerMenus() {
   [...document.querySelectorAll(".composer-menu:popover-open")].reverse().forEach(menu => { if (menu.matches(":popover-open")) menu.hidePopover(); });
 }
@@ -324,7 +280,6 @@ document.querySelectorAll(".pg-composer").forEach(form => form.addEventListener(
   const sent = sendFromComposer(text);
   if (!sent) return;
   input.value = ""; updateForms();
-  if (attachment) toast("O arquivo é exibido apenas como anexo visual nesta prévia.");
   requestAnimationFrame(() => { const area = document.querySelector("#scroll-area"); area.scrollTop = area.scrollHeight; });
 }));
 function openSettings(section = "conta") {
@@ -406,7 +361,7 @@ document.querySelectorAll("[data-permission]").forEach(el => el.addEventListener
   state.querySelector("span").textContent = denied ? "Negado" : "Autorizado";
   state.querySelector("use").setAttribute("href", denied ? "#i-close" : "#i-check");
   const result = document.querySelector("#permission-result"); result.hidden = false;
-  result.textContent = denied ? "Pedido negado nesta demonstração. Nenhum comando foi executado." : el.dataset.permission === "session" ? "Regra demonstrativa: este comando, neste projeto, com o motor selecionado, até fechar a aba. Nenhum comando foi executado nem autorização persistida." : "Permissão única registrada nesta demonstração. Nenhum comando foi executado.";
+  result.textContent = denied ? "Pedido negado nesta demonstração. Nenhum comando foi executado." : el.dataset.permission === "session" ? "Regra demonstrativa: este comando, neste projeto, com o motor selecionado, até a sessão do agente terminar. Nenhum comando foi executado nem autorização persistida." : "Permissão única registrada nesta demonstração. Nenhum comando foi executado.";
   const reset = document.createElement("button"); reset.type = "button"; reset.className = "pg-btn"; reset.textContent = denied ? "Rever pedido" : "Revogar e rever pedido"; reset.addEventListener("click", () => { resetPermission(); document.querySelector('[data-permission="once"]').focus(); });
   result.append(" ", reset);
   reset.focus();
@@ -422,17 +377,8 @@ document.querySelectorAll("[data-memory]").forEach(el => el.addEventListener("cl
 document.addEventListener("click", async event => {
   const button = event.target.closest("[data-copy]");
   if (!button) return;
-  try { await navigator.clipboard.writeText([...button.closest(".pg-msg").querySelectorAll("p")].map(p => p.textContent).join("\n\n")); toast("Resposta copiada."); }
+  // só os parágrafos da resposta: o raciocínio (details.reasoning) fica dentro da mesma mensagem
+  try { await navigator.clipboard.writeText([...button.closest(".pg-msg").querySelectorAll(":scope > p")].map(p => p.textContent).join("\n\n")); toast("Resposta copiada."); }
   catch { toast("Não foi possível copiar. Selecione o texto para copiar."); }
 });
-document.querySelectorAll("[data-attach]").forEach(el => el.addEventListener("click", () => { closeComposerMenus(); document.querySelector("#file-input").click(); }));
-function renderAttachment() {
-  document.querySelectorAll(".attachment-label").forEach(el => {
-    el.replaceChildren(); el.hidden = !attachment; if (!attachment) return;
-    const name = document.createElement("span"); name.textContent = attachment.name + " · anexo de demonstração";
-    const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "Remover"; remove.addEventListener("click", () => { attachment = null; document.querySelector("#file-input").value = ""; renderAttachment(); });
-    el.append(name, remove);
-  });
-}
-document.querySelector("#file-input").addEventListener("change", event => { attachment = event.target.files[0] || null; renderAttachment(); });
 updateForms();

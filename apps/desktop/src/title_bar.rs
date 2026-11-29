@@ -3,7 +3,8 @@
 //! A barra continua nativa (arrastar, encaixe do Windows 11, botões e teclado do sistema); só as
 //! cores mudam, pelo DWM: o fundo é o mesmo da área da conversa, o texto segue a tinta do tema e a
 //! borda é a linha discreta da interface. No Windows 10 o DWM ignora as cores e a barra fica como
-//! o sistema a desenha.
+//! o sistema a desenha. O nome do app não aparece na barra, só no título da janela (barra de
+//! tarefas e Alt+Tab).
 
 /// Cores de um tema, em `0x00BBGGRR` (o `COLORREF` do Windows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +65,34 @@ pub fn paint(window: &tauri::WebviewWindow, dark: bool) -> Result<(), String> {
         set(DWMWA_CAPTION_COLOR, &c.caption);
         set(DWMWA_TEXT_COLOR, &c.text);
         set(DWMWA_BORDER_COLOR, &c.border);
+        hide_caption_text(hwnd);
     }
     #[cfg(not(windows))]
     let _ = (window, dark);
     Ok(())
+}
+
+/// Tira o nome do app da barra (decisão do dono, 29/11): ela mostra só o ícone e os botões. O
+/// título da janela continua o mesmo, e a barra de tarefas e o Alt+Tab ainda mostram "IA_SH_2".
+#[cfg(windows)]
+fn hide_caption_text(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::Controls::{
+        SetWindowThemeAttribute, WTA_NONCLIENT, WTA_OPTIONS, WTNCA_NODRAWCAPTION,
+    };
+    let options = WTA_OPTIONS {
+        dwFlags: WTNCA_NODRAWCAPTION,
+        dwMask: WTNCA_NODRAWCAPTION,
+    };
+    // SAFETY: `hwnd` é a janela viva deste app e `options` vive durante a chamada, com o tamanho
+    // exato que o uxtheme pede. Falhar (sem estilos visuais) só deixa o nome na barra.
+    unsafe {
+        SetWindowThemeAttribute(
+            hwnd,
+            WTA_NONCLIENT,
+            std::ptr::from_ref(&options).cast(),
+            std::mem::size_of::<WTA_OPTIONS>() as u32,
+        );
+    }
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ tokio = { version = "1", features = ["time", "sync", "macros", "rt"] }
 
 # Só para pintar a barra de título nas cores do app (DWM, Windows 11).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

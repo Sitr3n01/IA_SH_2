@@ -126,6 +126,7 @@ Pedido pelo dono, depois de ver o app com o backend real.
   - texto na tinta do tema e borda neutra;
   - glifos dos botões no modo do tema.
   - A interface avisa o app a cada troca de tema (comando `window_theme`). No Windows 10, a barra fica como o sistema desenha.
+  - Sem o nome do app na barra (ajuste do dono, 29/11): ficam o ícone e os botões. O título da janela continua "IA_SH_2" na barra de tarefas e no Alt+Tab.
 - **Barras laterais animadas:** a esquerda e o painel do servidor abrem e fecham deslizando em 300 ms (a coluna da grade anima, e o conteúdo é recortado, sem se espremer). Nas telas estreitas, as duas viram gavetas que deslizam, com um fundo que esmaece. Os itens da barra ganharam a transição do hover. A redução de movimento corta tudo.
 - **Menu do usuário:** só Perfil, Painel do servidor e Todas as configurações. O tema fica no botão da lua da barra lateral.
 - **Memória só nas configurações** (ajuste do dono no mesmo dia): sem item na barra lateral e sem página própria, como no ChatGPT e no Claude. O rótulo "Projetos" da barra lateral abre a página de projetos.
@@ -172,6 +173,20 @@ Pedida pelo dono para achar inconsistências. Percorri na prévia todas as telas
 ![Painel do servidor completo, sem moldura](evidencias/revisao-pagina-servidor-aberta.jpg)
 
 ![Celular: a conversa ocupa a largura toda](evidencias/revisao-celular-conversa.jpg)
+
+## Fora do roadmap: placeholders removidos (29/11/2026)
+
+Decisão do dono, depois de comparar cada aba e menu com o roadmap (`docs/ARQUITETURA.md`, R1–R8, e o backlog). Tudo isto veio do protótipo Pergaminho na Fase 2 e não estava em nenhum requisito nem card:
+- **Configurações:** saíram Notificações, Conectores e Plugins e Skills (só "Em breve"), Uso e desempenho (repetia o painel do servidor e o compositor) e Sobre (o dono pediu em seguida). Ficaram Conta, Preferências, Personalização e Memória (grupo Conta) e Modelos e agentes (grupo Ambiente).
+- **Ícone de Modelos e agentes:** um chip no lugar da engrenagem, que era um polígono torto. Mesmo traço dos vizinhos. Os sete ícones que ficaram sem uso saíram do sprite.
+- **Conta:** só o apelido, o nome deste espaço na barra lateral e no menu do usuário. Saíram a foto (não era gravada, e o design é sem avatares) e o nome completo (gravado, mas nada o usava; o backend mantém o valor que já existir). O que os modelos sabem de você continua em Personalização → Sobre você.
+- **Compositor sem o +:** o menu tinha seis itens "Em breve" (arquivos da nuvem, plugin, projeto, pesquisa aprofundada, conselho de modelos, skills) e o anexo, que só aparecia na tela e não ia para o modelo. O texto começa alinhado com o seletor de modo embaixo. O anexo volta quando houver backend para ele.
+
+![Compositor sem o +](evidencias/compositor-sem-mais.jpg)
+
+![Configurações enxutas: Conta só com o apelido](evidencias/configuracoes-enxutas.jpg)
+
+![Cinco abas, com o chip em Modelos e agentes](evidencias/configuracoes-modelos-chip.jpg)
 
 ## Evidências
 

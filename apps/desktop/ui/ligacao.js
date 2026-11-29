@@ -25,7 +25,7 @@ function currentSettings() {
   const base = savedSettings || { model: "", agentModel: "" };
   return {
     nickname: currentNickname,
-    fullName: currentFullname,
+    fullName: (savedSettings && savedSettings.fullName) || "", // sem campo na interface: mantém o gravado
     sendShortcut: document.querySelector("#send-shortcut").value,
     reduceMotion: document.querySelector("#reduce-motion").checked,
     model: !inAgentMode() && picked ? picked.id : base.model,
@@ -37,16 +37,18 @@ function currentSettings() {
     claudeLoadUserConfig: document.querySelector("#claude-user-config").checked
   };
 }
+/** Grava as configurações; a promessa diz se deu certo. */
 function saveSettings() {
-  Api.settingsSave(currentSettings()).then(saved => { savedSettings = saved; }).catch(error => {
+  return Api.settingsSave(currentSettings()).then(saved => { savedSettings = saved; return true; }).catch(error => {
     failure(error);
     if (savedSettings) applySettings(savedSettings); // volta ao que está gravado
+    return false;
   });
 }
 function applySettings(s) {
   savedSettings = s;
-  currentNickname = s.nickname || "Usuário"; currentFullname = s.fullName || "";
-  profileNickname.value = currentNickname; profileFullname.value = currentFullname;
+  currentNickname = s.nickname || "Usuário";
+  profileNickname.value = currentNickname;
   renderProfile(); updateProfileDraft();
   document.querySelector("#send-shortcut").value = s.sendShortcut;
   document.querySelector("#reduce-motion").checked = s.reduceMotion;
@@ -56,7 +58,6 @@ function applySettings(s) {
   const engineSelect = document.querySelector("#engine-select");
   const engine = Object.keys(engineIds).find(name => engineIds[name] === s.engine);
   if (engine) engineSelect.value = engine;
-  document.querySelector("#settings-engine-name").textContent = engineSelect.value;
   effort = s.effort; // legado: a interface usa o esforço do perfil de cada modelo
   document.querySelector("#experimental-effort").checked = Boolean(s.experimentalEffort);
   renderModels();
@@ -115,7 +116,6 @@ function applyModeState(state) {
   pill.hidden = state.serverOnline && !busy;
   document.querySelector("#server-pill-text").textContent = state.serverOnline ? "Servidor ocupado" : "Servidor desligado";
   pill.title = state.reason || "";
-  document.querySelector("#server-state").textContent = !state.serverOnline ? "Não está rodando" : busy ? "Ocupado" : "Rodando";
   if (state.serverOnline && (!modelsLoaded || serverWasOnline === false)) loadModels();
   serverWasOnline = state.serverOnline;
 }
@@ -315,7 +315,13 @@ document.querySelector("#memory-deny").addEventListener("click", () => {
 });
 
 /* ---- Persistência das configurações ---- */
-document.querySelector("#profile-form").addEventListener("submit", () => { if (profileNickname.value.trim()) saveSettings(); });
+document.querySelector("#profile-form").addEventListener("submit", () => {
+  if (!profileNickname.value.trim()) return;
+  saveSettings().then(ok => {
+    if (!Api.inTauri) return; // a prévia já disse que vale nesta aba
+    profileStatus.textContent = ok ? "Alterações salvas." : "Não foi possível salvar.";
+  });
+});
 ["#send-shortcut", "#reduce-motion", "#model-select", "#engine-select", "#agent-workdir", "#claude-user-config", "#experimental-effort"].forEach(selector =>
   document.querySelector(selector).addEventListener("change", saveSettings));
 document.querySelector("#agent-workdir-pick").addEventListener("click", () => {
@@ -332,6 +338,8 @@ document.querySelector("#agent-workdir-pick").addEventListener("click", () => {
 if (Api.inTauri) {
   document.querySelector("#environment-note").textContent = "Os modelos vêm do servidor local. O chat lista os modelos de chat e o agente, os liberados para agente (modelos.toml).";
   document.querySelector(".memory-summary .pg-ask__who").textContent = "O agente só lê o que você liberar, e cada leitura fica registrada.";
+  // no app as configurações ficam gravadas; o rodapé de prévia ("válidas nesta aba") não vale aqui
+  document.querySelector(".settings-footer").textContent = "As configurações ficam salvas neste computador.";
 }
 Api.settingsGet().then(applySettings).catch(failure);
 loadModels();

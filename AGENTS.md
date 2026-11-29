@@ -42,7 +42,9 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
      - a memória fica só nas configurações (Personalização → Sobre você; Memória → acesso, memórias salvas e histórico), sem página própria;
      - painel "Servidor" à direita, que abre e fecha deslizando, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada);
      - menu do usuário só com Perfil, Painel do servidor (a página completa, só de leitura) e Todas as configurações;
-     - barra de título nativa do Windows, pintada nas cores do tema (DWM, `src/title_bar.rs`).
+     - configurações só com Conta (o apelido), Preferências, Personalização, Memória e Modelos e agentes; compositor sem o botão + (decisão do dono, 29/11);
+     - nada de placeholder "Em breve" fora do roadmap: um recurso entra na interface quando tiver backend e card no backlog;
+     - barra de título nativa do Windows, pintada nas cores do tema (DWM, `src/title_bar.rs`), sem o nome do app (só na barra de tarefas e no Alt+Tab).
    - **Cada refino:** registre-o no `design/ahri/README.md` com uma captura nova em `evidencias/`. Respeite a redução de movimento (`data-reduce-motion` e `prefers-reduced-motion`).
 
 ## Mapa do código
