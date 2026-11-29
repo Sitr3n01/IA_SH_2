@@ -1,6 +1,6 @@
 # Prévia da interface Ahri
 
-Prévia visual isolada do IA_SH_2, preparada em 28/11/2026. A abertura usa fundo neutro, sem imagens ou partículas, com o compositor flutuante junto à base. O botão lateral é “Novo”, sem contorno. Não há seletor de personagem, cartões de sugestões nem painel de boas-vindas.
+Prévia visual isolada do IA_SH_2, preparada em 28/11/2026. A abertura usa fundo neutro, sem imagens ou partículas, com o compositor flutuante no centro da tela (desde 29/11/2026; antes ficava junto à base). O botão lateral é “Novo”, sem contorno. Não há seletor de personagem, cartões de sugestões nem painel de boas-vindas.
 
 Os temas claro e escuro usam destaques em branco, preto e cinzas, sem rosa ou violeta na paleta da interface. Imagens mantêm suas cores naturais. Seleções, ações e menus abertos têm contraste definido; o vidro continua presente, com reflexos discretos.
 
@@ -89,6 +89,34 @@ Pedido pelo dono: a UX nova do monitor do servidor (`feat/monitor-ux`: Monitor, 
 ![Painel completo: modelos e habilidades](evidencias/painel-completo-modelos.jpg)
 
 ![Painel completo, tema escuro](evidencias/painel-completo-escuro.jpg)
+
+## Refino: profundidade e movimento (29/11/2026)
+
+Pedido pelo dono. A identidade não muda: o movimento é curto e calmo, e a barra lateral e o painel do servidor continuam estáticos.
+- **Início centralizado:** sem conversa aberta, o compositor fica no centro da tela, um pouco acima do meio (o centro óptico).
+  - Ao mandar a primeira mensagem, ele desliza até a base enquanto a conversa aparece, numa transição de visualização de 420 ms. Na volta para "Novo", o caminho é o inverso.
+  - A entrada com subida do compositor ficou só para a primeira abertura do app.
+- **Profundidade em três níveis** (`--elev-1`, `--elev-2`, `--elev-3` em `ahri.css`, mais fundos no tema escuro):
+  - cartões (ferramentas, pedidos, itens da memória, cartões do painel completo e das configurações) no nível 1;
+  - flutuantes (compositor, menus, avisos, balão do anel e formulários da memória) no nível 2;
+  - o diálogo de configurações no nível 3.
+  - O foco no compositor ganhou um halo neutro de 4 px. O aviso deixou a borda escura e ganhou a borda do vidro.
+- **Movimento:**
+  - os menus sobem 4 px e aparecem em 140 ms (ao fechar, só somem);
+  - o diálogo de configurações entra com um esmaecimento e o fundo também;
+  - os avisos sobem 8 px;
+  - o anel de contexto enche suavemente;
+  - as abas do painel completo esmaecem ao trocar;
+  - nas outras trocas de tela, o conteúdo esmaece e a barra lateral troca na hora;
+  - a troca de tema esmaece a tela inteira em 280 ms.
+- **Resposta aguardando:** até chegar o primeiro texto, raciocínio ou ferramenta, três pontos pulsam no lugar da resposta.
+- **Redução de movimento:** o interruptor do app ou a preferência do sistema desligam tudo isso. Os três pontos ficam parados, e as transições de visualização nem começam.
+
+![Início com o compositor no centro](evidencias/inicio-centralizado-claro.jpg)
+
+![Início no tema escuro, com o halo de foco](evidencias/inicio-centralizado-escuro.jpg)
+
+![Resposta aguardando: três pontos](evidencias/resposta-aguardando.jpg)
 
 ## Evidências
 

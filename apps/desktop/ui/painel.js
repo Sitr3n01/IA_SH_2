@@ -28,6 +28,22 @@ function toast(message) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, 4200);
 }
+/** Movimento liberado: nem o app nem o sistema pedem redução. */
+function motionAllowed() {
+  return app.dataset.reduceMotion !== "true" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+/**
+ * Aplica `update` dentro de uma transição de visualização (`kind`: "route" ou "theme"), quando o
+ * movimento está liberado e a janela está à vista; senão, aplica direto. O CSS (ahri.css) decide
+ * o que se move: na troca de tela, o compositor desliza e o conteúdo esmaece.
+ */
+function withTransition(kind, update) {
+  const root = document.documentElement;
+  if (!document.startViewTransition || !motionAllowed() || document.visibilityState !== "visible") { update(); return; }
+  root.dataset.vt = kind;
+  const transition = document.startViewTransition(update);
+  transition.finished.finally(() => { if (root.dataset.vt === kind) delete root.dataset.vt; });
+}
 function closeNavigation() {
   app.classList.remove("nav-open");
   document.querySelector("#nav-scrim").hidden = true;
@@ -96,9 +112,11 @@ function show(route) {
   updateForms();
   if (route === "inicio" && focusHomeOnShow) { focusHomeOnShow = false; homeInput.focus(); }
 }
-window.addEventListener("hashchange", () => show(location.hash.slice(1)));
+window.addEventListener("hashchange", () => withTransition("route", () => show(location.hash.slice(1))));
 function navigate(view) { if (location.hash === "#" + view) show(view); else location.hash = view; }
 show(location.hash.slice(1));
+// a entrada do compositor (ahri-dock-enter) é só da primeira abertura; depois, as trocas de tela animam
+setTimeout(() => app.classList.add("settled"), 1000);
 function updateForms() {
   document.querySelectorAll(".pg-composer").forEach(form => {
     form.querySelector('[type="submit"]').disabled = !form.querySelector("textarea").value.trim();

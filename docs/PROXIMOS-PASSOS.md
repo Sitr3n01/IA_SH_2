@@ -390,6 +390,16 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - a página completa não carrega nem troca modelos (fica no monitor) e não exporta a Rodada (o app não tem permissão de arquivo).
 - **Contrato com o servidor:** o app lê campos do `/api/snapshot` do monitor e do `/api/v1/inference` do edge. Mudanças nesses formatos devem só acrescentar (nota no S10 do backlog do servidor).
 
+## A19. Profundidade e movimento da interface
+- **Estado:** feito em 29/11 na prévia; registrado em `design/ahri/README.md`.
+- **O que mudou** (`ahri.css`, `painel.js`, `ahri.js`, `ligacao.js`, `servidor.css`):
+  - início com o compositor no centro, que desliza para a base na primeira mensagem (View Transitions);
+  - escala de sombras em três níveis;
+  - menus, diálogo e avisos com entrada curta;
+  - três pontos enquanto a resposta não começa;
+  - a troca de tema esmaece.
+- **Ficou:** conferir no WebView2 do app (a prévia é Chromium; o WebView2 do Windows 11 também tem View Transitions e `@starting-style`).
+
 ---
 
 ## Decisões que esperam o dono

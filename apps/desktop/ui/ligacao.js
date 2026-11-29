@@ -145,6 +145,7 @@ function startRun({ mode, route, conversationId, text, target }) {
     failure(target.textContent); refreshConversations(); return;
   }
   activeRun = run; setRunning(true);
+  run.target.dataset.waiting = "true"; // três pontos até chegar texto, raciocínio ou ferramenta
   if (mode === "agent") {
     document.querySelector(".activity-stack").replaceChildren();
     document.querySelector("#permission-section").hidden = true;
@@ -155,6 +156,7 @@ function startRun({ mode, route, conversationId, text, target }) {
     history: []
   };
   Api.chatSend(req, event => handleChatEvent(run, event)).catch(failure).finally(() => {
+    delete run.target.dataset.waiting;
     if (activeRun === run) { activeRun = null; setRunning(false); }
     pollModeState();
     refreshConversations();
@@ -209,6 +211,7 @@ function renderTool(event) {
 }
 function handleChatEvent(run, event) {
   noteRunMetrics(run, event); // velocidade e anel de contexto (servidor.js)
+  if (!["queued", "started", "context", "usage", "metrics", "notice"].includes(event.type)) delete run.target.dataset.waiting;
   switch (event.type) {
     case "queued": toast("Na fila: posição " + event.position + "."); break;
     case "started": clearPlaceholder(run); break;

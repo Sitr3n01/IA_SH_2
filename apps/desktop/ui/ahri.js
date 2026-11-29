@@ -26,13 +26,13 @@
       }));
     } catch { /* private/file mode can deny persistence */ }
   }
-  theme.addEventListener('click', () => { root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'; save(); });
+  const setTheme = value => withTransition('theme', () => { root.dataset.theme = value; save(); });
+  theme.addEventListener('click', () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark'));
   document.querySelectorAll('[data-theme-option]').forEach(option => option.addEventListener('click', () => {
     const value = option.dataset.themeOption;
     if (value !== 'light' && value !== 'dark') return;
-    root.dataset.theme = value;
-    save();
     closeComposerMenu('#appearance-menu');
+    setTheme(value);
   }));
   document.querySelectorAll('.pg-composer__input').forEach(input => {
     const resize = () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; };
