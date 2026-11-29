@@ -2,6 +2,8 @@
 
 Leia este arquivo antes de mexer no repositório. O backlog com as tarefas abertas está em [`docs/PROXIMOS-PASSOS.md`](docs/PROXIMOS-PASSOS.md).
 
+**Chegando agora?** Comece por [`docs/PASSAGEM-20261129.md`](docs/PASSAGEM-20261129.md). Ele tem o estado exato dos dois repositórios, as decisões do dono, o que foi feito, os próximos passos e as armadilhas conhecidas.
+
 ## O que é
 IA_SH_2 é um app desktop pessoal em Rust (Windows 11, Tauri 2) que centraliza o uso de modelos locais:
 - **Modo chat:** fala direto com o servidor local de IA, o "edge".
