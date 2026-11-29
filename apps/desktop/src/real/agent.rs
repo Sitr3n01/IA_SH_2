@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::arbiter::Mode;
+use app_core::profiles::{ResolvedProfile, Thinking};
 use app_core::settings::Settings;
 use async_trait::async_trait;
 use engines::session::{PermissionChoice, PermissionDecider, PermissionPrompt};
@@ -15,17 +16,19 @@ use engines::{
 use serde_json::Value;
 use tokio::sync::Notify;
 
-use super::chat::effort_label;
 use super::pending::Pending;
 use super::sink::{ActiveSink, emit, next_id};
 use super::{Finish, Inner, lock};
 use crate::backend::{
-    ChatEvent, ChatRequest, Effort, EventSink, HistoryMessage, HistoryRole, PermissionDecision,
+    ChatEvent, ChatRequest, EventSink, HistoryMessage, HistoryRole, PermissionDecision,
     PermissionRequest, ToolEvent, ToolStatus,
 };
 
 /// Teto de sessões de agente abertas ao mesmo tempo (cada uma é um processo).
 const MAX_SESSIONS: usize = 3;
+/// Sem progresso do motor por este tempo, o turno é cancelado (`Deps::agent_stall_timeout`).
+pub const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(90);
+const STALLED: &str = "O agente parou de avançar (o contexto da conversa pode ter estourado). Abra uma conversa nova ou escolha um degrau de contexto maior.";
 /// Quanto esperar o motor encerrar o turno depois de cancelar.
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 /// Janela de contexto assumida quando o servidor não informa.
@@ -56,6 +59,16 @@ struct SessionKey {
     /// Esforço de raciocínio enviado ao motor (`None` = não envia). Fica gravado na
     /// configuração do motor no lançamento, então mudar o esforço troca a sessão.
     effort: Option<String>,
+    /// `X-CIA-Context` e `X-CIA-Sampling` entram na configuração do motor no lançamento: mudar
+    /// qualquer escolha do perfil troca a sessão.
+    context_header: String,
+    sampling_header: String,
+    /// Janela, limiar de compactação e saída que o motor recebe.
+    window: u32,
+    compact: Option<u32>,
+    output: u32,
+    /// Raciocínio desligado pelo perfil (o Claude recebe `MAX_THINKING_TOKENS=0`).
+    thinking_off: bool,
 }
 
 pub struct AgentEntry {
@@ -228,6 +241,23 @@ pub fn map_engine_event(event: &EngineEvent) -> Option<ChatEvent> {
     }
 }
 
+/// Conta o evento como progresso do motor (ou o ignora, se é uma repetição).
+fn note_progress(active: &ActiveSink, event: &EngineEvent, mapped: &ChatEvent) {
+    if let ChatEvent::Tool(tool) = mapped {
+        match tool.status {
+            Some(ToolStatus::Pending | ToolStatus::Running) => active.tool(&tool.id, true),
+            Some(ToolStatus::Complete | ToolStatus::Failed) => active.tool(&tool.id, false),
+            None => active.touch(),
+        }
+        return;
+    }
+    active.note(&format!(
+        "{}|{}",
+        event.kind,
+        event.text().unwrap_or_default()
+    ));
+}
+
 // ---- Permissões -----------------------------------------------------------------------------
 
 /// Título, comando e descrição de um pedido de permissão, em português.
@@ -264,6 +294,7 @@ impl PermissionDecider for UiPermissionDecider {
     async fn decide(&self, prompt: PermissionPrompt) -> PermissionChoice {
         let id = next_id("perm");
         let waiter = self.pending.register(id.clone());
+        let _hold = self.active.hold();
         let (title, command, description) = permission_texts(&prompt);
         let shown = self
             .active
@@ -299,15 +330,8 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or(text).trim().to_owned()
 }
 
-/// O esforço só vai ao motor se o modelo declara a capacidade `reasoning`: o servidor
-/// responde 400 a `reasoning_effort` para um modelo sem ela (mesma regra do chat).
-fn agent_effort(model: Option<&edge_client::ModelInfo>, effort: Effort) -> Option<String> {
-    model
-        .is_some_and(|m| m.capabilities.reasoning)
-        .then(|| effort_label(effort).to_owned())
-}
-
 fn session_key(kind: EngineKind, target: &Target<'_>) -> SessionKey {
+    let profile = &target.profile;
     SessionKey {
         engine: kind.id(),
         model: target.model.to_owned(),
@@ -320,6 +344,15 @@ fn session_key(kind: EngineKind, target: &Target<'_>) -> SessionKey {
             .to_owned(),
         claude_user_config: kind == EngineKind::Claude && target.settings.claude_load_user_config,
         effort: target.effort.clone(),
+        context_header: profile.context_header().to_owned(),
+        sampling_header: profile.sampling_header.clone(),
+        window: target.window,
+        compact: profile.compact_threshold,
+        output: profile
+            .max_output
+            .unwrap_or_else(|| (target.window / 4).clamp(1024, 8192)),
+        // Modelo sem `cia` (servidor antigo): o raciocínio fica como o motor o deixa.
+        thinking_off: !profile.fixed && profile.thinking == Thinking::Off,
     }
 }
 
@@ -338,18 +371,20 @@ impl Inner {
                     "A chave do servidor local não foi encontrada no Gerenciador de Credenciais do Windows ({target})."
                 )
             })?;
-        let context = self
-            .model_info(&key.model)
-            .and_then(|m| m.context_length)
-            .unwrap_or(DEFAULT_CONTEXT);
         Ok(ModelEndpoint {
             openai_base_url: format!("{}/v1", key.base_url),
             anthropic_base_url: key.base_url.clone(),
             api_key,
             model_id: key.model.clone(),
-            context_tokens: u64::from(context),
-            output_tokens: u64::from((context / 4).clamp(1024, 8192)),
+            context_tokens: u64::from(key.window),
+            output_tokens: u64::from(key.output),
             effort: key.effort.clone(),
+            extra_headers: vec![
+                ("X-CIA-Context".to_owned(), key.context_header.clone()),
+                ("X-CIA-Sampling".to_owned(), key.sampling_header.clone()),
+            ],
+            compact_tokens: key.compact.map(u64::from),
+            thinking_budget: key.thinking_off.then_some(0),
         })
     }
 
@@ -428,6 +463,7 @@ impl Inner {
         let active = Arc::clone(&self.active);
         let on_event: engines::EventSink = Arc::new(move |event: &EngineEvent| {
             if let Some(mapped) = map_engine_event(event) {
+                note_progress(&active, event, &mapped);
                 active.emit(mapped);
             }
         });
@@ -518,12 +554,36 @@ pub(super) async fn run(
     };
     emit(sink, ChatEvent::Started)?;
     inner.active.set(Arc::clone(sink));
+    let profile = inner.resolve_profile(&model, Mode::Agent);
+    inner.announce(sink, &model, Mode::Agent, &profile.warnings)?;
+    let known = inner.model_info(&model);
+    // O esforço só vai ao motor se o modelo declara a capacidade `reasoning`: o servidor
+    // responde 400 a esforço para um modelo sem ela. Vem das escolhas guardadas, nunca do pedido.
+    let reasons = known.as_ref().is_some_and(|m| m.capabilities.reasoning);
+    let effort = if profile.fixed {
+        reasons.then(|| inner.legacy_effort(&model, Mode::Agent).to_owned())
+    } else {
+        profile
+            .effort
+            .filter(|_| reasons)
+            .map(|level| level.id().to_owned())
+    };
+    let window = if profile.window_tokens > 0 {
+        profile.window_tokens
+    } else {
+        known
+            .as_ref()
+            .and_then(|m| m.context_length)
+            .unwrap_or(DEFAULT_CONTEXT)
+    };
     let target = Target {
         kind,
         model: &model,
         workdir: &workdir,
         settings: &settings,
-        effort: agent_effort(inner.model_info(&model).as_ref(), req.effort),
+        effort,
+        profile,
+        window,
     };
     let result = turn(inner, req, prior, sink, cancel, &target).await;
     inner.active.clear();
@@ -537,6 +597,8 @@ struct Target<'a> {
     workdir: &'a Path,
     settings: &'a Settings,
     effort: Option<String>,
+    profile: ResolvedProfile,
+    window: u32,
 }
 
 /// O texto do primeiro prompt de uma sessão nova numa conversa que já tem mensagens guardadas:
@@ -630,11 +692,19 @@ async fn turn(
     };
 
     let mut cancelled = false;
+    let mut stalled = false;
+    let stall = inner.stall_timeout;
+    inner.active.touch();
     let result = {
         let prompt = entry.session.prompt(&prompt_text);
         tokio::pin!(prompt);
         let mut deadline: Option<tokio::time::Instant> = None;
         loop {
+            // Quanto falta para o motor completar o prazo sem avançar (esperar o usuário não conta).
+            let until_stall = match inner.active.idle_for() {
+                Some(idle) => stall.saturating_sub(idle),
+                None => stall,
+            };
             tokio::select! {
                 biased;
                 r = &mut prompt => break Some(r),
@@ -643,6 +713,13 @@ async fn turn(
                     deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
                     let _ = entry.session.cancel().await;
                 }
+                _ = tokio::time::sleep(until_stall), if !cancelled && !stalled => {
+                    if inner.active.idle_for().is_some_and(|idle| idle >= stall) {
+                        stalled = true;
+                        deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
+                        let _ = entry.session.cancel().await;
+                    }
+                }
                 _ = async { tokio::time::sleep_until(deadline.expect("prazo")).await }, if deadline.is_some() => {
                     break None; // o motor não respondeu ao cancelamento: a sessão é descartada
                 }
@@ -650,6 +727,12 @@ async fn turn(
         }
     };
 
+    if stalled && !cancelled {
+        // O motor travou (o OpenCode, por exemplo, repete para sempre um estouro de contexto): a
+        // sessão não é confiável, então é fechada e a rodada falha com uma explicação.
+        inner.close_entry(entry).await;
+        return Err(STALLED.into());
+    }
     let (finish, keep) = match result {
         Some(Ok(reason)) => (stop_reason(&reason, cancelled, sink)?, true),
         Some(Err(e)) => {
@@ -785,44 +868,14 @@ mod tests {
         assert_eq!(t.detail.unwrap().chars().count(), DETAIL_MAX_CHARS + 1);
     }
 
-    fn model_info(reasoning: bool) -> edge_client::ModelInfo {
-        edge_client::ModelInfo {
-            id: "m".into(),
-            context_length: None,
-            owned_by: None,
-            display_name: None,
-            capabilities: edge_client::ModelCapabilities {
-                reasoning,
-                ..Default::default()
-            },
-        }
-    }
-
     #[test]
-    fn effort_goes_to_the_engine_only_for_reasoning_models() {
-        let with = model_info(true);
-        let without = model_info(false);
-        assert_eq!(
-            agent_effort(Some(&with), Effort::Low).as_deref(),
-            Some("low")
-        );
-        assert_eq!(
-            agent_effort(Some(&with), Effort::Medium).as_deref(),
-            Some("medium")
-        );
-        assert_eq!(
-            agent_effort(Some(&with), Effort::High).as_deref(),
-            Some("high")
-        );
-        assert_eq!(agent_effort(Some(&without), Effort::High), None);
-        assert_eq!(agent_effort(None, Effort::High), None);
-    }
-
-    #[test]
-    fn effort_is_part_of_the_session_key() {
+    fn every_profile_choice_is_part_of_the_session_key() {
+        use app_core::profiles::{ContextChoice, ModePrefs, ModelProfileInfo, SamplingFields};
         let settings = Settings::default();
         let workdir = PathBuf::from("w");
-        let key = |effort: Option<&str>| {
+        let info = ModelProfileInfo::fixed(65536);
+        let key = |effort: Option<&str>, prefs: ModePrefs, window: u32| {
+            let profile = app_core::profiles::resolve(&info, &prefs, Mode::Agent, false);
             session_key(
                 EngineKind::Codex,
                 &Target {
@@ -831,12 +884,29 @@ mod tests {
                     workdir: &workdir,
                     settings: &settings,
                     effort: effort.map(str::to_owned),
+                    profile,
+                    window,
                 },
             )
         };
-        assert_eq!(key(Some("low")), key(Some("low")));
-        assert_ne!(key(Some("low")), key(Some("high")));
-        assert_ne!(key(Some("low")), key(None));
+        let base = || key(Some("low"), ModePrefs::default(), 65536);
+        assert_eq!(base(), base());
+        assert_ne!(base(), key(Some("high"), ModePrefs::default(), 65536));
+        assert_ne!(base(), key(None, ModePrefs::default(), 65536));
+        assert_ne!(base(), key(Some("low"), ModePrefs::default(), 32768));
+        let sampled = ModePrefs {
+            sampling: SamplingFields {
+                temperature: Some(0.5),
+                ..SamplingFields::default()
+            },
+            ..ModePrefs::default()
+        };
+        assert_ne!(base(), key(Some("low"), sampled, 65536));
+        let manual = ModePrefs {
+            context: Some(ContextChoice::Tier("64k".into())),
+            ..ModePrefs::default()
+        };
+        assert_ne!(base(), key(Some("low"), manual, 65536));
     }
 
     fn said(role: HistoryRole, content: &str) -> HistoryMessage {

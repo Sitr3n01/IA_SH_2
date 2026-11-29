@@ -28,6 +28,9 @@
     "allow-conversation-rename",
     "allow-conversation-delete",
     "allow-notices-take",
-    "allow-workdir-pick"
+    "allow-workdir-pick",
+    "allow-model-prefs-get",
+    "allow-model-prefs-save",
+    "allow-model-prefs-reset"
   ]
 }

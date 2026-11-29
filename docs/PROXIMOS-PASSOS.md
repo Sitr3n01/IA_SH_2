@@ -350,13 +350,29 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Classificação do dono (28/11):**
   - **Ambos:** gpt-oss-20b, Swift-1.5 Qwen3.8, Qwen 3.8 byteshape, Qwen 3.6, Qwen 3.8.
   - **Agente:** gemma-4-26B-A4B-agentic, Coding-Monkey.
-  - **Só chat:** Gemma 4 12B QAT, Gemma Uncensored, HauhauCS, Grug, Inkling. O Inkling ainda não foi avaliado para agente.
+  - **Só chat:** Gemma Uncensored, HauhauCS, Grug, Inkling. O Inkling ainda não foi avaliado para agente.
+  - **Mudança de 29/11:** o Gemma 4 12B QAT passou a "ambos", por causa do degrau 1M experimental no chat e no agente. A regra do gpt-oss passou a casar com o id `gptoss-...`.
 - **Ao mudar:** quando a campanha com GPU aprovar ou reprovar um modelo, atualize a regra e os testes de `crates/app-core/src/roles.rs`.
+
+## A17. Perfis por modelo: contexto adaptável e ajustes de chat e agente
+- **Estado:** a parte do app foi feita em 29/11, contra o `mock-llm`. A do servidor está em andamento (backlog do servidor, S2/S3). O contrato está em [`CONTRATO-PERFIS.md`](CONTRATO-PERFIS.md).
+- **O que existe no app:**
+  - **Preferências:** `crates/app-core/src/{profiles,model_prefs}.rs` guardam as suas sobrescritas por modelo e modo em `%APPDATA%\IA_SH_2\model-prefs.toml`. O "Liberar esforço experimental" fica no `settings.toml`.
+  - **Cliente do servidor:** `crates/edge-client/src/profile.rs` lê o bloco `cia`, os cabeçalhos de degrau e o erro de estouro.
+  - **Chat:** manda `X-CIA-Context` e `X-CIA-Sampling` e ajusta o histórico à janela do degrau. Num estouro, apara e tenta de novo uma vez.
+  - **Motores** (OpenCode, Claude, Codex): levam os dois cabeçalhos em toda chamada, com a janela e o ponto de compactação de cada motor. O `SessionKey` reinicia a sessão quando um ajuste muda.
+  - **Proteção contra repetição:** quando o contexto estoura, o OpenCode repete a mesma chamada sem parar. O app cancela o turno que fica 90 s sem avançar.
+  - **Interface Ahri:** submenus Contexto e Esforço, o interruptor experimental e "Ajustes por modelo" nas configurações. As capturas estão em `design/ahri/evidencias/perfis-*.jpg`.
+- **Limitações conhecidas:**
+  - **Compactação do Claude:** ele compacta em `janela − min(saída, 20000) − 13000`, antes do ponto do degrau. Em janelas pequenas, ele também esconde as descrições das skills importadas.
+  - **Migração do esforço:** o esforço global antigo pode virar um nível que não é livre num modelo pesado. Nesse caso aparece um aviso por execução, e o app usa o padrão.
+- **Falta (com GPU, depois do "start"):** os itens 1 a 8 da seção de GPU do plano aprovado. Em resumo: medir cada degrau e o 1M experimental, confirmar o estouro e a subida de degrau no servidor real, e conferir que cada campo de amostragem chega ao llama.cpp.
+- **Autorização:** sim, para a GPU.
 
 ---
 
 ## Decisões que esperam o dono
-1. Commit local da fase 2 e do design v2 (A9).
+1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.
 2. O atalho do ping de saúde do Claude Desktop no servidor (ADR 0026, no branch `feat/edge-gate-fifo`): manter ligado ou desligar.
 3. O "start" para a GPU: A15 e a campanha de qualificação dos 5 modelos novos (backlog do servidor).
 4. Instalador (A2): só o script, ou MSI com `tauri-cli`.

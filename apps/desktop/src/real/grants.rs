@@ -120,6 +120,7 @@ impl GrantDecider for UiGrantDecider {
             let short: String = query.query.chars().take(80).collect();
             format!(": \"{short}\"")
         };
+        let _hold = self.active.hold();
         let shown = self
             .active
             .emit(ChatEvent::MemoryGrantRequest(MemoryGrantRequest {

@@ -5,6 +5,7 @@
 
 mod credential;
 mod error;
+mod profile;
 mod sse;
 mod status;
 #[cfg(windows)]
@@ -19,14 +20,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use credential::{CredentialSource, ENV_VAR, EnvCredential};
-pub use error::{EdgeError, Result};
+pub use error::{EdgeError, Result, parse_context_overflow};
+pub use profile::{
+    CiaContext, CiaModes, CiaProfile, CiaReasoning, ContextTier, ModeEffort, ModeProfile,
+    SamplingSet, tier_name,
+};
 pub use sse::SseParser;
-pub use status::{EdgeStatus, GateStatus};
+pub use status::{EdgeStatus, GateStatus, ModelStatus, Reloading};
 #[cfg(windows)]
 pub use windows_credential::{CLAUDE_GATEWAY_TARGET, INFERENCE_TARGET, WindowsCredential};
 
 /// Rótulo enviado em `X-CIA-Client`: o servidor o usa para dizer quem segura a vaga.
-pub const CLIENT_LABEL: &str = "ia-sh-2";
+pub const CLIENT_LABEL: &str = "ia-sh";
 
 /// Um modelo de `GET /v1/models`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -43,6 +48,36 @@ pub struct ModelInfo {
     /// O que o perfil do modelo sabe fazer (ausente em servidores antigos: tudo `false`).
     #[serde(default)]
     pub capabilities: ModelCapabilities,
+    /// Perfil do modelo (degraus de contexto e padrões por modo). Ausente em servidores
+    /// antigos: use [`fixed_tier`](Self::fixed_tier).
+    #[serde(default)]
+    pub cia: Option<CiaProfile>,
+}
+
+impl ModelInfo {
+    /// Degrau único para um modelo sem bloco `cia`, a partir de `context_length`.
+    ///
+    /// A saída máxima é metade da janela, limitada a 8192, e a compactação começa em 80% dela.
+    /// Devolve `None` quando o servidor não informa a janela.
+    pub fn fixed_tier(&self) -> Option<ContextTier> {
+        let tokens = self.context_length.filter(|n| *n > 0)?;
+        Some(ContextTier {
+            name: tier_name(tokens),
+            tokens,
+            max_output_tokens: (tokens / 2).min(8192),
+            compact_threshold_tokens: (u64::from(tokens) * 4 / 5) as u32,
+            experimental: false,
+            admissible: true,
+        })
+    }
+
+    /// Os degraus do modelo: os do bloco `cia` ou, sem ele, o degrau fixo.
+    pub fn context_tiers(&self) -> Vec<ContextTier> {
+        match &self.cia {
+            Some(cia) if !cia.context.tiers.is_empty() => cia.context.tiers.clone(),
+            _ => self.fixed_tier().into_iter().collect(),
+        }
+    }
 }
 
 /// Capacidades qualificadas de um modelo (`capabilities` de `/v1/models`).
@@ -70,6 +105,10 @@ pub struct ChatRequest {
     pub reasoning_effort: Option<String>,
     pub max_tokens: Option<u32>,
     pub temperature: Option<f32>,
+    /// Contexto pedido (`auto` ou o nome de um degrau), enviado em `X-CIA-Context`.
+    pub context: Option<String>,
+    /// Linha pronta de `X-CIA-Sampling`, enviada como está. Nunca vai para log.
+    pub sampling_header: Option<String>,
 }
 
 /// Evento do streaming de chat.
@@ -79,6 +118,16 @@ pub enum ChatEvent {
     Content(String),
     /// Trecho do raciocínio (`reasoning_content` do llama.cpp).
     Reasoning(String),
+    /// Contexto que atendeu o pedido (`X-CIA-Context-*`). É o primeiro evento do stream e só
+    /// sai quando o servidor manda algum dos cabeçalhos.
+    Context {
+        /// Degrau que atendeu (`64k`).
+        tier: Option<String>,
+        /// Tokens desse degrau.
+        window: Option<u32>,
+        /// `none`, `cold`, `switch`, `grow` ou `retry-grow`.
+        event: Option<String>,
+    },
     /// Contagem de tokens, enviada perto do fim.
     Usage {
         prompt_tokens: u32,
@@ -223,11 +272,14 @@ impl EdgeClient {
                 temperature: request.temperature,
             };
             let url = join(&client.base_url, "/v1/chat/completions");
-            let resp = client
-                .authed(client.http.post(url))
-                .json(&body)
-                .send()
-                .await?;
+            let mut req = client.authed(client.http.post(url)).json(&body);
+            if let Some(context) = request.context.as_deref() {
+                req = req.header("x-cia-context", header_value(context, "X-CIA-Context")?);
+            }
+            if let Some(line) = request.sampling_header.as_deref() {
+                req = req.header("x-cia-sampling", header_value(line, "X-CIA-Sampling")?);
+            }
+            let resp = req.send().await?;
             check(resp).await
         };
         stream::once(send)
@@ -246,6 +298,31 @@ fn parse_url(raw: &str) -> Result<Url> {
 
 fn join(root: &Url, path: &str) -> String {
     format!("{}{}", root.as_str().trim_end_matches('/'), path)
+}
+
+/// Valor de cabeçalho validado; o erro nunca repete o valor (o de amostragem não vai a log).
+fn header_value(value: &str, name: &str) -> Result<reqwest::header::HeaderValue> {
+    reqwest::header::HeaderValue::from_str(value)
+        .map_err(|_| EdgeError::Protocol(format!("valor inválido para o cabeçalho {name}")))
+}
+
+/// Lê os cabeçalhos `X-CIA-Context-*` da resposta.
+fn context_event(resp: &Response) -> Option<ChatEvent> {
+    let text = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let tier = text("x-cia-context-tier");
+    let window = text("x-cia-context-window").and_then(|w| w.parse::<u32>().ok());
+    let event = text("x-cia-context-event");
+    (tier.is_some() || window.is_some() || event.is_some()).then_some(ChatEvent::Context {
+        tier,
+        window,
+        event,
+    })
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -270,7 +347,13 @@ async fn check(resp: Response) -> Result<Response> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    let body = error::excerpt(&resp.text().await.unwrap_or_default());
+    let text = resp.text().await.unwrap_or_default();
+    if status == StatusCode::BAD_REQUEST
+        && let Some(overflow) = error::parse_context_overflow(&text)
+    {
+        return Err(overflow);
+    }
+    let body = error::excerpt(&text);
     let code = status.as_u16();
     Err(match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => EdgeError::Credential,
@@ -309,6 +392,10 @@ impl Decoder {
 
     fn chunk(&mut self, v: &Value) {
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
+            if let Some(overflow) = error::context_overflow_in(v) {
+                self.pending.push_back(Err(overflow));
+                return;
+            }
             let msg = err
                 .get("message")
                 .and_then(Value::as_str)
@@ -356,9 +443,9 @@ impl Decoder {
 
 fn events(resp: Response) -> impl Stream<Item = Result<ChatEvent>> {
     let state = Decoder {
+        pending: context_event(&resp).into_iter().map(Ok).collect(),
         body: resp.bytes_stream().boxed(),
         parser: SseParser::new(),
-        pending: VecDeque::new(),
         finish_reason: None,
         ended: false,
     };
@@ -417,5 +504,6 @@ mod tests {
         assert_eq!(m.display_name.as_deref(), Some("Qwen 3.8"));
         assert_eq!(m.context_length, Some(65536));
         assert!(m.capabilities.function_calling && !m.capabilities.reasoning);
+        assert_eq!(m.cia, None);
     }
 }

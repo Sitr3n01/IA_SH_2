@@ -249,6 +249,24 @@
           "markdownDescription": "Enables the mode_state command without any pre-configured scope."
         },
         {
+          "description": "Enables the model_prefs_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-model-prefs-get",
+          "markdownDescription": "Enables the model_prefs_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the model_prefs_reset command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-model-prefs-reset",
+          "markdownDescription": "Enables the model_prefs_reset command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the model_prefs_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-model-prefs-save",
+          "markdownDescription": "Enables the model_prefs_save command without any pre-configured scope."
+        },
+        {
           "description": "Enables the models_list command without any pre-configured scope.",
           "type": "string",
           "const": "allow-models-list",
@@ -391,6 +409,24 @@
           "type": "string",
           "const": "deny-mode-state",
           "markdownDescription": "Denies the mode_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the model_prefs_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-model-prefs-get",
+          "markdownDescription": "Denies the model_prefs_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the model_prefs_reset command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-model-prefs-reset",
+          "markdownDescription": "Denies the model_prefs_reset command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the model_prefs_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-model-prefs-save",
+          "markdownDescription": "Denies the model_prefs_save command without any pre-configured scope."
         },
         {
           "description": "Denies the models_list command without any pre-configured scope.",

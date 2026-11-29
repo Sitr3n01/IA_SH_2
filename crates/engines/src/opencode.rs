@@ -46,8 +46,12 @@ pub fn locate_opencode() -> Option<PathBuf> {
     None
 }
 
+/// Reserva que o OpenCode deixa entre o limite de entrada e a compactação (a sua padrão é
+/// `min(20000, saída)`).
+const RESERVE_MAX: u64 = 20_000;
+
 /// Modelo que o OpenCode vai usar, num provedor OpenAI-compatível.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ProviderModel {
     pub base_url: String,
     pub api_key: String,
@@ -57,11 +61,31 @@ pub struct ProviderModel {
     pub output_tokens: u64,
     /// Esforço de raciocínio (`low`, `medium` ou `high`); `None` não manda nada.
     pub effort: Option<String>,
+    /// Cabeçalhos em toda chamada de modelo, além do `X-CIA-Client` (que o app fixa).
+    /// Os valores nunca vão para log.
+    pub extra_headers: Vec<(String, String)>,
+    /// Onde compactar o histórico (tokens); `None` deixa o padrão do OpenCode.
+    pub compact_tokens: Option<u64>,
 }
 
 /// Configuração mínima do OpenCode: um único provedor e um único modelo, com edição e
-/// shell pedindo permissão e acesso à web negado. Toda requisição leva `X-CIA-Client`.
+/// shell pedindo permissão e acesso à web negado. Toda requisição leva `X-CIA-Client` e os
+/// cabeçalhos extras (`X-CIA-Context`, `X-CIA-Sampling`).
+///
+/// O OpenCode não manda `temperature` nem `top_p`: o modelo é declarado sem `temperature`
+/// (o OpenCode só a envia quando o modelo a declara), e a amostragem viaja em `X-CIA-Sampling`.
+///
+/// Compactação: o OpenCode compacta quando o total de tokens passa de `limit.input - reserved`
+/// (o `compaction.auto` fica ligado). Para compactar em `compact_tokens`, o `limit.input` vira
+/// `compact_tokens + reserved`, nunca acima de `limit.context`.
 pub fn config_for(model: &ProviderModel) -> Value {
+    let mut headers = serde_json::Map::new();
+    headers.insert(CLIENT_HEADER.into(), json!(CLIENT_LABEL));
+    for (name, value) in &model.extra_headers {
+        if !name.eq_ignore_ascii_case(CLIENT_HEADER) {
+            headers.insert(name.clone(), json!(value));
+        }
+    }
     let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": false,
@@ -76,7 +100,7 @@ pub fn config_for(model: &ProviderModel) -> Value {
                 "options": {
                     "baseURL": model.base_url,
                     "apiKey": model.api_key,
-                    "headers": { CLIENT_HEADER: CLIENT_LABEL }
+                    "headers": headers
                 },
                 "models": {
                     model.model_id.clone(): {
@@ -84,6 +108,7 @@ pub fn config_for(model: &ProviderModel) -> Value {
                         "tool_call": true,
                         "reasoning": false,
                         "attachment": false,
+                        "temperature": false,
                         "limit": { "context": model.context_tokens, "output": model.output_tokens }
                     }
                 }
@@ -95,6 +120,12 @@ pub fn config_for(model: &ProviderModel) -> Value {
     if let Some(effort) = &model.effort {
         let entry = &mut config["provider"][PROVIDER_ID]["models"][&model.model_id];
         entry["options"] = json!({ "reasoningEffort": effort });
+    }
+    if let Some(compact) = model.compact_tokens {
+        let reserved = model.output_tokens.min(RESERVE_MAX);
+        let input = (compact + reserved).min(model.context_tokens);
+        config["provider"][PROVIDER_ID]["models"][&model.model_id]["limit"]["input"] = json!(input);
+        config["compaction"] = json!({ "auto": true, "reserved": reserved });
     }
     config
 }
@@ -147,7 +178,7 @@ mod tests {
             display_name: "M".into(),
             context_tokens: 1000,
             output_tokens: 100,
-            effort: None,
+            ..Default::default()
         }
     }
 
@@ -190,7 +221,66 @@ mod tests {
         let c = config_for(&model());
         assert_eq!(
             c["provider"]["ia-sh-2"]["options"]["headers"],
-            json!({ "X-CIA-Client": "ia-sh-2" })
+            json!({ "X-CIA-Client": "ia-sh" })
+        );
+    }
+
+    #[test]
+    fn config_poe_cabecalhos_extras_ao_lado_do_rotulo() {
+        let c = config_for(&ProviderModel {
+            extra_headers: vec![
+                ("X-CIA-Context".into(), "64k".into()),
+                ("X-CIA-Sampling".into(), "v=1, mode=agent, top_k=20".into()),
+                // O rótulo é do app: um extra com o mesmo nome não o troca.
+                ("x-cia-client".into(), "outro".into()),
+            ],
+            ..model()
+        });
+        assert_eq!(
+            c["provider"]["ia-sh-2"]["options"]["headers"],
+            json!({
+                "X-CIA-Client": "ia-sh",
+                "X-CIA-Context": "64k",
+                "X-CIA-Sampling": "v=1, mode=agent, top_k=20"
+            })
+        );
+    }
+
+    #[test]
+    fn config_leva_os_limites_e_nao_declara_temperatura() {
+        let c = config_for(&model());
+        let entry = &c["provider"]["ia-sh-2"]["models"]["m"];
+        assert_eq!(entry["limit"], json!({ "context": 1000, "output": 100 }));
+        assert_eq!(entry["temperature"], false);
+        assert!(c.get("compaction").is_none());
+    }
+
+    #[test]
+    fn config_com_limiar_de_compactacao_ajusta_entrada_e_reserva() {
+        let c = config_for(&ProviderModel {
+            context_tokens: 65_536,
+            output_tokens: 8_192,
+            compact_tokens: Some(53_248),
+            ..model()
+        });
+        let limit = &c["provider"]["ia-sh-2"]["models"]["m"]["limit"];
+        assert_eq!(limit["context"], 65_536);
+        // entrada - reserva = limiar de compactação
+        assert_eq!(limit["input"], 53_248 + 8_192);
+        assert_eq!(c["compaction"], json!({ "auto": true, "reserved": 8_192 }));
+    }
+
+    #[test]
+    fn limite_de_entrada_nunca_passa_da_janela() {
+        let c = config_for(&ProviderModel {
+            context_tokens: 1000,
+            output_tokens: 100,
+            compact_tokens: Some(990),
+            ..model()
+        });
+        assert_eq!(
+            c["provider"]["ia-sh-2"]["models"]["m"]["limit"]["input"],
+            1000
         );
     }
 

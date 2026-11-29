@@ -31,6 +31,7 @@ function currentSettings() {
     agentModel: inAgentMode() && picked ? picked.id : base.agentModel,
     engine: engineIds[document.querySelector("#engine-select").value] || "opencode",
     effort,
+    experimentalEffort: document.querySelector("#experimental-effort").checked,
     agentWorkdir: document.querySelector("#agent-workdir").value.trim(),
     claudeLoadUserConfig: document.querySelector("#claude-user-config").checked
   };
@@ -55,11 +56,8 @@ function applySettings(s) {
   const engine = Object.keys(engineIds).find(name => engineIds[name] === s.engine);
   if (engine) engineSelect.value = engine;
   document.querySelector("#settings-engine-name").textContent = engineSelect.value;
-  effort = s.effort;
-  const effortName = { low: "Baixo", medium: "Médio", high: "Alto" }[effort] || "Médio";
-  document.querySelector("#effort-name").textContent = effortName;
-  document.querySelector("#model-effort").setAttribute("aria-label", "Esforço: " + effortName);
-  document.querySelectorAll("[data-effort-option]").forEach(item => item.setAttribute("aria-checked", String(item.dataset.effortOption === effort)));
+  effort = s.effort; // legado: a interface usa o esforço do perfil de cada modelo
+  document.querySelector("#experimental-effort").checked = Boolean(s.experimentalEffort);
   renderModels();
 }
 
@@ -76,7 +74,7 @@ function renderModels(models) {
   select.replaceChildren(...(visible.length ? visible.map(model => new Option(model.name, model.name)) : [new Option(placeholder, placeholder)]));
   const menu = document.querySelector("#model-menu");
   menu.querySelectorAll("[data-model-option]").forEach(option => option.remove());
-  const anchor = menu.querySelector("#model-effort");
+  const anchor = menu.querySelector("#model-context");
   visible.forEach(model => {
     const option = modelOptionTemplate.cloneNode(true);
     option.dataset.modelOption = model.name;
@@ -101,6 +99,7 @@ new MutationObserver(() => renderModels()).observe(document.querySelector("[data
 
 /* ---- Estado dos modos e do servidor (árbitro) ---- */
 function applyModeState(state) {
+  noteReloading(state.reloading || null);
   const available = { Chat: state.chatAvailable, Agente: state.agentAvailable };
   document.querySelectorAll("[data-mode-option]").forEach(option => {
     const ok = available[option.dataset.modeOption];
@@ -213,19 +212,22 @@ function handleChatEvent(run, event) {
     case "queued": toast("Na fila: posição " + event.position + "."); break;
     case "started": clearPlaceholder(run); break;
     case "delta":
-      clearPlaceholder(run);
+      clearPlaceholder(run); clearContextGrowing();
       run.answer += event.text; run.target.textContent += event.text; keepScrolledDown();
       break;
     case "reasoning": appendReasoning(run, event.text); keepScrolledDown(); break;
     case "tool": renderTool(event); keepScrolledDown(); break;
     case "usage": run.usage = event; break;
     case "notice": toast(event.message); break;
+    case "context": noteContextEvent(event); break;
     case "permissionRequest": showPermission(event); break;
     case "memoryGrantRequest": showMemoryRequest(event); break;
     case "done":
+      clearContextGrowing();
       if (event.reason === "cancelled") toast("Resposta interrompida.");
       break;
     case "error":
+      clearContextGrowing();
       if (run.fresh) clearPlaceholder(run), run.target.textContent = event.message;
       failure(event.message);
       break;
@@ -298,9 +300,8 @@ document.querySelector("#memory-deny").addEventListener("click", () => {
 
 /* ---- Persistência das configurações ---- */
 document.querySelector("#profile-form").addEventListener("submit", () => { if (profileNickname.value.trim()) saveSettings(); });
-["#send-shortcut", "#reduce-motion", "#model-select", "#engine-select", "#agent-workdir", "#claude-user-config"].forEach(selector =>
+["#send-shortcut", "#reduce-motion", "#model-select", "#engine-select", "#agent-workdir", "#claude-user-config", "#experimental-effort"].forEach(selector =>
   document.querySelector(selector).addEventListener("change", saveSettings));
-document.querySelectorAll("[data-effort-option]").forEach(option => option.addEventListener("click", saveSettings));
 document.querySelector("#agent-workdir-pick").addEventListener("click", () => {
   const field = document.querySelector("#agent-workdir");
   Api.workdirPick().then(path => {

@@ -203,6 +203,7 @@ pub(super) fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
             },
             memory_timeout: Duration::from_millis(400),
             permission_timeout: Duration::from_secs(60),
+            agent_stall_timeout: Duration::from_secs(90),
         },
         pipe,
     )
@@ -218,6 +219,7 @@ fn ui_settings(workdir: Option<&Path>) -> Settings {
         agent_model: "mock-agent".into(),
         engine: "opencode".into(),
         effort: Effort::High,
+        experimental_effort: false,
         agent_workdir: workdir
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -545,7 +547,7 @@ async fn chat_streams_and_releases_the_lease() {
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
     };
-    assert_eq!(header("x-cia-client").as_deref(), Some("ia-sh-2"));
+    assert_eq!(header("x-cia-client").as_deref(), Some("ia-sh"));
     assert_eq!(
         header("authorization").as_deref(),
         Some("Bearer segredo-de-teste")
@@ -1487,6 +1489,13 @@ async fn claude_with_the_switch_on_imports_the_fake_user_dir_and_not_the_real_on
     }
     let work = work_dir();
     let h = harness(Scenario::Text, Some(work.path())).await;
+    // O Claude recebe a janela do modelo (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`); numa janela pequena
+    // ele esconde as descrições das skills importadas. Um modelo real tem janela grande.
+    h.mock.set_models(vec![mock_llm::MockModel {
+        id: "mock-agent".into(),
+        context_length: Some(1_048_576),
+    }]);
+    h.backend.models_list().await.unwrap();
     let fake = h.dir.path().join("claude-user");
     assert!(
         h.backend
@@ -1608,7 +1617,7 @@ async fn flipping_the_claude_switch_replaces_the_session() {
     h.backend.shutdown().await;
 }
 
-/// Sem esforço o Codex escreve `model_reasoning_effort = "none"`; o esforço da rodada só vai
+/// Sem esforço o Codex escreve `model_reasoning_effort = "none"`; o esforço guardado do modelo só vai
 /// quando o modelo declara `reasoning` (e então a sessão é trocada, porque a configuração do
 /// motor é escrita no lançamento).
 #[tokio::test(flavor = "multi_thread")]
@@ -1639,8 +1648,16 @@ async fn codex_effort_is_none_without_reasoning_and_follows_the_request_with_it(
         model.capabilities.reasoning = true;
     }
     let second = Events::default();
-    let mut req = agent_request("e2", EngineKind::Codex, "diga olá");
-    req.effort = Effort::Low;
+    // o esforço vem das escolhas do modelo, não do pedido (que ainda leva o esforço legado)
+    h.backend
+        .model_prefs_save(
+            "mock-agent".into(),
+            RunMode::Agent,
+            serde_json::from_value(serde_json::json!({"effort": "low"})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let req = agent_request("e2", EngineKind::Codex, "diga olá");
     h.backend.chat_send(req, second.sink()).await.unwrap();
     assert_eq!(second.error(), None, "{:?}", second.all());
     assert_eq!(second.done(), Some(DoneReason::Completed));

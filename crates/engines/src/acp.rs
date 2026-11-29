@@ -111,6 +111,42 @@ pub(crate) fn trace_enabled() -> bool {
     std::env::var_os("IA_SH_ACP_TRACE").is_some_and(|v| v == "1")
 }
 
+/// Troca por `***` o valor do `X-CIA-Sampling` numa linha de trace ou de stderr, em qualquer
+/// formato (`Nome: valor`, `"Nome":"valor"`, `Nome=valor`). O valor do cabeçalho nunca entra em
+/// log nem no `stderr_tail` (contrato de perfis).
+pub(crate) fn redact(line: &str) -> std::borrow::Cow<'_, str> {
+    // Caracteres que o valor de `X-CIA-Sampling` pode ter (`v=1, mode=agent, top_p=0.95`).
+    fn in_value(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '=' | ',' | ' ' | '.' | '-' | '_' | '+')
+    }
+    let name = crate::launch::SAMPLING_HEADER.to_ascii_lowercase();
+    let lower = line.to_ascii_lowercase();
+    if !lower.contains(&name) {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(&name) {
+        let end_name = at + found + name.len();
+        out.push_str(&line[at..end_name]);
+        let rest = &line[end_name..];
+        // Separadores entre o nome e o valor: espaço, `:`, `=`, aspas e barras de escape.
+        let sep = rest
+            .find(|c: char| !matches!(c, ' ' | ':' | '=' | '"' | '\'' | '\\'))
+            .unwrap_or(rest.len());
+        out.push_str(&rest[..sep]);
+        let value = rest[sep..]
+            .find(|c: char| !in_value(c))
+            .unwrap_or(rest.len() - sep);
+        if value > 0 {
+            out.push_str("***");
+        }
+        at = end_name + sep + value;
+    }
+    out.push_str(&line[at..]);
+    std::borrow::Cow::Owned(out)
+}
+
 pub type EventSink = Arc<dyn Fn(&EngineEvent) + Send + Sync>;
 
 /// Escolhe a opção de permissão pelo `kind`, nunca pela posição ou pelo nome.
@@ -257,7 +293,7 @@ pub async fn probe_initialize(command: &AcpCommand) -> anyhow::Result<Value> {
     .with_debug(move |line, direction| {
         if direction == LineDirection::Stderr {
             let mut lines = stderr_sink.lock().expect("stderr lock");
-            lines.push(line.to_string());
+            lines.push(redact(line).into_owned());
             let excess = lines.len().saturating_sub(STDERR_TAIL);
             lines.drain(..excess);
         }
@@ -279,4 +315,32 @@ pub async fn probe_initialize(command: &AcpCommand) -> anyhow::Result<Value> {
             stderr.lock().expect("stderr lock").join("\n")
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn redact_esconde_o_valor_do_sampling_em_qualquer_formato() {
+        for line in [
+            "X-CIA-Sampling: v=1, mode=agent, top_k=20",
+            r#"{"headers":{"X-CIA-Sampling":"v=1, mode=agent, top_k=20"}}"#,
+            "x-cia-sampling=v=1,temperature=0.6 fim",
+            r#"{\"X-CIA-Sampling\":\"v=1, mode=chat\"}"#,
+        ] {
+            let out = redact(line);
+            assert!(out.contains("***"), "{out}");
+            assert!(!out.contains("v=1"), "{out}");
+            assert!(!out.contains("mode="), "{out}");
+        }
+    }
+
+    #[test]
+    fn redact_preserva_o_resto_da_linha() {
+        let out = redact("antes X-CIA-Sampling: v=1, top_k=20; X-CIA-Context: 64k depois");
+        assert_eq!(out, "antes X-CIA-Sampling: ***; X-CIA-Context: 64k depois");
+        let sem = "nada a esconder aqui";
+        assert!(matches!(redact(sem), std::borrow::Cow::Borrowed(_)));
+    }
 }

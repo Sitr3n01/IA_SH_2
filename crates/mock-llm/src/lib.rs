@@ -263,7 +263,11 @@ async fn models(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<V
             body: Value::Null,
             headers: header_pairs(&headers),
         });
-    if let Some(models) = shared.control.state().models.clone() {
+    let (configured, cias) = {
+        let st = shared.control.state();
+        (st.models.clone(), st.model_cia.clone())
+    };
+    if let Some(models) = configured {
         let data: Vec<Value> = models
             .iter()
             .map(|m| {
@@ -272,16 +276,20 @@ async fn models(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<V
                 if let Some(n) = m.context_length {
                     entry["context_length"] = json!(n);
                 }
+                if let Some(cia) = cias.get(&m.id) {
+                    entry["cia"] = cia.clone();
+                }
                 entry
             })
             .collect();
         return Json(json!({ "object": "list", "data": data }));
     }
-    Json(json!({
-        "object": "list",
-        "data": [{ "id": MODEL_ID, "object": "model", "created": 0, "owned_by": "mock",
-                   "type": "model", "display_name": "Mock Agent" }]
-    }))
+    let mut entry = json!({ "id": MODEL_ID, "object": "model", "created": 0, "owned_by": "mock",
+                            "type": "model", "display_name": "Mock Agent" });
+    if let Some(cia) = cias.get(MODEL_ID) {
+        entry["cia"] = cia.clone();
+    }
+    Json(json!({ "object": "list", "data": [entry] }))
 }
 
 async fn count_tokens(
@@ -343,11 +351,44 @@ struct ControlState {
     token_delay: std::time::Duration,
     rejection: Option<Rejection>,
     busy: Option<MockBusy>,
+    /// Bloco `cia` por id de modelo (aparece em `/v1/models`).
+    model_cia: std::collections::HashMap<String, Value>,
+    context_limit: Option<ContextLimit>,
+    context_headers: Option<ContextHeaders>,
+    /// `models[i].loaded_tier` do status, por id de modelo.
+    loaded_tiers: std::collections::BTreeMap<String, Option<String>>,
+    reloading: Option<MockReloading>,
     tool_call: Option<ToolCallScript>,
     /// Ids de chamada cujo resultado o roteiro já respondeu (histórico de turnos anteriores).
     answered_calls: std::collections::HashSet<String>,
     /// Ids das chamadas de `ToolSearch` que o roteiro fez (o resultado leva à chamada de fato).
     search_calls: std::collections::HashSet<String>,
+}
+
+/// Janela simulada: um prompt estimado maior que `n_ctx` recebe o 400 de estouro do contrato.
+#[derive(Clone, Debug)]
+pub struct ContextLimit {
+    pub n_ctx: u32,
+    /// Degrau que atendeu; entra no corpo OpenAI (o formato Anthropic não o traz).
+    pub tier: Option<String>,
+}
+
+/// Cabeçalhos `X-CIA-Context-*` enviados nas respostas de inferência.
+#[derive(Clone, Debug)]
+pub struct ContextHeaders {
+    pub tier: String,
+    pub window: u32,
+    /// `none`, `cold`, `switch`, `grow` ou `retry-grow`.
+    pub event: String,
+}
+
+/// `gate.reloading` do status.
+#[derive(Clone, Debug)]
+pub struct MockReloading {
+    pub model: String,
+    pub tier: String,
+    pub reason: String,
+    pub since_ms: u64,
 }
 
 /// Roteiro "chame a ferramenta cujo nome contém `name_contains`".
@@ -396,6 +437,42 @@ impl MockServer {
     /// Define o estado ocupado do `/api/v1/status` (`None` = livre).
     pub fn set_busy(&self, busy: Option<MockBusy>) {
         self.control.state().busy = busy;
+    }
+
+    /// Define o bloco `cia` de um modelo em `/v1/models` (JSON como no contrato; veja
+    /// [`example_cia`]). Vale para os modelos de [`set_models`](Self::set_models) e para o
+    /// padrão `mock-agent`. `None` remove o bloco.
+    pub fn set_model_cia(&self, model_id: &str, cia: Option<Value>) {
+        let mut st = self.control.state();
+        match cia {
+            Some(c) => st.model_cia.insert(model_id.to_owned(), c),
+            None => st.model_cia.remove(model_id),
+        };
+    }
+
+    /// Simula uma janela pequena: se o prompt estimado ([`estimate_prompt_tokens`]) passar de
+    /// `n_ctx`, as rotas de inferência respondem o 400 de estouro, antes de qualquer SSE.
+    /// `None` desliga.
+    pub fn set_context_limit(&self, limit: Option<ContextLimit>) {
+        self.control.state().context_limit = limit;
+    }
+
+    /// Faz as respostas de inferência levarem `X-CIA-Context-*` (`None` = sem cabeçalhos).
+    pub fn set_context_headers(&self, headers: Option<ContextHeaders>) {
+        self.control.state().context_headers = headers;
+    }
+
+    /// Define `models[i].loaded_tier` do status para `model_id` (`None` vira `null`).
+    pub fn set_loaded_tier(&self, model_id: &str, tier: Option<&str>) {
+        self.control
+            .state()
+            .loaded_tiers
+            .insert(model_id.to_owned(), tier.map(str::to_owned));
+    }
+
+    /// Define `gate.reloading` do status (`None` = sem recarga).
+    pub fn set_reloading(&self, reloading: Option<MockReloading>) {
+        self.control.state().reloading = reloading;
     }
 
     /// Troca o roteiro: na primeira requisição com ferramentas de cada turno, chama a
@@ -523,7 +600,14 @@ async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> J
             body: Value::Null,
             headers: header_pairs(&headers),
         });
-    let busy = shared.control.state().busy.clone();
+    let (busy, loaded, reloading) = {
+        let st = shared.control.state();
+        (
+            st.busy.clone(),
+            st.loaded_tiers.clone(),
+            st.reloading.clone(),
+        )
+    };
     let mut gate = json!({ "active": 0, "queued": 0, "max_active": 1, "max_queue": 8,
                            "wait_timeout_seconds": 120, "rejected_total": 0, "timed_out_total": 0 });
     let mut active_model = String::new();
@@ -535,7 +619,11 @@ async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> J
         gate["oldest_wait_seconds"] = json!(b.oldest_wait_seconds);
         active_model = b.active_model;
     }
-    Json(json!({
+    if let Some(r) = reloading {
+        gate["reloading"] = json!({ "model": r.model, "tier": r.tier,
+                                    "reason": r.reason, "since_ms": r.since_ms });
+    }
+    let mut status = json!({
         "service": "cia-edge", "version": "mock", "ready": true, "uptime_seconds": 1,
         "upstream": { "url": "http://127.0.0.1:0", "reachable": true },
         "active_model": active_model,
@@ -543,7 +631,103 @@ async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> J
         "maintenance": { "state": "running", "draining": false, "drained": false,
                          "active": 0, "queued": 0, "rejected_total": 0 },
         "model_statuses": [{ "id": MODEL_ID, "available": true, "context_tokens": 4096 }],
-    }))
+    });
+    if !loaded.is_empty() {
+        status["models"] = loaded
+            .iter()
+            .map(|(id, tier)| json!({ "id": id, "loaded_tier": tier }))
+            .collect();
+    }
+    Json(status)
+}
+
+/// Bloco `cia` do exemplo do contrato (`docs/CONTRATO-PERFIS.md`), com os degraus dados em
+/// `(nome, tokens)`; `auto_ceiling` é o último.
+pub fn example_cia(tiers: &[(&str, u32)]) -> Value {
+    let list: Vec<Value> = tiers
+        .iter()
+        .map(|(name, tokens)| {
+            json!({ "name": name, "tokens": tokens, "max_output_tokens": 8192,
+                    "compact_threshold_tokens": tokens / 4 * 3,
+                    "experimental": false, "admissible": true })
+        })
+        .collect();
+    let ceiling = tiers.last().map(|(n, _)| *n).unwrap_or("auto");
+    let mode = json!({
+        "thinking": "on",
+        "effort": { "default": "medium", "selectable": ["medium"], "experimental": ["xhigh"] },
+        "set": "thinking",
+        "sampling": { "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
+                      "presence_penalty": 0.0, "repeat_penalty": 1.0 },
+        "set_when_thinking_off": "instruct",
+        "sampling_when_thinking_off": { "temperature": 0.7, "top_p": 0.8, "top_k": 20,
+                                        "min_p": 0.0, "presence_penalty": 1.5,
+                                        "repeat_penalty": 1.0 },
+        "max_tokens": 8192
+    });
+    json!({
+        "v": 1, "weight_class": "heavy",
+        "context": { "default": "auto", "auto_ceiling": ceiling, "tiers": list },
+        "reasoning": { "qualified": true, "thinking_toggle": true,
+                       "effort_levels": ["low", "medium", "xhigh"] },
+        "modes": { "chat": mode, "agent": mode }
+    })
+}
+
+/// Estimativa de tokens do prompt: caracteres de `messages`, `system`, `instructions`, `input`
+/// e `tools` (serializados) divididos por 3. Só para simular o estouro.
+pub fn estimate_prompt_tokens(body: &Value) -> u64 {
+    let chars: usize = ["messages", "system", "instructions", "input", "tools"]
+        .iter()
+        .filter_map(|k| body.get(k))
+        .map(|v| v.to_string().chars().count())
+        .sum();
+    (chars / 3) as u64
+}
+
+/// O 400 de estouro de contexto, no formato da rota (contrato).
+fn overflow_response(wire: Wire, limit: &ContextLimit, n_prompt: u64) -> Response {
+    let n_ctx = u64::from(limit.n_ctx);
+    let body = match wire {
+        Wire::Anthropic => json!({ "type": "error", "error": {
+            "type": "invalid_request_error",
+            "message": format!("prompt is too long: {n_prompt} tokens > {n_ctx} maximum") } }),
+        Wire::Chat | Wire::Responses => {
+            let which = limit
+                .tier
+                .as_deref()
+                .map_or("a janela".to_owned(), |t| format!("o degrau {t}"));
+            json!({ "error": {
+                "type": "invalid_request_error", "code": "context_length_exceeded",
+                "message": format!("O prompt tem {n_prompt} tokens; {which} aceita {n_ctx}."),
+                "n_prompt_tokens": n_prompt, "n_ctx": n_ctx, "tier": limit.tier } })
+        }
+    };
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
+/// Estouro simulado, se configurado e se o prompt não couber.
+fn overflow_check(shared: &Shared, wire: Wire, body: &Value) -> Option<Response> {
+    let limit = shared.control.state().context_limit.clone()?;
+    let n_prompt = estimate_prompt_tokens(body);
+    (n_prompt > u64::from(limit.n_ctx)).then(|| overflow_response(wire, &limit, n_prompt))
+}
+
+/// Acrescenta os cabeçalhos `X-CIA-Context-*` configurados.
+fn with_context_headers(shared: &Shared, mut resp: Response) -> Response {
+    if let Some(h) = shared.control.state().context_headers.clone() {
+        let map = resp.headers_mut();
+        for (name, value) in [
+            ("x-cia-context-tier", h.tier),
+            ("x-cia-context-window", h.window.to_string()),
+            ("x-cia-context-event", h.event),
+        ] {
+            if let Ok(v) = value.parse() {
+                map.insert(name, v);
+            }
+        }
+    }
+    resp
 }
 
 fn wants_stream(body: &Value) -> bool {
@@ -963,10 +1147,13 @@ async fn chat(
     if let Some(r) = rejection {
         return rejection_response(r);
     }
+    if let Some(resp) = overflow_check(&shared, Wire::Chat, &body) {
+        return resp;
+    }
     let n = next_call_n();
     let reply = reply_for(&shared, Wire::Chat, &body, n);
     let id = format!("call_mock_{n}");
-    if wants_stream(&body) {
+    let resp = if wants_stream(&body) {
         let include_usage = body
             .pointer("/stream_options/include_usage")
             .and_then(Value::as_bool)
@@ -985,7 +1172,8 @@ async fn chat(
         )
     } else {
         Json(renumbered(chat_full(&reply), n)).into_response()
-    }
+    };
+    with_context_headers(&shared, resp)
 }
 
 fn chat_chunk(delta: Value, finish: Option<&str>) -> String {
@@ -1080,6 +1268,9 @@ async fn anthropic(
         Some(Wire::Anthropic),
         &body,
     );
+    if let Some(resp) = overflow_check(&shared, Wire::Anthropic, &body) {
+        return resp;
+    }
     let n = next_call_n();
     let reply = reply_for(&shared, Wire::Anthropic, &body, n);
     let model = body
@@ -1087,7 +1278,7 @@ async fn anthropic(
         .and_then(Value::as_str)
         .unwrap_or(MODEL_ID)
         .to_string();
-    if wants_stream(&body) {
+    let resp = if wants_stream(&body) {
         let delay = shared.control.state().token_delay;
         paced_sse(
             anthropic_stream(&reply, &model)
@@ -1103,7 +1294,8 @@ async fn anthropic(
         )
     } else {
         Json(renumbered(anthropic_full(&reply, &model), n)).into_response()
-    }
+    };
+    with_context_headers(&shared, resp)
 }
 
 fn anthropic_block(reply: &Reply) -> (Value, &'static str) {
@@ -1192,9 +1384,12 @@ async fn responses(
         Some(Wire::Responses),
         &body,
     );
+    if let Some(resp) = overflow_check(&shared, Wire::Responses, &body) {
+        return resp;
+    }
     let n = next_call_n();
     let reply = reply_for(&shared, Wire::Responses, &body, n);
-    if wants_stream(&body) {
+    let resp = if wants_stream(&body) {
         let delay = shared.control.state().token_delay;
         paced_sse(
             responses_stream(&reply)
@@ -1211,7 +1406,8 @@ async fn responses(
         )
     } else {
         Json(renumbered(responses_object(&reply, "completed"), n)).into_response()
-    }
+    };
+    with_context_headers(&shared, resp)
 }
 
 fn responses_item(reply: &Reply) -> Value {

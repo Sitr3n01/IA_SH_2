@@ -10,8 +10,15 @@
 
 use std::sync::Arc;
 
+use app_core::arbiter::Mode;
+use app_core::model_prefs::ModelPrefsData;
+use app_core::profiles::{
+    ContextChoice, EffortLevel, ModeInfo, ModePrefs, ModelProfileInfo, SamplingFields, Thinking,
+    resolve,
+};
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 /// Configurações do usuário (as mesmas da tela de configurações).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32,8 +39,13 @@ pub struct Settings {
     pub agent_model: String,
     /// Id do motor do agente: `opencode`, `claude` ou `codex`.
     pub engine: String,
-    /// Esforço de raciocínio.
+    /// Esforço de raciocínio global (legado): a interface não o usa mais, o esforço agora é por
+    /// modelo e por modo (`model_prefs_*`). Fica para a interface antiga não quebrar.
+    #[serde(default = "default_effort")]
     pub effort: Effort,
+    /// Libera os níveis de esforço que o servidor marca como experimentais (padrão: desligado).
+    #[serde(default)]
+    pub experimental_effort: bool,
     /// Pasta em que o agente trabalha (vazio = não definida; o modo agente exige uma).
     #[serde(default)]
     pub agent_workdir: String,
@@ -44,6 +56,10 @@ pub struct Settings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_effort() -> Effort {
+    Effort::Medium
 }
 
 /// Tecla que envia a mensagem.
@@ -82,6 +98,374 @@ pub struct ModelInfo {
     pub agent_capable: bool,
     /// Papel do modelo no catálogo `modelos.toml`: `chat`, `agent` ou `both`.
     pub role: String,
+    /// Degraus de contexto, raciocínio e padrões por modo (o bloco `cia`, já resolvido).
+    pub profile: ProfileView,
+}
+
+/// Perfil do modelo para a interface: o que o servidor declara, sem as escolhas do usuário.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    /// O servidor não mandou `cia`: um degrau só, sem padrões nem raciocínio configurável.
+    pub fixed: bool,
+    /// Degraus de contexto, do menor para o maior.
+    pub tiers: Vec<TierView>,
+    /// Nome do degrau que o modo automático usa como teto.
+    pub auto_ceiling: String,
+    /// O raciocínio foi qualificado para este modelo.
+    pub reasoning_qualified: bool,
+    /// O raciocínio pode ser ligado e desligado.
+    pub thinking_toggle: bool,
+    /// Padrões por modo.
+    pub modes: ModesView,
+}
+
+/// Um degrau de contexto.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TierView {
+    /// Nome no contrato (`32k`, `1024k`).
+    pub name: String,
+    /// Nome mostrado (`1024k` vira `1M`).
+    pub label: String,
+    /// Janela em tokens.
+    pub tokens: u32,
+    /// Só vale quando pedido pelo nome.
+    pub experimental: bool,
+    /// Cabe agora, pela admissão do servidor.
+    pub admissible: bool,
+}
+
+/// Padrões dos dois modos; `None` quando o modelo não atende o modo (ou o papel o exclui).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModesView {
+    /// Modo chat.
+    pub chat: Option<ModeView>,
+    /// Modo agente.
+    pub agent: Option<ModeView>,
+}
+
+/// Padrões do servidor para um modo.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeView {
+    /// `on` ou `off`.
+    pub thinking: String,
+    /// Esforço: padrão, níveis livres e experimentais.
+    pub effort: EffortView,
+    /// Amostragem com o raciocínio ligado (campos ausentes ficam de fora).
+    pub sampling: SamplingView,
+    /// Amostragem com o raciocínio desligado.
+    pub sampling_when_thinking_off: SamplingView,
+    /// Saída máxima padrão.
+    pub max_tokens: Option<u32>,
+}
+
+/// Níveis de esforço de um modo.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EffortView {
+    /// Nível padrão.
+    pub default: Option<String>,
+    /// Níveis que qualquer um escolhe.
+    pub selectable: Vec<String>,
+    /// Níveis que só valem com o interruptor de esforço experimental.
+    pub experimental: Vec<String>,
+}
+
+/// Campos de amostragem; os ausentes não saem no JSON.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f64>,
+}
+
+impl From<&SamplingFields> for SamplingView {
+    fn from(s: &SamplingFields) -> Self {
+        Self {
+            temperature: s.temperature,
+            top_p: s.top_p,
+            top_k: s.top_k,
+            min_p: s.min_p,
+            presence_penalty: s.presence_penalty,
+            repeat_penalty: s.repeat_penalty,
+        }
+    }
+}
+
+/// Rótulo de um degrau: `1024k` vira `1M`; os outros ficam como estão.
+fn tier_label(name: &str) -> String {
+    match name.strip_suffix('k').and_then(|n| n.parse::<u32>().ok()) {
+        Some(n) if n >= 1024 && n % 1024 == 0 => format!("{}M", n / 1024),
+        _ => name.to_owned(),
+    }
+}
+
+impl ProfileView {
+    /// Mostra o perfil do `app-core`. Um modo que o papel do modelo exclui (`allows_*` falso)
+    /// também vira `None`.
+    pub fn new(info: &ModelProfileInfo, allows_chat: bool, allows_agent: bool) -> Self {
+        let ids = |levels: &[EffortLevel]| levels.iter().map(|l| l.id().to_owned()).collect();
+        let mode = |m: Option<&ModeInfo>, allowed: bool| {
+            m.filter(|_| allowed).map(|m| ModeView {
+                thinking: m.thinking.id().to_owned(),
+                effort: EffortView {
+                    default: m.effort.default.map(|l| l.id().to_owned()),
+                    selectable: ids(&m.effort.selectable),
+                    experimental: ids(&m.effort.experimental),
+                },
+                sampling: SamplingView::from(&m.sampling),
+                sampling_when_thinking_off: SamplingView::from(&m.sampling_when_thinking_off),
+                max_tokens: m.max_tokens,
+            })
+        };
+        Self {
+            fixed: info.fixed,
+            tiers: info
+                .tiers
+                .iter()
+                .map(|t| TierView {
+                    name: t.name.clone(),
+                    label: tier_label(&t.name),
+                    tokens: t.tokens,
+                    experimental: t.experimental,
+                    admissible: t.admissible,
+                })
+                .collect(),
+            auto_ceiling: info.auto_ceiling.clone(),
+            reasoning_qualified: info.reasoning_qualified,
+            thinking_toggle: info.thinking_toggle,
+            modes: ModesView {
+                chat: mode(info.chat.as_ref(), allows_chat),
+                agent: mode(info.agent.as_ref(), allows_agent),
+            },
+        }
+    }
+}
+
+/// Escolhas do usuário para um modelo num modo (`null` = o padrão do servidor).
+///
+/// A leitura é tolerante: um campo de tipo errado não derruba o comando, só é descartado (o
+/// motivo fica em `dropped`, que vira aviso na resposta de `model_prefs_save`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prefs {
+    /// `auto` ou o nome de um degrau (`128k`).
+    pub context: Option<String>,
+    /// `on` ou `off`.
+    pub thinking: Option<String>,
+    /// `low`, `medium`, `high`, `xhigh` ou `max`.
+    pub effort: Option<String>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u32>,
+    pub min_p: Option<f64>,
+    pub presence_penalty: Option<f64>,
+    pub repeat_penalty: Option<f64>,
+    pub max_tokens: Option<u32>,
+    /// Campos que a leitura já descartou (tipo errado); nunca vai no JSON.
+    #[serde(skip_serializing)]
+    pub dropped: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for Prefs {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(d)?;
+        let empty = Map::new();
+        let map = value.as_object().unwrap_or(&empty);
+        let field = |key: &str| map.get(key).filter(|v| !v.is_null());
+        let mut dropped = Vec::new();
+        let mut text = |key: &str| match field(key) {
+            None => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(other) => {
+                dropped.push(format!("{key} = {other} não é um texto e foi descartado."));
+                None
+            }
+        };
+        let (context, thinking, effort) = (text("context"), text("thinking"), text("effort"));
+        let mut number = |key: &str| match field(key) {
+            None => None,
+            Some(v) => match v.as_f64() {
+                Some(x) if x.is_finite() => Some(x),
+                _ => {
+                    dropped.push(format!("{key} = {v} não é um número e foi descartado."));
+                    None
+                }
+            },
+        };
+        let temperature = number("temperature");
+        let top_p = number("topP");
+        let min_p = number("minP");
+        let presence_penalty = number("presencePenalty");
+        let repeat_penalty = number("repeatPenalty");
+        let (top_k, max_tokens) = (number("topK"), number("maxTokens"));
+        let mut whole = |key: &str, v: Option<f64>| {
+            v.and_then(|x| {
+                let ok = x.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&x);
+                if !ok {
+                    dropped.push(format!(
+                        "{key} = {x} não é um inteiro válido e foi descartado."
+                    ));
+                }
+                ok.then_some(x as u32)
+            })
+        };
+        let (top_k, max_tokens) = (whole("topK", top_k), whole("maxTokens", max_tokens));
+        Ok(Prefs {
+            context,
+            thinking,
+            effort,
+            temperature,
+            top_p,
+            top_k,
+            min_p,
+            presence_penalty,
+            repeat_penalty,
+            max_tokens,
+            dropped,
+        })
+    }
+}
+
+impl Prefs {
+    /// Mostra as escolhas do `app-core`.
+    pub fn from_core(p: &ModePrefs) -> Self {
+        Self {
+            context: p.context.as_ref().map(|c| c.header_value().to_owned()),
+            thinking: p.thinking.map(|t| t.id().to_owned()),
+            effort: p.effort.map(|e| e.id().to_owned()),
+            temperature: p.sampling.temperature,
+            top_p: p.sampling.top_p,
+            top_k: p.sampling.top_k,
+            min_p: p.sampling.min_p,
+            presence_penalty: p.sampling.presence_penalty,
+            repeat_penalty: p.sampling.repeat_penalty,
+            max_tokens: p.sampling.max_tokens,
+            dropped: Vec::new(),
+        }
+    }
+
+    /// Converte para o `app-core`, descartando (com aviso) o que não é válido. `scope` nomeia o
+    /// modo nas mensagens.
+    pub fn to_core(&self, scope: &str, warnings: &mut Vec<String>) -> ModePrefs {
+        let mut bad = |key: &str, value: &str, why: &str| {
+            warnings.push(format!(
+                "{scope}.{key} = \"{value}\" {why} e foi descartado."
+            ));
+        };
+        let context = self.context.as_deref().and_then(|t| {
+            let parsed = ContextChoice::parse(t);
+            if parsed.is_none() {
+                bad("context", t, "não é \"auto\" nem um degrau como \"128k\"");
+            }
+            parsed
+        });
+        let thinking = self.thinking.as_deref().and_then(|t| {
+            let parsed = Thinking::parse(t);
+            if parsed.is_none() {
+                bad("thinking", t, "não é \"on\" nem \"off\"");
+            }
+            parsed
+        });
+        let effort = self.effort.as_deref().and_then(|t| {
+            let parsed = EffortLevel::parse(t);
+            if parsed.is_none() {
+                bad("effort", t, "não é um nível de esforço conhecido");
+            }
+            parsed
+        });
+        let mut sampling = SamplingFields {
+            temperature: self.temperature,
+            top_p: self.top_p,
+            top_k: self.top_k,
+            min_p: self.min_p,
+            presence_penalty: self.presence_penalty,
+            repeat_penalty: self.repeat_penalty,
+            max_tokens: self.max_tokens,
+        };
+        sampling.sanitize(scope, warnings);
+        ModePrefs {
+            context,
+            thinking,
+            effort,
+            sampling,
+        }
+    }
+}
+
+/// As escolhas de um modelo nos dois modos.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct PrefsView {
+    pub chat: Prefs,
+    pub agent: Prefs,
+}
+
+impl PrefsView {
+    /// As escolhas guardadas para `model`.
+    pub fn of(data: &ModelPrefsData, model: &str) -> Self {
+        Self {
+            chat: Prefs::from_core(&data.get(model, Mode::Chat)),
+            agent: Prefs::from_core(&data.get(model, Mode::Agent)),
+        }
+    }
+}
+
+/// Resposta de `model_prefs_save` e `model_prefs_reset`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PrefsSaved {
+    /// As escolhas guardadas, nos dois modos.
+    pub prefs: PrefsView,
+    /// O que foi descartado ou não vale agora, em português.
+    pub warnings: Vec<String>,
+}
+
+/// Valida `prefs` contra o modelo (se ele é conhecido) e as guarda em `data`; `None` apaga as
+/// escolhas do modo. Nunca falha por um campo ruim: o campo é descartado e vira aviso. Um nível
+/// de esforço que hoje não vale (experimental com o interruptor desligado) é guardado, com
+/// aviso. Devolve os avisos.
+pub fn apply_prefs(
+    data: &mut ModelPrefsData,
+    model: &str,
+    mode: RunMode,
+    prefs: Option<&Prefs>,
+    info: Option<&ModelProfileInfo>,
+    experimental_effort: bool,
+) -> Vec<String> {
+    let core_mode = mode.core();
+    let mut warnings = Vec::new();
+    let Some(prefs) = prefs else {
+        data.set(model, core_mode, ModePrefs::default());
+        return warnings;
+    };
+    warnings.extend(prefs.dropped.iter().map(|w| format!("{}.{w}", mode.id())));
+    let mut core = prefs.to_core(mode.id(), &mut warnings);
+    if let Some(info) = info {
+        if let Some(ContextChoice::Tier(name)) = &core.context
+            && !info.tiers.is_empty()
+            && info.tier(name).is_none()
+        {
+            warnings.push(format!(
+                "{}.context = \"{name}\" não existe neste modelo e foi descartado.",
+                mode.id()
+            ));
+            core.context = None;
+        }
+        warnings.extend(resolve(info, &core, core_mode, experimental_effort).warnings);
+    }
+    warnings.dedup();
+    data.set(model, core_mode, core);
+    warnings
 }
 
 /// Modo de uso do servidor.
@@ -92,6 +476,21 @@ pub enum RunMode {
     Chat,
     /// Agente via ACP.
     Agent,
+}
+
+impl RunMode {
+    /// O mesmo modo no `app-core`.
+    pub fn core(self) -> Mode {
+        match self {
+            Self::Chat => Mode::Chat,
+            Self::Agent => Mode::Agent,
+        }
+    }
+
+    /// `chat` ou `agent`, como no contrato.
+    pub fn id(self) -> &'static str {
+        self.core().id()
+    }
 }
 
 /// Quem escreveu uma mensagem do histórico.
@@ -199,6 +598,15 @@ pub enum ChatEvent {
     Reasoning {
         /// Texto a acrescentar.
         text: String,
+    },
+    /// O contexto que atendeu a rodada (só no chat, quando o servidor informa).
+    Context {
+        /// Degrau que atendeu (`64k`).
+        tier: Option<String>,
+        /// Tokens desse degrau.
+        window: Option<u32>,
+        /// `none`, `cold`, `switch`, `grow` ou `retry-grow`.
+        event: Option<String>,
     },
     /// Contagem de tokens da resposta.
     #[serde(rename_all = "camelCase")]
@@ -624,6 +1032,19 @@ pub struct ModeState {
     pub queue_position: Option<u32>,
     /// O servidor local respondeu à última verificação.
     pub server_online: bool,
+    /// O servidor está recarregando o modelo (por exemplo, ampliando o contexto).
+    pub reloading: Option<Reloading>,
+}
+
+/// Recarga do modelo em andamento no servidor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reloading {
+    /// Modelo que está carregando.
+    pub model: String,
+    /// Degrau que está sendo carregado.
+    pub tier: Option<String>,
+    /// `cold`, `switch`, `grow` ou `retry-grow`.
+    pub reason: String,
 }
 
 /// Destino dos eventos de uma rodada. Devolve erro quando a UI já não escuta.
@@ -684,6 +1105,17 @@ pub trait Backend: Send + Sync + 'static {
     /// Apaga a conversa e as mensagens e fecha a sessão de agente dela, se houver (sem erro se
     /// ela já não existe).
     async fn conversation_delete(&self, id: String) -> Result<(), String>;
+    /// As escolhas guardadas do modelo, nos dois modos.
+    async fn model_prefs_get(&self, model: String) -> Result<PrefsView, String>;
+    /// Valida e guarda as escolhas do modelo num modo; devolve como ficaram e os avisos.
+    async fn model_prefs_save(
+        &self,
+        model: String,
+        mode: RunMode,
+        prefs: Prefs,
+    ) -> Result<PrefsSaved, String>;
+    /// Apaga as escolhas do modelo num modo (volta aos padrões do servidor).
+    async fn model_prefs_reset(&self, model: String, mode: RunMode) -> Result<PrefsSaved, String>;
     /// Avisos de inicialização (por exemplo, configuração inválida). Cada aviso sai uma vez só.
     async fn notices_take(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())

@@ -9,8 +9,8 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::backend::{
     AuditItem, Backend, ChatEvent, ChatRequest, ConversationDetail, ConversationSummary, EventSink,
-    MemoryDraft, MemoryGrantAnswer, MemoryNote, ModeState, ModelInfo, PermissionAnswer,
-    ProfileFact, ProjectDraft, ProjectNote, Settings,
+    MemoryDraft, MemoryGrantAnswer, MemoryNote, ModeState, ModelInfo, PermissionAnswer, Prefs,
+    PrefsSaved, PrefsView, ProfileFact, ProjectDraft, ProjectNote, RunMode, Settings,
 };
 
 /// Backend compartilhado, registrado com `Builder::manage`.
@@ -187,6 +187,36 @@ pub async fn conversation_delete(
     backend.conversation_delete(id).await
 }
 
+/// As escolhas guardadas de um modelo, nos dois modos.
+#[tauri::command]
+pub async fn model_prefs_get(
+    backend: State<'_, SharedBackend>,
+    model: String,
+) -> Result<PrefsView, String> {
+    backend.model_prefs_get(model).await
+}
+
+/// Valida e guarda as escolhas de um modelo num modo; devolve como ficaram e os avisos.
+#[tauri::command]
+pub async fn model_prefs_save(
+    backend: State<'_, SharedBackend>,
+    model: String,
+    mode: RunMode,
+    prefs: Prefs,
+) -> Result<PrefsSaved, String> {
+    backend.model_prefs_save(model, mode, prefs).await
+}
+
+/// Apaga as escolhas de um modelo num modo.
+#[tauri::command]
+pub async fn model_prefs_reset(
+    backend: State<'_, SharedBackend>,
+    model: String,
+    mode: RunMode,
+) -> Result<PrefsSaved, String> {
+    backend.model_prefs_reset(model, mode).await
+}
+
 /// Avisos de inicialização, entregues uma vez.
 #[tauri::command]
 pub async fn notices_take(backend: State<'_, SharedBackend>) -> Result<Vec<String>, String> {
@@ -240,6 +270,9 @@ mod tests {
             "conversation_get",
             "conversation_rename",
             "conversation_delete",
+            "model_prefs_get",
+            "model_prefs_save",
+            "model_prefs_reset",
         ] {
             let allow = format!("\"allow-{}\"", name.replace('_', "-"));
             assert!(capability.contains(&allow), "{allow} falta no capability");

@@ -17,7 +17,7 @@ use crate::claude_user::{self, ClaudeUserConfig};
 use crate::opencode::{self, ProviderModel};
 
 /// Para onde o motor manda as chamadas de modelo.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ModelEndpoint {
     /// URL OpenAI-compatível terminada em `/v1` (OpenCode, Codex, Hermes).
     pub openai_base_url: String,
@@ -29,6 +29,14 @@ pub struct ModelEndpoint {
     pub output_tokens: u64,
     /// Esforço de raciocínio (`low`, `medium` ou `high`). `None` não manda nada.
     pub effort: Option<String>,
+    /// Cabeçalhos extras em toda chamada de modelo (`X-CIA-Context`, `X-CIA-Sampling`).
+    /// Veja `docs/CONTRATO-PERFIS.md`. Os valores nunca vão para log.
+    pub extra_headers: Vec<(String, String)>,
+    /// Onde o motor deve compactar o histórico (o `compact_threshold_tokens` do degrau).
+    pub compact_tokens: Option<u64>,
+    /// Orçamento de raciocínio para motores que o aceitam (Claude: `MAX_THINKING_TOKENS`).
+    /// `Some(0)` desliga o raciocínio; `None` não manda nada.
+    pub thinking_budget: Option<u64>,
 }
 
 /// `settings.json` do Claude isolado: modo de permissão Manual ("sempre perguntar").
@@ -40,8 +48,105 @@ pub const CODEX_PROVIDER_ID: &str = "ia-sh-2";
 
 /// Cabeçalho que o edge usa para saber quem está chamando (o mesmo do `edge-client`).
 pub const CLIENT_HEADER: &str = "X-CIA-Client";
-/// Rótulo do app nesse cabeçalho.
-pub const CLIENT_LABEL: &str = "ia-sh-2";
+/// Rótulo do app nesse cabeçalho (o `clientCentralApp` que o servidor conhece).
+pub const CLIENT_LABEL: &str = "ia-sh";
+
+/// Nome do cabeçalho de amostragem. O valor nunca vai para log (veja [`crate::acp::redact`]).
+pub const SAMPLING_HEADER: &str = "X-CIA-Sampling";
+
+/// Um nome de cabeçalho HTTP válido (`token` da RFC 9110).
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// Um valor seguro de embutir numa linha de env ou numa string TOML: só ASCII visível,
+/// espaço e tabulação (nada de quebra de linha).
+fn valid_header_value(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b == b'\t' || (0x20..0x7f).contains(&b))
+}
+
+/// Confere os cabeçalhos extras do endpoint. O erro cita só o nome, nunca o valor.
+pub fn validate_headers(endpoint: &ModelEndpoint) -> anyhow::Result<()> {
+    for (name, value) in &endpoint.extra_headers {
+        if !valid_header_name(name) {
+            anyhow::bail!("nome de cabeçalho inválido: {name:?}");
+        }
+        if !valid_header_value(value) {
+            anyhow::bail!(
+                "o cabeçalho {name} tem um valor inválido (só ASCII visível, em uma linha)"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Todos os cabeçalhos que o motor manda em cada chamada de modelo: o rótulo do app
+/// (`X-CIA-Client`, que o app fixa) e depois os `extra_headers`. Os inválidos e as repetições
+/// do rótulo são descartados (o [`validate_headers`] recusa os inválidos antes).
+pub fn model_headers(endpoint: &ModelEndpoint) -> Vec<(String, String)> {
+    let mut headers = vec![(CLIENT_HEADER.to_owned(), CLIENT_LABEL.to_owned())];
+    for (name, value) in &endpoint.extra_headers {
+        if valid_header_name(name)
+            && valid_header_value(value)
+            && !name.eq_ignore_ascii_case(CLIENT_HEADER)
+        {
+            headers.push((name.clone(), value.clone()));
+        }
+    }
+    headers
+}
+
+/// Escapa uma string TOML básica (a que vai entre aspas duplas).
+fn toml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A tabela inline TOML do `http_headers` do provedor do Codex.
+fn toml_http_headers(headers: &[(String, String)]) -> String {
+    let pairs: Vec<String> = headers
+        .iter()
+        .map(|(k, v)| format!("\"{}\" = \"{}\"", toml_escape(k), toml_escape(v)))
+        .collect();
+    format!("{{ {} }}", pairs.join(", "))
+}
+
+/// Piso do `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (abaixo dele o Claude usa 100k).
+const CLAUDE_COMPACT_WINDOW_FLOOR: u64 = 100_000;
+/// Folga fixa que o Claude subtrai da janela antes de disparar a compactação.
+const CLAUDE_COMPACT_BUFFER: u64 = 13_000;
+/// Teto da reserva de saída que o Claude subtrai da janela.
+const CLAUDE_OUTPUT_RESERVE_MAX: u64 = 20_000;
+
+/// Valor de `CLAUDE_CODE_AUTO_COMPACT_WINDOW` que faz o Claude compactar em `compact` tokens.
+///
+/// A variável é um tamanho de janela, não um limiar: o Claude dispara a compactação em
+/// `janela - min(saída, 20000) - 13000`, com a janela limitada ao piso de 100k e à janela do
+/// modelo. Por isso o valor é `compact + reserva de saída + 13000`. Devolve `None` quando a
+/// variável não teria efeito (valor abaixo do piso, ou na janela do modelo ou além dela):
+/// nesses degraus a janela do modelo (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`) é quem manda.
+pub fn claude_compact_window(compact: u64, context: u64, output: u64) -> Option<u64> {
+    let window = compact + output.min(CLAUDE_OUTPUT_RESERVE_MAX) + CLAUDE_COMPACT_BUFFER;
+    (window >= CLAUDE_COMPACT_WINDOW_FLOOR && window < context).then_some(window)
+}
 
 pub fn codex_config_toml(endpoint: &ModelEndpoint, cwd: &Path) -> String {
     let cwd = cwd.to_string_lossy();
@@ -56,15 +161,14 @@ approval_policy = "on-request"
 sandbox_mode = "read-only"
 approvals_reviewer = "user"
 model_context_window = {context}
-model_max_output_tokens = {output}
-model_reasoning_effort = "{effort}"
+{compact}model_reasoning_effort = "{effort}"
 
 [model_providers.{provider}]
 name = "IA_SH_2"
 base_url = "{base}"
 env_key = "{key_env}"
 wire_api = "responses"
-http_headers = {{ "{header}" = "{label}" }}
+http_headers = {headers}
 
 [projects.'{cwd}']
 trust_level = "trusted"
@@ -72,11 +176,13 @@ trust_level = "trusted"
         model = endpoint.model_id,
         provider = CODEX_PROVIDER_ID,
         context = endpoint.context_tokens,
-        output = endpoint.output_tokens,
+        compact = endpoint
+            .compact_tokens
+            .map(|t| format!("model_auto_compact_token_limit = {t}\n"))
+            .unwrap_or_default(),
         base = endpoint.openai_base_url,
         key_env = CODEX_KEY_ENV,
-        header = CLIENT_HEADER,
-        label = CLIENT_LABEL,
+        headers = toml_http_headers(&model_headers(endpoint)),
     )
 }
 
@@ -119,6 +225,7 @@ pub fn isolated_command_with(
             kind.enable_var()
         );
     }
+    validate_headers(endpoint)?;
     let mut command = launch_command(kind, tools_dir)
         .with_context(|| format!("motor {} não instalado", kind.id()))?;
     match kind {
@@ -131,6 +238,8 @@ pub fn isolated_command_with(
                 context_tokens: endpoint.context_tokens,
                 output_tokens: endpoint.output_tokens,
                 effort: endpoint.effort.clone(),
+                extra_headers: endpoint.extra_headers.clone(),
+                compact_tokens: endpoint.compact_tokens,
             };
             let home = home.join("opencode");
             std::fs::create_dir_all(&home)?;
@@ -155,10 +264,37 @@ pub fn isolated_command_with(
                 endpoint.anthropic_base_url.clone(),
             );
             env.insert("ANTHROPIC_API_KEY".into(), endpoint.api_key.clone());
+            // O SDK divide a variável em `\r?\n` e separa nome e valor no primeiro `:`.
             env.insert(
                 "ANTHROPIC_CUSTOM_HEADERS".into(),
-                format!("{CLIENT_HEADER}: {CLIENT_LABEL}"),
+                model_headers(endpoint)
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {v}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
             );
+            // O modelo local é desconhecido do Claude: a janela vem destas variáveis.
+            if endpoint.context_tokens > 0 {
+                env.insert(
+                    "CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(),
+                    endpoint.context_tokens.to_string(),
+                );
+            }
+            if endpoint.output_tokens > 0 {
+                env.insert(
+                    "CLAUDE_CODE_MAX_OUTPUT_TOKENS".into(),
+                    endpoint.output_tokens.to_string(),
+                );
+            }
+            if let Some(compact) = endpoint.compact_tokens
+                && let Some(window) =
+                    claude_compact_window(compact, endpoint.context_tokens, endpoint.output_tokens)
+            {
+                env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), window.to_string());
+            }
+            if let Some(budget) = endpoint.thinking_budget {
+                env.insert("MAX_THINKING_TOKENS".into(), budget.to_string());
+            }
             if let Some(effort) = &endpoint.effort {
                 env.insert("CLAUDE_CODE_EFFORT_LEVEL".into(), effort.clone());
             }
@@ -218,6 +354,7 @@ mod tests {
             context_tokens: 1000,
             output_tokens: 100,
             effort: None,
+            ..Default::default()
         }
     }
 
@@ -241,7 +378,7 @@ mod tests {
     fn codex_toml_leva_o_esforco_e_o_rotulo() {
         let toml = codex_config_toml(&with_effort("high"), Path::new(r"C:\ws"));
         assert!(toml.contains("model_reasoning_effort = \"high\"\n"));
-        assert!(toml.contains("http_headers = { \"X-CIA-Client\" = \"ia-sh-2\" }"));
+        assert!(toml.contains("http_headers = { \"X-CIA-Client\" = \"ia-sh\" }"));
         // A chave de topo vem antes de qualquer tabela, senão o TOML a atribuiria à tabela.
         assert!(
             toml.find("model_reasoning_effort").unwrap() < toml.find("[model_providers").unwrap()
@@ -252,6 +389,171 @@ mod tests {
     fn codex_toml_sem_esforco_pede_none() {
         let toml = codex_config_toml(&endpoint(), Path::new(r"C:\ws"));
         assert!(toml.contains("model_reasoning_effort = \"none\"\n"));
+    }
+
+    fn profiled() -> ModelEndpoint {
+        ModelEndpoint {
+            context_tokens: 131_072,
+            output_tokens: 8_192,
+            compact_tokens: Some(114_688),
+            extra_headers: vec![
+                ("X-CIA-Context".into(), "128k".into()),
+                (
+                    "X-CIA-Sampling".into(),
+                    "v=1, mode=agent, apply=override, temperature=0.6, top_k=20".into(),
+                ),
+            ],
+            ..endpoint()
+        }
+    }
+
+    #[test]
+    fn rotulo_do_app_e_o_que_o_servidor_conhece() {
+        assert_eq!(CLIENT_LABEL, "ia-sh");
+    }
+
+    #[test]
+    fn codex_toml_leva_cabecalhos_janela_e_limiar() {
+        let toml = codex_config_toml(&profiled(), Path::new(r"C:\ws"));
+        let parsed: toml::Table = toml.parse().expect("TOML válido");
+        assert_eq!(parsed["model_context_window"].as_integer(), Some(131_072));
+        assert_eq!(
+            parsed["model_auto_compact_token_limit"].as_integer(),
+            Some(114_688)
+        );
+        // A saída máxima não é lida pelo Codex: a chave não é mais escrita.
+        assert!(!toml.contains("model_max_output_tokens"));
+        let headers = parsed["model_providers"][CODEX_PROVIDER_ID]["http_headers"]
+            .as_table()
+            .unwrap();
+        assert_eq!(headers["X-CIA-Client"].as_str(), Some("ia-sh"));
+        assert_eq!(headers["X-CIA-Context"].as_str(), Some("128k"));
+        assert_eq!(
+            headers["X-CIA-Sampling"].as_str(),
+            Some("v=1, mode=agent, apply=override, temperature=0.6, top_k=20")
+        );
+        // As chaves de topo vêm antes da primeira tabela.
+        assert!(
+            toml.find("model_auto_compact_token_limit").unwrap()
+                < toml.find("[model_providers").unwrap()
+        );
+    }
+
+    #[test]
+    fn codex_toml_sem_limiar_nao_escreve_a_chave() {
+        let toml = codex_config_toml(&endpoint(), Path::new(r"C:\ws"));
+        assert!(!toml.contains("model_auto_compact_token_limit"));
+    }
+
+    #[test]
+    fn codex_toml_escapa_aspas_virgulas_e_barras() {
+        let value = "a\"b, c=\\d\te";
+        let ep = ModelEndpoint {
+            extra_headers: vec![("X-Teste".into(), value.into())],
+            ..endpoint()
+        };
+        let toml = codex_config_toml(&ep, Path::new(r"C:\ws"));
+        let parsed: toml::Table = toml.parse().expect("TOML válido");
+        let headers = parsed["model_providers"][CODEX_PROVIDER_ID]["http_headers"]
+            .as_table()
+            .unwrap();
+        assert_eq!(headers["X-Teste"].as_str(), Some(value));
+        assert_eq!(headers.len(), 2);
+    }
+
+    #[test]
+    fn extra_com_o_nome_do_rotulo_nao_o_substitui() {
+        let ep = ModelEndpoint {
+            extra_headers: vec![("x-cia-client".into(), "outro".into())],
+            ..endpoint()
+        };
+        assert_eq!(
+            model_headers(&ep),
+            vec![(CLIENT_HEADER.to_owned(), CLIENT_LABEL.to_owned())]
+        );
+    }
+
+    #[test]
+    fn cabecalho_invalido_e_recusado_sem_citar_o_valor() {
+        for (name, value) in [
+            ("X-A", "linha1\nX-B: injetado"),
+            ("X-A", "nao-ascii-\u{e9}-injetado"),
+            ("X A", "injetado"),
+            ("", "injetado"),
+            ("X-A:", "injetado"),
+        ] {
+            let ep = ModelEndpoint {
+                extra_headers: vec![(name.into(), value.into())],
+                ..endpoint()
+            };
+            let err = validate_headers(&ep).unwrap_err().to_string();
+            assert!(!err.contains("injetado"), "o erro vazou o valor: {err}");
+        }
+        assert!(validate_headers(&profiled()).is_ok());
+    }
+
+    #[test]
+    fn janela_de_compactacao_do_claude_e_um_tamanho_de_janela() {
+        // 256k: compacta em 224k => janela = 224k + 8192 + 13000.
+        assert_eq!(
+            claude_compact_window(229_376, 262_144, 8_192),
+            Some(229_376 + 8_192 + 13_000)
+        );
+        // A reserva de saída tem teto de 20k.
+        assert_eq!(
+            claude_compact_window(200_000, 1_048_576, 65_536),
+            Some(233_000)
+        );
+        // Abaixo do piso de 100k, ou na janela do modelo ou além: a variável não ajuda.
+        assert_eq!(claude_compact_window(24_576, 32_768, 8_192), None);
+        assert_eq!(claude_compact_window(53_248, 65_536, 8_192), None);
+        assert_eq!(claude_compact_window(114_688, 131_072, 8_192), None);
+    }
+
+    /// Variáveis que `isolated_command` põe no Claude, sem lançar nada.
+    fn claude_env(endpoint: &ModelEndpoint) -> Option<std::collections::BTreeMap<String, String>> {
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tools");
+        crate::catalog::launch_command(EngineKind::Claude, &tools)?;
+        let tmp = tempfile::tempdir().unwrap();
+        let cmd =
+            isolated_command(EngineKind::Claude, &tools, tmp.path(), tmp.path(), endpoint).unwrap();
+        Some(cmd.env)
+    }
+
+    #[test]
+    fn claude_env_leva_cabecalhos_janela_saida_e_raciocinio() {
+        let Some(env) = claude_env(&ModelEndpoint {
+            context_tokens: 262_144,
+            output_tokens: 8_192,
+            compact_tokens: Some(229_376),
+            thinking_budget: Some(0),
+            effort: Some("medium".into()),
+            ..profiled()
+        }) else {
+            eprintln!("claude-agent-acp não instalado: teste pulado");
+            return;
+        };
+        assert_eq!(
+            env["ANTHROPIC_CUSTOM_HEADERS"],
+            "X-CIA-Client: ia-sh\nX-CIA-Context: 128k\nX-CIA-Sampling: v=1, mode=agent, apply=override, temperature=0.6, top_k=20"
+        );
+        assert_eq!(env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "262144");
+        assert_eq!(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "8192");
+        assert_eq!(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "250568");
+        assert_eq!(env["MAX_THINKING_TOKENS"], "0");
+        assert_eq!(env["CLAUDE_CODE_EFFORT_LEVEL"], "medium");
+    }
+
+    #[test]
+    fn claude_env_sem_perfil_so_leva_o_rotulo() {
+        let Some(env) = claude_env(&endpoint()) else {
+            eprintln!("claude-agent-acp não instalado: teste pulado");
+            return;
+        };
+        assert_eq!(env["ANTHROPIC_CUSTOM_HEADERS"], "X-CIA-Client: ia-sh");
+        assert!(!env.contains_key("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
+        assert!(!env.contains_key("MAX_THINKING_TOKENS"));
+        assert!(!env.contains_key("CLAUDE_CODE_EFFORT_LEVEL"));
     }
 
     #[test]

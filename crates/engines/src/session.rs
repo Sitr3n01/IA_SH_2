@@ -35,7 +35,9 @@ use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, LineDirection};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::acp::{AcpCommand, EngineEvent, EventSink, STDERR_TAIL, TRACE_LINE_MAX, trace_enabled};
+use crate::acp::{
+    AcpCommand, EngineEvent, EventSink, STDERR_TAIL, TRACE_LINE_MAX, redact, trace_enabled,
+};
 
 /// Resposta do usuário a um pedido de permissão.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,12 +175,12 @@ impl AgentSession {
         )
         .with_debug(move |line, direction| {
             if trace {
-                let shown: String = line.chars().take(TRACE_LINE_MAX).collect();
+                let shown: String = redact(line).chars().take(TRACE_LINE_MAX).collect();
                 eprintln!("[acp {direction:?}] {shown}");
             }
             if direction == LineDirection::Stderr {
                 let mut lines = stderr_sink.lock().expect("stderr lock");
-                lines.push(line.to_string());
+                lines.push(redact(line).into_owned());
                 let excess = lines.len().saturating_sub(STDERR_TAIL);
                 lines.drain(..excess);
             }

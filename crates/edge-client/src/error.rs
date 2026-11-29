@@ -21,6 +21,16 @@ pub enum EdgeError {
     /// Outro 4xx: o pedido foi recusado.
     #[error("O servidor local recusou o pedido ({status}): {body}")]
     Rejected { status: u16, body: String },
+    /// 400: o prompt não cabe no contexto. Quem recebe apara o histórico (chat) ou compacta (motores).
+    #[error("{}", overflow_text(*.n_prompt, *.n_ctx, .tier.as_deref()))]
+    ContextOverflow {
+        /// Tokens do prompt, como o servidor contou.
+        n_prompt: u64,
+        /// Janela que atendeu o pedido.
+        n_ctx: u64,
+        /// Degrau que atendeu (ausente no formato Anthropic).
+        tier: Option<String>,
+    },
     /// Resposta que não segue o formato esperado.
     #[error("Resposta inesperada do servidor local: {0}")]
     Protocol(String),
@@ -37,6 +47,49 @@ fn busy_text(retry_after_s: Option<u64>) -> String {
         Some(s) => format!("O servidor local está ocupado. Tente de novo em {s} s."),
         None => "O servidor local está ocupado. Tente de novo em instantes.".into(),
     }
+}
+
+fn overflow_text(n_prompt: u64, n_ctx: u64, tier: Option<&str>) -> String {
+    let window = match tier {
+        Some(t) => format!("o degrau {t} aceita {n_ctx}"),
+        None => format!("a janela aceita {n_ctx}"),
+    };
+    format!(
+        "O prompt tem {n_prompt} tokens, mas {window}. Apare o histórico ou escolha um contexto maior."
+    )
+}
+
+/// Reconhece o estouro de contexto num corpo de erro, nos dois formatos do contrato:
+/// OpenAI (`error.code = context_length_exceeded`, com os números) e Anthropic
+/// (`prompt is too long: N tokens > M maximum`).
+pub fn parse_context_overflow(body: &str) -> Option<EdgeError> {
+    let v = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    context_overflow_in(&v)
+}
+
+/// Como [`parse_context_overflow`], sobre um JSON já lido (`{"error": {...}}`).
+pub(crate) fn context_overflow_in(v: &serde_json::Value) -> Option<EdgeError> {
+    let err = v.get("error")?;
+    let message = err.get("message").and_then(|m| m.as_str()).unwrap_or("");
+    let is_openai = err.get("code").and_then(|c| c.as_str()) == Some("context_length_exceeded");
+    if is_openai {
+        let n = |k: &str| err.get(k).and_then(|x| x.as_u64());
+        if let (Some(n_prompt), Some(n_ctx)) = (n("n_prompt_tokens"), n("n_ctx")) {
+            return Some(EdgeError::ContextOverflow {
+                n_prompt,
+                n_ctx,
+                tier: err.get("tier").and_then(|t| t.as_str()).map(str::to_owned),
+            });
+        }
+    }
+    let rest = message.strip_prefix("prompt is too long:")?;
+    let (n_prompt, rest) = rest.trim_start().split_once(" tokens >")?;
+    let n_ctx = rest.split_whitespace().next()?;
+    Some(EdgeError::ContextOverflow {
+        n_prompt: n_prompt.trim().parse().ok()?,
+        n_ctx: n_ctx.parse().ok()?,
+        tier: None,
+    })
 }
 
 impl From<reqwest::Error> for EdgeError {

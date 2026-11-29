@@ -145,7 +145,7 @@ async fn toda_requisicao_leva_o_rotulo_do_cliente() {
     assert!(recorded.len() >= 2, "{recorded:?}");
     for r in recorded {
         let label = r.headers.iter().find(|(k, _)| k == "x-cia-client");
-        assert_eq!(label.map(|(_, v)| v.as_str()), Some("ia-sh-2"), "{r:?}");
+        assert_eq!(label.map(|(_, v)| v.as_str()), Some("ia-sh"), "{r:?}");
     }
 }
 
@@ -229,4 +229,353 @@ async fn status_livre_e_ocupado() {
         st.busy_reason().unwrap(),
         "O servidor local está ocupado com Claude Local (modelo qwen), com 1 na fila (o mais antigo espera 5 s)."
     );
+}
+
+// ---------------------------------------------------------------- perfis (contrato v1)
+
+use edge_client::parse_context_overflow;
+use mock_llm::{ContextHeaders, ContextLimit, MockReloading};
+use serde_json::{Value, json};
+
+fn header_of(r: &mock_llm::Recorded, name: &str) -> Option<String> {
+    r.headers
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+}
+
+fn last_chat(s: &MockServer) -> mock_llm::Recorded {
+    s.recorded()
+        .into_iter()
+        .rfind(|r| r.path == "/v1/chat/completions")
+        .unwrap()
+}
+
+#[tokio::test]
+async fn bloco_cia_completo_e_tipado() {
+    let s = server().await;
+    s.set_models(vec![MockModel {
+        id: "qwen".into(),
+        context_length: Some(131072),
+    }]);
+    s.set_model_cia(
+        "qwen",
+        Some(mock_llm::example_cia(&[
+            ("32k", 32768),
+            ("64k", 65536),
+            ("128k", 131072),
+        ])),
+    );
+    let m = client(&s).list_models().await.unwrap().remove(0);
+    let cia = m.cia.clone().expect("bloco cia");
+    assert_eq!((cia.v, cia.weight_class.as_deref()), (1, Some("heavy")));
+    assert_eq!(cia.context.default, "auto");
+    assert_eq!(cia.context.auto_ceiling.as_deref(), Some("128k"));
+    let t = cia.context.tier("64k").unwrap();
+    assert_eq!((t.tokens, t.max_output_tokens), (65536, 8192));
+    assert_eq!(t.compact_threshold_tokens, 49152);
+    assert!(!t.experimental && t.admissible);
+    assert_eq!(cia.context.auto_ceiling_tier().unwrap().tokens, 131072);
+    assert!(cia.reasoning.qualified && cia.reasoning.thinking_toggle);
+    assert_eq!(cia.reasoning.effort_levels, ["low", "medium", "xhigh"]);
+    let agent = cia.modes.agent.unwrap();
+    assert_eq!(agent.thinking.as_deref(), Some("on"));
+    assert_eq!(agent.effort.default.as_deref(), Some("medium"));
+    assert_eq!(agent.effort.experimental, ["xhigh"]);
+    assert_eq!(agent.set.as_deref(), Some("thinking"));
+    assert_eq!(agent.sampling.temperature, Some(1.0));
+    assert_eq!(agent.sampling.top_k, Some(20));
+    assert_eq!(agent.set_when_thinking_off.as_deref(), Some("instruct"));
+    let off = agent.sampling_when_thinking_off.unwrap();
+    assert_eq!((off.top_p, off.presence_penalty), (Some(0.8), Some(1.5)));
+    assert_eq!(agent.max_tokens, Some(8192));
+    assert!(cia.modes.chat.is_some());
+    assert_eq!(m.context_tiers().len(), 3);
+}
+
+#[tokio::test]
+async fn sem_cia_o_modelo_vira_um_degrau_fixo() {
+    let s = server().await;
+    s.set_models(vec![MockModel {
+        id: "velho".into(),
+        context_length: Some(65536),
+    }]);
+    let m = client(&s).list_models().await.unwrap().remove(0);
+    assert_eq!(m.cia, None);
+    let t = m.fixed_tier().unwrap();
+    assert_eq!((t.name.as_str(), t.tokens), ("64k", 65536));
+    assert_eq!(
+        (t.max_output_tokens, t.compact_threshold_tokens),
+        (8192, 52428)
+    );
+    assert!(!t.experimental && t.admissible);
+    assert_eq!(m.context_tiers(), vec![t]);
+    // Sem janela informada não há degrau.
+    let sem = edge_client::ModelInfo {
+        context_length: None,
+        ..m
+    };
+    assert_eq!(sem.fixed_tier(), None);
+    assert!(sem.context_tiers().is_empty());
+}
+
+#[tokio::test]
+async fn cabecalhos_de_contexto_e_amostragem_saem_na_requisicao() {
+    let s = server().await;
+    let line = "v=1, mode=agent, apply=override, effort=medium, temperature=0.6, top_k=20";
+    let req = ChatRequest {
+        context: Some("64k".into()),
+        sampling_header: Some(line.into()),
+        ..request()
+    };
+    let _ = client(&s).chat_stream(req).collect::<Vec<_>>().await;
+    let r = last_chat(&s);
+    assert_eq!(header_of(&r, "x-cia-context").as_deref(), Some("64k"));
+    assert_eq!(header_of(&r, "x-cia-sampling").as_deref(), Some(line));
+    // Sem os campos, nenhum dos dois cabeçalhos sai.
+    let _ = client(&s).chat_stream(request()).collect::<Vec<_>>().await;
+    let r = last_chat(&s);
+    assert_eq!(header_of(&r, "x-cia-context"), None);
+    assert_eq!(header_of(&r, "x-cia-sampling"), None);
+    // Valor impossível de enviar: erro sem repetir o conteúdo.
+    let bad = ChatRequest {
+        sampling_header: Some("v=1\nsegredo".into()),
+        ..request()
+    };
+    let err = client(&s)
+        .chat_stream(bad)
+        .next()
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err, EdgeError::Protocol(_)));
+    assert!(!err.to_string().contains("segredo"));
+}
+
+#[tokio::test]
+async fn evento_de_contexto_vem_primeiro_no_stream() {
+    let s = server().await;
+    s.set_context_headers(Some(ContextHeaders {
+        tier: "64k".into(),
+        window: 65536,
+        event: "grow".into(),
+    }));
+    let events: Vec<_> = client(&s)
+        .chat_stream(request())
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        events[0],
+        ChatEvent::Context {
+            tier: Some("64k".into()),
+            window: Some(65536),
+            event: Some("grow".into())
+        }
+    );
+    assert!(matches!(events.last().unwrap(), ChatEvent::Done { .. }));
+    // Sem cabeçalhos do servidor, o evento não existe.
+    s.set_context_headers(None);
+    let events = client(&s).chat_stream(request()).collect::<Vec<_>>().await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Ok(ChatEvent::Context { .. })))
+    );
+}
+
+async fn post_raw(s: &MockServer, path: &str, body: Value) -> (u16, String) {
+    let resp = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}{path}", s.root_url()))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    (resp.status().as_u16(), resp.text().await.unwrap())
+}
+
+fn big_prompt() -> String {
+    "x".repeat(3000)
+}
+
+#[tokio::test]
+async fn estouro_no_chat_em_stream_vira_context_overflow() {
+    let s = server().await;
+    s.set_context_limit(Some(ContextLimit {
+        n_ctx: 512,
+        tier: Some("64k".into()),
+    }));
+    let mut req = request();
+    req.messages[0].content = big_prompt();
+    let err = client(&s)
+        .chat_stream(req)
+        .next()
+        .await
+        .unwrap()
+        .unwrap_err();
+    let EdgeError::ContextOverflow {
+        n_prompt,
+        n_ctx,
+        tier,
+    } = &err
+    else {
+        panic!("esperava ContextOverflow, veio {err:?}");
+    };
+    assert!(*n_prompt > *n_ctx);
+    assert_eq!((*n_ctx, tier.as_deref()), (512, Some("64k")));
+    let text = err.to_string();
+    assert!(
+        text.contains("degrau 64k") && text.contains("Apare o histórico"),
+        "{text}"
+    );
+    // Dentro do limite, passa.
+    let ok = client(&s).chat_stream(request()).collect::<Vec<_>>().await;
+    assert!(matches!(ok.last().unwrap(), Ok(ChatEvent::Done { .. })));
+}
+
+#[tokio::test]
+async fn estouro_nas_tres_rotas_sem_stream_e_com_stream() {
+    let s = server().await;
+    s.set_context_limit(Some(ContextLimit {
+        n_ctx: 512,
+        tier: Some("32k".into()),
+    }));
+    let text = big_prompt();
+    for stream in [false, true] {
+        let (status, body) = post_raw(
+            &s,
+            "/v1/chat/completions",
+            json!({ "model": "m", "stream": stream,
+                    "messages": [{ "role": "user", "content": text }] }),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["error"]["code"], "context_length_exceeded");
+        assert!(matches!(
+            parse_context_overflow(&body),
+            Some(EdgeError::ContextOverflow { n_ctx: 512, tier: Some(t), .. }) if t == "32k"
+        ));
+
+        let (status, body) = post_raw(
+            &s,
+            "/v1/responses",
+            json!({ "model": "m", "stream": stream,
+                    "input": [{ "role": "user", "content": text }] }),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(matches!(
+            parse_context_overflow(&body),
+            Some(EdgeError::ContextOverflow { n_ctx: 512, .. })
+        ));
+
+        let (status, body) = post_raw(
+            &s,
+            "/v1/messages",
+            json!({ "model": "m", "stream": stream, "max_tokens": 8,
+                    "messages": [{ "role": "user", "content": text }] }),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["type"], "error");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("prompt is too long: ")
+        );
+        match parse_context_overflow(&body) {
+            Some(EdgeError::ContextOverflow {
+                n_prompt,
+                n_ctx: 512,
+                tier: None,
+            }) => assert!(n_prompt > 512),
+            other => panic!("esperava ContextOverflow Anthropic, veio {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn estouro_so_reconhece_os_formatos_do_contrato() {
+    assert!(parse_context_overflow("nao e json").is_none());
+    assert!(parse_context_overflow(r#"{"error":{"code":"queue_full","message":"x"}}"#).is_none());
+    // O código sem os números não basta.
+    assert!(
+        parse_context_overflow(r#"{"error":{"code":"context_length_exceeded","message":"x"}}"#)
+            .is_none()
+    );
+    let ok = parse_context_overflow(
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 70210 tokens > 65536 maximum"}}"#,
+    );
+    assert!(matches!(
+        ok,
+        Some(EdgeError::ContextOverflow {
+            n_prompt: 70210,
+            n_ctx: 65536,
+            tier: None
+        })
+    ));
+}
+
+#[tokio::test]
+async fn status_traz_degrau_carregado_e_recarga() {
+    let s = server().await;
+    let c = client(&s);
+    let st = c.status().await.unwrap();
+    assert!(st.models.is_empty() && st.gate.reloading.is_none());
+    s.set_loaded_tier("qwen", Some("64k"));
+    s.set_loaded_tier("gemma", None);
+    s.set_reloading(Some(MockReloading {
+        model: "qwen".into(),
+        tier: "128k".into(),
+        reason: "grow".into(),
+        since_ms: 1200,
+    }));
+    let st = c.status().await.unwrap();
+    assert_eq!(st.loaded_tier("qwen"), Some("64k"));
+    assert_eq!(st.loaded_tier("gemma"), None);
+    let r = st.gate.reloading.unwrap();
+    assert_eq!(
+        (
+            r.model.as_str(),
+            r.tier.as_str(),
+            r.reason.as_str(),
+            r.since_ms
+        ),
+        ("qwen", "128k", "grow", 1200)
+    );
+    s.set_reloading(None);
+    assert!(c.status().await.unwrap().gate.reloading.is_none());
+}
+
+#[tokio::test]
+async fn mock_sem_configuracao_nao_muda() {
+    let s = server().await;
+    let c = client(&s);
+    let m = c.list_models().await.unwrap().remove(0);
+    assert_eq!(m.cia, None);
+    let events: Vec<_> = c.chat_stream(request()).collect().await;
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, Ok(ChatEvent::Context { .. })))
+    );
+    let (status, body) = post_raw(
+        &s,
+        "/v1/chat/completions",
+        json!({ "model": "m", "messages": [{ "role": "user", "content": big_prompt() }] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let st = c.status().await.unwrap();
+    assert!(st.models.is_empty() && st.raw.get("models").is_none());
+    assert!(st.raw["gate"].get("reloading").is_none());
 }

@@ -16,6 +16,7 @@
 <script src="painel.js" defer></script>
 <script src="configuracoes.js" defer></script>
 <script src="api.js" defer></script>
+<script src="perfis.js" defer></script>
 <script src="ligacao.js" defer></script>
 <script src="memoria.js" defer></script>
 <script src="conversas.js" defer></script>
@@ -82,6 +83,7 @@
   <main id="main" class="app-main" tabindex="-1">
     <header class="app-top">
       <div class="top-heading"><button class="pg-icon-btn" id="open-nav" aria-label="Abrir barra lateral" aria-expanded="false" aria-controls="sidebar"><svg class="pg-icon" aria-hidden="true"><use href="#i-panel"/></svg></button><div class="top-titles"><span id="page-title">Nova conversa</span></div></div>
+      <span class="pg-status" id="context-pill" role="status" hidden><span class="pg-status__dot" aria-hidden="true"></span><span id="context-pill-text"></span></span>
       <span class="pg-status" id="server-pill" role="status" hidden><span class="pg-status__dot" aria-hidden="true"></span><span id="server-pill-text"></span></span>
 
     </header>
@@ -227,13 +229,17 @@
   <div class="composer-menu__heading" role="presentation">Modelo</div>
   <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-model-option="Qwen 3.8" tabindex="-1"><span>Qwen 3.8<small>Modelo local</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
   <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-model-option="Inkling 2 Mini" tabindex="-1"><span>Inkling 2 Mini<small>Modelo local</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option submenu-trigger composer-menu__group-start" id="model-effort" role="menuitem" popovertarget="effort-menu" aria-haspopup="menu" aria-controls="effort-menu" aria-expanded="false" aria-label="Esforço: Médio" tabindex="-1"><span>Esforço</span><span class="submenu-value"><span id="effort-name">Médio</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>
+  <button type="button" class="composer-menu__option submenu-trigger composer-menu__group-start" id="model-context" role="menuitem" popovertarget="context-menu" aria-haspopup="menu" aria-controls="context-menu" aria-expanded="false" aria-label="Contexto: Automático" tabindex="-1" hidden><span>Contexto</span><span class="submenu-value"><span id="context-name">Automático</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>
+  <div id="context-menu" class="composer-menu effort-submenu" popover="auto" role="menu" aria-label="Contexto do modelo">
+    <button type="button" class="composer-menu__option submenu-back" role="menuitem" data-context-back tabindex="-1"><span>Voltar aos modelos</span></button>
+    <div class="composer-menu__heading" role="presentation">Contexto</div>
+    <div id="context-options" role="none"></div>
+  </div>
+  <button type="button" class="composer-menu__option submenu-trigger" id="model-effort" role="menuitem" popovertarget="effort-menu" aria-haspopup="menu" aria-controls="effort-menu" aria-expanded="false" aria-label="Esforço: Baixo" tabindex="-1" hidden><span>Esforço</span><span class="submenu-value"><span id="effort-name">Baixo</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>
   <div id="effort-menu" class="composer-menu effort-submenu" popover="auto" role="menu" aria-label="Esforço de raciocínio">
     <button type="button" class="composer-menu__option submenu-back" role="menuitem" data-effort-back tabindex="-1"><span>Voltar aos modelos</span></button>
     <div class="composer-menu__heading" role="presentation">Esforço de raciocínio</div>
-    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-effort-option="low" tabindex="-1"><span>Baixo<small>Para perguntas mais diretas.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-effort-option="medium" tabindex="-1"><span>Médio<small>Equilíbrio entre rapidez e profundidade.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-effort-option="high" tabindex="-1"><span>Alto<small>Para explorar questões mais complexas.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+    <div id="effort-options" role="none"></div>
   </div>
 </div>
 <div id="resources-menu" class="composer-menu resources-menu" popover="auto" role="menu" aria-label="Arquivos e recursos">
@@ -309,6 +315,25 @@
         </section>
         <section class="settings-panel" id="settings-ambiente" data-settings-panel="ambiente" aria-label="Modelos e agentes" hidden>
           <section class="settings-section"><h2>Seu ambiente local</h2><div class="settings-card"><div class="settings-row"><label for="model-select">Modelo</label><div class="select-wrap"><select id="model-select"><option>Qwen 3.8</option><option>Inkling 2 Mini</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div><div class="settings-row"><label for="engine-select">Motor do agente</label><div class="select-wrap"><select id="engine-select"><option>OpenCode</option><option>Claude Agent</option><option>Codex</option><option disabled>Hermes · indisponível</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div><div class="settings-row"><label for="agent-workdir">Pasta de trabalho do agente<small>O agente lê e escreve só aqui. Obrigatória no modo agente.</small></label><div class="settings-field-control settings-folder"><input class="settings-input" id="agent-workdir" type="text" placeholder="C:\Users\você\projeto" autocomplete="off" spellcheck="false"><button class="pg-btn" type="button" id="agent-workdir-pick">Escolher…</button></div></div><label class="settings-row" for="claude-user-config"><span>Claude carrega minhas skills e hooks<small>Importa as skills e os hooks do seu Claude para a pasta do app. Nunca lê credenciais.</small></span><input class="settings-switch" type="checkbox" role="switch" id="claude-user-config" checked></label></div><p class="settings-note" id="environment-note">A seleção é demonstrativa. Esta prévia não se conecta ao servidor de IA.</p></section>
+          <section class="settings-section"><h2>Esforço de raciocínio</h2><div class="settings-card"><label class="settings-row" for="experimental-effort"><span>Liberar esforço experimental (lento)<small>Modelos pesados (27B) mantêm o esforço fixo por padrão. Isto libera níveis mais altos, que ficam mais lentos e podem perder detalhes.</small></span><input class="settings-switch" type="checkbox" role="switch" id="experimental-effort"></label></div></section>
+          <section class="settings-section" id="profile-section" hidden><h2>Ajustes por modelo</h2><div class="settings-card">
+            <div class="settings-row"><label for="pf-model">Modelo</label><div class="select-wrap"><select id="pf-model"></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div>
+            <div class="settings-row"><span id="pf-mode-label">Modo</span><div class="pf-modes" role="group" aria-labelledby="pf-mode-label"><button type="button" class="pg-btn" data-pf-mode="chat" aria-pressed="true">Chat</button><button type="button" class="pg-btn" data-pf-mode="agent" aria-pressed="false">Agente</button></div></div>
+            <div class="pf-grid">
+              <div class="pf-field"><label for="pf-context">Contexto</label><div class="select-wrap"><select id="pf-context"></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div>
+              <div class="pf-field"><label for="pf-thinking">Raciocínio</label><div class="select-wrap"><select id="pf-thinking"><option value="">Padrão</option><option value="on">Ligado</option><option value="off">Desligado</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div>
+              <div class="pf-field"><label for="pf-effort">Esforço</label><div class="select-wrap"><select id="pf-effort"></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div>
+              <div class="pf-field"><label for="pf-temperature">Temperatura</label><input class="settings-input" id="pf-temperature" data-pf-num="temperature" type="number" step="any" inputmode="decimal"></div>
+              <div class="pf-field"><label for="pf-topP">Top P</label><input class="settings-input" id="pf-topP" data-pf-num="topP" type="number" step="any" inputmode="decimal"></div>
+              <div class="pf-field"><label for="pf-topK">Top K</label><input class="settings-input" id="pf-topK" data-pf-num="topK" type="number" step="1" inputmode="numeric"></div>
+              <div class="pf-field"><label for="pf-minP">Min P</label><input class="settings-input" id="pf-minP" data-pf-num="minP" type="number" step="any" inputmode="decimal"></div>
+              <div class="pf-field"><label for="pf-presencePenalty">Penalidade de presença</label><input class="settings-input" id="pf-presencePenalty" data-pf-num="presencePenalty" type="number" step="any" inputmode="decimal"></div>
+              <div class="pf-field"><label for="pf-repeatPenalty">Penalidade de repetição</label><input class="settings-input" id="pf-repeatPenalty" data-pf-num="repeatPenalty" type="number" step="any" inputmode="decimal"></div>
+              <div class="pf-field"><label for="pf-maxTokens">Saída máxima (tokens)</label><input class="settings-input" id="pf-maxTokens" data-pf-num="maxTokens" type="number" step="1" inputmode="numeric"></div>
+            </div>
+            <p class="settings-note" id="pf-hint">Campo vazio usa o padrão do modelo, mostrado em cinza.</p>
+            <div class="settings-actions"><p id="pf-status" role="status"></p><button type="button" class="pg-btn" id="pf-reset">Restaurar padrões</button><button type="button" class="pg-btn pg-btn--filled" id="pf-save">Salvar</button></div>
+          </div></section>
         </section>
         <section class="settings-panel" id="settings-uso" data-settings-panel="uso" aria-label="Uso e desempenho" hidden>
           <section class="settings-section"><h2>Atividade do ambiente</h2><div class="settings-card"><div class="settings-row"><span>Servidor<small>As métricas aparecerão quando houver uma conexão.</small></span><span class="settings-value" id="server-state">Sem conexão nesta prévia</span></div><div class="settings-row"><span>Modelo selecionado</span><span class="model-name settings-value">Qwen 3.8</span></div><div class="settings-row"><span>Motor selecionado</span><span class="settings-value" id="settings-engine-name">OpenCode</span></div></div></section>

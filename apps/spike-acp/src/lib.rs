@@ -87,9 +87,12 @@ pub async fn run_engine_mock_with(
         anthropic_base_url: mock.root_url(),
         api_key: "mock-key".into(),
         model_id: mock_llm::MODEL_ID.into(),
-        context_tokens: 65_536,
+        // Janela grande de propósito: o Claude escala o orçamento da lista de skills pela janela
+        // (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`) e, numa janela de 200k ou menos, corta as descrições.
+        context_tokens: 1_048_576,
         output_tokens: 4_096,
         effort: None,
+        ..Default::default()
     };
     let command =
         engines::isolated_command_with(kind, tools_dir, &home, &workspace, &endpoint, user)?;

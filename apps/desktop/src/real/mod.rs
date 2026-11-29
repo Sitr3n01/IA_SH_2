@@ -18,6 +18,8 @@ mod grants;
 mod history;
 mod memory_ui;
 mod pending;
+mod profile_map;
+mod profiles;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -25,6 +27,8 @@ mod tests;
 mod tests_conversations;
 #[cfg(test)]
 mod tests_memory;
+#[cfg(test)]
+mod tests_profiles;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,6 +40,7 @@ use app_core::arbiter::{
     ArbiterOptions, ArbiterState, Lease, Mode, ModeArbiter, ServerGate, Ticket,
 };
 use app_core::conversations::ConversationStore;
+use app_core::model_prefs::{ModelPrefsData, ModelPrefsStore};
 use app_core::roles::{self, RoleCatalog};
 use app_core::settings::{self, SettingsStore};
 use async_trait::async_trait;
@@ -51,8 +56,8 @@ use self::sink::{ActiveSink, emit};
 use crate::backend::{
     AuditItem, Backend, ChatEvent, ChatRequest, ConversationDetail, ConversationSummary,
     DoneReason, Effort, EventSink, Holder, MemoryDraft, MemoryGrantAnswer, MemoryNote, ModeState,
-    ModelInfo, PermissionAnswer, PermissionDecision, ProfileFact, ProjectDraft, ProjectNote,
-    RunMode, SendShortcut, Settings,
+    ModelInfo, PermissionAnswer, PermissionDecision, Prefs, PrefsSaved, PrefsView, ProfileFact,
+    ProfileView, ProjectDraft, ProjectNote, Reloading, RunMode, SendShortcut, Settings,
 };
 
 /// Se o lease demorar mais que isto, a fila é anunciada mesmo sem fila na frente
@@ -97,6 +102,9 @@ pub struct Deps {
     pub memory_timeout: Duration,
     /// Prazo para o usuário responder a um pedido de permissão do agente.
     pub permission_timeout: Duration,
+    /// Sem nenhum progresso do agente (texto, raciocínio ou ferramenta) por este tempo, o turno
+    /// é cancelado com um erro. Esperar a resposta do usuário não conta.
+    pub agent_stall_timeout: Duration,
 }
 
 impl Deps {
@@ -124,6 +132,7 @@ impl Deps {
             },
             memory_timeout: DEFAULT_DECIDE_TIMEOUT,
             permission_timeout: Duration::from_secs(120),
+            agent_stall_timeout: agent::DEFAULT_STALL_TIMEOUT,
             data_dir,
         })
     }
@@ -171,9 +180,16 @@ pub(crate) struct Inner {
     runs: Mutex<HashMap<String, Arc<Notify>>>,
     notices: Mutex<Vec<String>>,
     models: Mutex<Vec<edge_client::ModelInfo>>,
+    /// Escolhas do usuário por modelo e modo (`model-prefs.toml`).
+    prefs_store: ModelPrefsStore,
+    prefs: Mutex<ModelPrefsData>,
+    /// Avisos de perfil já mostrados (cada um sai uma vez até as escolhas mudarem).
+    announced: Mutex<HashSet<String>>,
+    reloading_cache: Mutex<Option<(Instant, Option<Reloading>)>>,
     probe_cache: Mutex<Option<(Instant, Probe)>>,
     permissions: Arc<Pending<PermissionDecision>>,
     permission_timeout: Duration,
+    stall_timeout: Duration,
     pub(crate) grants: Arc<UiGrantDecider>,
     pub(crate) active: Arc<ActiveSink>,
     pub(crate) registry: SessionRegistry,
@@ -332,6 +348,7 @@ fn map_state(state: &ArbiterState, probe: Option<&Probe>) -> ModeState {
         reason,
         queue_position: state.queue.last().map(|e| e.position as u32),
         server_online,
+        reloading: None,
     }
 }
 
@@ -349,6 +366,17 @@ impl RealBackend {
         let loaded = store.load();
         let mut notices = Vec::new();
         if let Some(warning) = loaded.warning {
+            notices.push(warning);
+        }
+        // O esforço global de antes vira escolha do modelo atual, uma vez só.
+        let prefs_store = ModelPrefsStore::new(&deps.data_dir);
+        if let Err(e) = prefs_store.migrate_legacy_effort(&loaded.settings) {
+            notices.push(format!(
+                "Não foi possível migrar o esforço de raciocínio para as preferências dos modelos ({e:#})."
+            ));
+        }
+        let loaded_prefs = prefs_store.load();
+        if let Some(warning) = loaded_prefs.warning {
             notices.push(warning);
         }
         let memory = match open_memory(&deps.memory_db) {
@@ -389,9 +417,14 @@ impl RealBackend {
             runs: Mutex::new(HashMap::new()),
             notices: Mutex::new(notices),
             models: Mutex::new(Vec::new()),
+            prefs_store,
+            prefs: Mutex::new(loaded_prefs.prefs),
+            announced: Mutex::new(HashSet::new()),
+            reloading_cache: Mutex::new(None),
             probe_cache: Mutex::new(None),
             permissions: Arc::new(Pending::default()),
             permission_timeout: deps.permission_timeout,
+            stall_timeout: deps.agent_stall_timeout,
             // O corretor aplica o prazo e audita "deny_timeout"; o decisor espera um pouco mais
             // só para nunca ficar preso se o corretor sumir.
             grants: Arc::new(UiGrantDecider::new(
@@ -506,6 +539,7 @@ fn settings_to_ui(s: &settings::Settings) -> Settings {
         agent_model: s.agent_model.clone().unwrap_or_default(),
         engine: s.engine.clone(),
         effort: effort_from_core(s.effort),
+        experimental_effort: s.experimental_effort,
         agent_workdir: s
             .agent_workdir
             .as_ref()
@@ -530,6 +564,7 @@ fn apply_ui(
     };
     s.reduced_motion = ui.reduce_motion;
     s.effort = effort_to_core(ui.effort);
+    s.experimental_effort = ui.experimental_effort;
     s.engine = ui.engine.clone();
     s.claude_load_user_config = ui.claude_load_user_config;
     let pick = |value: &str| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
@@ -588,6 +623,11 @@ impl Backend for RealBackend {
             .iter()
             .map(|m| {
                 let role = inner.roles.role_of(&m.id);
+                let profile = ProfileView::new(
+                    &profile_map::profile_info(m),
+                    role.allows_chat(),
+                    role.allows_agent(),
+                );
                 ModelInfo {
                     id: m.id.clone(),
                     name: m
@@ -598,6 +638,7 @@ impl Backend for RealBackend {
                     description: describe_model(m),
                     agent_capable: role.allows_agent(),
                     role: role.to_string(),
+                    profile,
                 }
             })
             .collect();
@@ -668,7 +709,9 @@ impl Backend for RealBackend {
         } else {
             None
         };
-        Ok(inner.state_for_ui(probe.as_ref()))
+        let mut state = inner.state_for_ui(probe.as_ref());
+        state.reloading = inner.reloading().await;
+        Ok(state)
     }
 
     async fn permission_answer(&self, answer: PermissionAnswer) -> Result<(), String> {
@@ -741,6 +784,23 @@ impl Backend for RealBackend {
 
     async fn conversation_delete(&self, id: String) -> Result<(), String> {
         self.inner.conversation_remove(id).await
+    }
+
+    async fn model_prefs_get(&self, model: String) -> Result<PrefsView, String> {
+        Ok(self.inner.prefs_view(model.trim()))
+    }
+
+    async fn model_prefs_save(
+        &self,
+        model: String,
+        mode: RunMode,
+        prefs: Prefs,
+    ) -> Result<PrefsSaved, String> {
+        self.inner.prefs_write(&model, mode, Some(&prefs))
+    }
+
+    async fn model_prefs_reset(&self, model: String, mode: RunMode) -> Result<PrefsSaved, String> {
+        self.inner.prefs_write(&model, mode, None)
     }
 
     async fn notices_take(&self) -> Result<Vec<String>, String> {
@@ -855,6 +915,7 @@ mod unit {
             owned_by: None,
             display_name: None,
             capabilities: Default::default(),
+            cia: None,
         };
         assert_eq!(describe_model(&m), "65 mil tokens de contexto");
         m.context_length = None;

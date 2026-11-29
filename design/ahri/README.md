@@ -31,6 +31,20 @@ Abra `http://127.0.0.1:4328/apps/desktop/ui/painel.html`. O HTML também pode se
 
 A interface usa dados de demonstração fora do Tauri. Enviar uma mensagem não chama o servidor de IA. O botão de lua/sol alterna o tema. Em Usuário → Todas as configurações fica a redução de movimento.
 
+## Refino: perfis por modelo (29/11/2026)
+
+Sem mudar a identidade visual, o menu do modelo ganhou dois submenus no mesmo padrão do antigo "Esforço", e as configurações ganharam duas seções.
+- **Contexto:** "Automático (até X)" mais os degraus do modelo. O degrau experimental (1M) leva uma etiqueta discreta e, em hover ou foco, a linha "Lento; pode perder detalhes.". Degraus que só cabem no modo dedicado ficam desativados. Perfil fixo mostra uma linha só, desativada.
+- **Esforço:** só os níveis liberados para o modo (os experimentais aparecem com a etiqueta quando "Liberar esforço experimental" está ligado), o padrão marcado e, quando o modelo permite, "Raciocínio: ligado/desligado". Sem raciocínio qualificado, o submenu mostra "Raciocínio indisponível neste modelo".
+- **Configurações, Modelos e agentes:** o interruptor de esforço experimental e "Ajustes por modelo" (modelo, Chat/Agente, contexto, raciocínio, esforço, amostragem e saída máxima; campo vazio = padrão, mostrado como placeholder; Salvar e Restaurar padrões).
+- **Aviso:** "Ampliando o contexto para <degrau>…" aparece na pílula de status, ao lado da do servidor, e some quando a resposta começa ou termina. Sem animação.
+
+![Menu de esforço com níveis experimentais](evidencias/perfis-menu-esforco.jpg)
+
+![Ajustes por modelo nas configurações](evidencias/perfis-ajustes-modelo.jpg)
+
+![Raciocínio indisponível, tema escuro](evidencias/perfis-raciocinio-indisponivel-escuro.jpg)
+
 ## Evidências
 
 Versão atual:

@@ -190,4 +190,51 @@ mod tests {
             Role::Both
         );
     }
+
+    fn shipped() -> RoleCatalog {
+        RoleCatalog::from_toml(include_str!("../../../apps/desktop/modelos.toml")).unwrap()
+    }
+
+    #[test]
+    fn shipped_catalog_classifies_the_real_server_ids() {
+        let c = shipped();
+        for (id, role) in [
+            ("gptoss-20b-mxfp4-128k", Role::Both),
+            ("gpt-oss-20b", Role::Both),
+            ("gemma4-12b-qat-256k", Role::Both),
+            ("gemma4-12b-coding-monkey-q4km", Role::Agent),
+            ("gemma4-26b-a4b-128k", Role::Agent),
+            ("qwen36-35b-a3b-huge-256k", Role::Both),
+            ("grug-12b", Role::Chat),
+            ("modelo-novo-sem-regra", Role::Chat),
+        ] {
+            assert_eq!(c.role_of(id), role, "{id}");
+        }
+    }
+
+    #[test]
+    fn shipped_catalog_keeps_restrictive_rules_before_broad_ones() {
+        let c = shipped();
+        for id in [
+            "gptoss-20b-uncensored-128k",
+            "qwen36-35b-hauhaucs-aggressive",
+            "gemma4-12b-qat-uncensored",
+            "gemma4-12b-coding-monkey-uncensored",
+        ] {
+            assert_eq!(c.role_of(id), Role::Chat, "{id}");
+        }
+        let pos = |p: &str| c.rules().iter().position(|r| r.pattern == p).unwrap();
+        for broad in [
+            "gptoss",
+            "gpt-oss",
+            "qwen36",
+            "coding-monkey",
+            "gemma4-12b-qat",
+        ] {
+            assert!(
+                pos("hauhaucs") < pos(broad) && pos("uncensored") < pos(broad),
+                "{broad}"
+            );
+        }
+    }
 }

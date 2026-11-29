@@ -5,19 +5,88 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use app_core::model_prefs::ModelPrefsData;
+use app_core::profiles::{
+    EffortInfo, EffortLevel, ModeInfo, ModelProfileInfo, SamplingFields, Thinking, TierInfo,
+};
 use async_trait::async_trait;
 
 use crate::backend::{
     AuditItem, Backend, ChatEvent, ChatRequest, ConversationDetail, ConversationMessage,
     ConversationSummary, DoneReason, Effort, EventSink, HistoryRole, Holder, MemoryDraft,
     MemoryGrantAnswer, MemoryGrantRequest, MemoryNote, MemoryScope, ModeState, ModelInfo,
-    PermissionAnswer, PermissionRequest, ProfileFact, ProjectDraft, ProjectNote, RunMode,
-    SendShortcut, Settings, audit_limit, checked_title, conversation_limit, limits,
-    title_from_text,
+    PermissionAnswer, PermissionRequest, Prefs, PrefsSaved, PrefsView, ProfileFact, ProfileView,
+    ProjectDraft, ProjectNote, RunMode, SendShortcut, Settings, apply_prefs, audit_limit,
+    checked_title, conversation_limit, limits, title_from_text,
 };
 
 const CHAT_ANSWER: &str = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui.";
 const AGENT_ANSWER: &str = "Vou conferir a organização do projeto e validar os testes. Antes de executar um comando, peço a sua permissão.";
+
+/// Perfil de demonstração do Qwen: cinco degraus (o último experimental) e padrões nos dois modos.
+fn demo_qwen_profile() -> ModelProfileInfo {
+    let tier = |name: &str, tokens: u32, experimental: bool| TierInfo {
+        name: name.into(),
+        tokens,
+        max_output: Some(8192),
+        compact: Some(tokens / 4 * 3),
+        experimental,
+        admissible: true,
+    };
+    let mode = |effort_default: EffortLevel| ModeInfo {
+        thinking: Thinking::On,
+        effort: EffortInfo {
+            default: Some(effort_default),
+            selectable: vec![EffortLevel::Low, EffortLevel::Medium],
+            experimental: vec![EffortLevel::High, EffortLevel::XHigh],
+        },
+        sampling: SamplingFields {
+            temperature: Some(1.0),
+            top_p: Some(0.95),
+            top_k: Some(20),
+            min_p: Some(0.0),
+            presence_penalty: Some(0.0),
+            repeat_penalty: Some(1.0),
+            max_tokens: None,
+        },
+        sampling_when_thinking_off: SamplingFields {
+            temperature: Some(0.7),
+            top_p: Some(0.8),
+            top_k: Some(20),
+            presence_penalty: Some(1.5),
+            ..SamplingFields::default()
+        },
+        max_tokens: Some(8192),
+    };
+    ModelProfileInfo {
+        fixed: false,
+        tiers: vec![
+            tier("32k", 32768, false),
+            tier("64k", 65536, false),
+            tier("128k", 131072, false),
+            tier("256k", 262144, false),
+            tier("1024k", 1_048_576, true),
+        ],
+        auto_ceiling: "128k".into(),
+        reasoning_qualified: true,
+        thinking_toggle: true,
+        chat: Some(mode(EffortLevel::Low)),
+        agent: Some(mode(EffortLevel::Medium)),
+    }
+}
+
+/// O Inkling de demonstração não declara `cia`: um degrau fixo.
+fn demo_inkling_profile() -> ModelProfileInfo {
+    ModelProfileInfo::fixed(131072)
+}
+
+fn demo_profile(model: &str) -> Option<ModelProfileInfo> {
+    match model {
+        "qwen-3.8" => Some(demo_qwen_profile()),
+        "inkling-2-mini" => Some(demo_inkling_profile()),
+        _ => None,
+    }
+}
 
 const DEMO_STAMP: &str = "2026-11-28T12:00:00.000Z";
 
@@ -259,9 +328,30 @@ pub struct DemoBackend {
     cancelled: Mutex<HashSet<String>>,
     memory: Mutex<DemoMemory>,
     conversations: Mutex<Vec<DemoConversation>>,
+    prefs: Mutex<ModelPrefsData>,
 }
 
 impl DemoBackend {
+    fn write_prefs(
+        &self,
+        model: &str,
+        mode: RunMode,
+        prefs: Option<&Prefs>,
+    ) -> Result<PrefsSaved, String> {
+        let experimental = self
+            .settings
+            .lock()
+            .map_err(|e| e.to_string())?
+            .experimental_effort;
+        let mut data = self.prefs.lock().map_err(|e| e.to_string())?;
+        let info = demo_profile(model);
+        let warnings = apply_prefs(&mut data, model, mode, prefs, info.as_ref(), experimental);
+        Ok(PrefsSaved {
+            prefs: PrefsView::of(&data, model),
+            warnings,
+        })
+    }
+
     fn conversations(&self) -> Result<std::sync::MutexGuard<'_, Vec<DemoConversation>>, String> {
         self.conversations.lock().map_err(|e| e.to_string())
     }
@@ -311,6 +401,7 @@ impl DemoBackend {
         Self {
             memory: Mutex::new(DemoMemory::new()),
             conversations: Mutex::new(demo_conversations()),
+            prefs: Mutex::new(ModelPrefsData::default()),
             settings: Mutex::new(Settings {
                 nickname: "Usuário".into(),
                 full_name: String::new(),
@@ -320,6 +411,7 @@ impl DemoBackend {
                 agent_model: "qwen-3.8".into(),
                 engine: "opencode".into(),
                 effort: Effort::Medium,
+                experimental_effort: false,
                 agent_workdir: String::new(),
                 claude_load_user_config: true,
             }),
@@ -359,6 +451,7 @@ impl Backend for DemoBackend {
                 description: "Modelo local".into(),
                 agent_capable: true,
                 role: "both".into(),
+                profile: ProfileView::new(&demo_qwen_profile(), true, true),
             },
             ModelInfo {
                 id: "inkling-2-mini".into(),
@@ -366,6 +459,7 @@ impl Backend for DemoBackend {
                 description: "Modelo local".into(),
                 agent_capable: false,
                 role: "chat".into(),
+                profile: ProfileView::new(&demo_inkling_profile(), true, false),
             },
         ])
     }
@@ -374,6 +468,13 @@ impl Backend for DemoBackend {
         let agent = req.mode == RunMode::Agent;
         self.record(&req, HistoryRole::User, &req.text)?;
         sink(ChatEvent::Started)?;
+        if !agent {
+            sink(ChatEvent::Context {
+                tier: Some("128k".into()),
+                window: Some(131072),
+                event: Some("none".into()),
+            })?;
+        }
         let mut reply = String::new();
         for word in (if agent { AGENT_ANSWER } else { CHAT_ANSWER }).split(' ') {
             if self.take_cancelled(&req.run_id) {
@@ -429,7 +530,26 @@ impl Backend for DemoBackend {
             reason: None,
             queue_position: None,
             server_online: true,
+            reloading: None,
         })
+    }
+
+    async fn model_prefs_get(&self, model: String) -> Result<PrefsView, String> {
+        let data = self.prefs.lock().map_err(|e| e.to_string())?;
+        Ok(PrefsView::of(&data, model.trim()))
+    }
+
+    async fn model_prefs_save(
+        &self,
+        model: String,
+        mode: RunMode,
+        prefs: Prefs,
+    ) -> Result<PrefsSaved, String> {
+        self.write_prefs(model.trim(), mode, Some(&prefs))
+    }
+
+    async fn model_prefs_reset(&self, model: String, mode: RunMode) -> Result<PrefsSaved, String> {
+        self.write_prefs(model.trim(), mode, None)
     }
 
     async fn permission_answer(&self, _answer: PermissionAnswer) -> Result<(), String> {
@@ -640,6 +760,32 @@ mod tests {
             Ok(())
         });
         (sink, events)
+    }
+
+    #[tokio::test]
+    async fn demo_prefs_round_trip_with_a_dropped_field() {
+        let backend = DemoBackend::new();
+        let prefs = Prefs {
+            effort: Some("low".into()),
+            temperature: Some(9.0),
+            context: Some("64k".into()),
+            ..Prefs::default()
+        };
+        let saved = backend
+            .model_prefs_save("qwen-3.8".into(), RunMode::Chat, prefs)
+            .await
+            .unwrap();
+        assert_eq!(saved.prefs.chat.effort.as_deref(), Some("low"));
+        assert_eq!(saved.prefs.chat.context.as_deref(), Some("64k"));
+        assert_eq!(saved.prefs.chat.temperature, None);
+        assert!(saved.warnings.iter().any(|w| w.contains("temperature")));
+        let got = backend.model_prefs_get("qwen-3.8".into()).await.unwrap();
+        assert_eq!(got, saved.prefs);
+        let reset = backend
+            .model_prefs_reset("qwen-3.8".into(), RunMode::Chat)
+            .await
+            .unwrap();
+        assert_eq!(reset.prefs, PrefsView::default());
     }
 
     #[tokio::test]

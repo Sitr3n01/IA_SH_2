@@ -59,7 +59,11 @@ pub struct Settings {
     pub engine: String,
     pub chat_model: Option<String>,
     pub agent_model: Option<String>,
+    /// Esforço global antigo. Fica só para ler arquivos antigos e para a migração única para
+    /// `model-prefs.toml` (`ModelPrefsStore::migrate_legacy_effort`).
     pub effort: Effort,
+    /// Libera os níveis de esforço que o servidor marca como experimentais.
+    pub experimental_effort: bool,
     /// Raiz do plano de controle do servidor (de onde sai `/api/v1/status`). `None` usa a porta
     /// seguinte à de `edge_base_url`, como faz o `edge-client`.
     pub edge_status_url: Option<String>,
@@ -80,6 +84,7 @@ impl Default for Settings {
             chat_model: None,
             agent_model: None,
             effort: Effort::default(),
+            experimental_effort: false,
             edge_status_url: None,
             agent_workdir: None,
             claude_load_user_config: true,
@@ -327,6 +332,7 @@ mod tests {
         assert_eq!(s.edge_base_url, "http://127.0.0.1:18090");
         assert_eq!(s.engine, "opencode");
         assert_eq!(s.effort, Effort::Medium);
+        assert!(!s.experimental_effort);
         assert!(s.claude_load_user_config);
         assert_eq!(s.send_shortcut, SendShortcut::Enter);
         assert!(!s.reduced_motion);
@@ -352,6 +358,7 @@ mod tests {
             chat_model: Some("gemma".into()),
             agent_model: Some("qwen".into()),
             effort: Effort::High,
+            experimental_effort: true,
             edge_status_url: Some("http://127.0.0.1:19001".into()),
             agent_workdir: Some(PathBuf::from(r"C:\work\proj")),
             claude_load_user_config: false,
@@ -394,6 +401,42 @@ mod tests {
         assert_eq!(loaded.settings.profile.nickname, "x");
         assert_eq!(loaded.settings.profile.display_name, "");
         assert_eq!(loaded.settings.engine, "opencode");
+    }
+
+    #[test]
+    fn esforco_experimental_tolera_tipo_errado_e_ausencia() {
+        let (_tmp, store) = store();
+        fs::create_dir_all(&store.dir).unwrap();
+        fs::write(
+            store.path(),
+            "reduced_motion = true
+",
+        )
+        .unwrap();
+        assert!(!store.load().settings.experimental_effort);
+        fs::write(
+            store.path(),
+            "experimental_effort = \"sim\"
+reduced_motion = true
+",
+        )
+        .unwrap();
+        let loaded = store.load();
+        assert!(!loaded.settings.experimental_effort);
+        assert!(loaded.settings.reduced_motion);
+        assert!(
+            loaded
+                .warning
+                .expect("deve avisar")
+                .contains("experimental_effort")
+        );
+        fs::write(
+            store.path(),
+            "experimental_effort = true
+",
+        )
+        .unwrap();
+        assert!(store.load().settings.experimental_effort);
     }
 
     #[test]

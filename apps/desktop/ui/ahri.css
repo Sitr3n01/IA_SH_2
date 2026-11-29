@@ -173,3 +173,22 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
   .conversation-footer { padding: 8px 14px 0; }
   .memory { padding: 20px 16px; }
 }
+
+/* Perfis por modelo: contexto, esforço e ajustes (refino v1, 29/11) */
+.option-tag { display: inline-block; margin-left: 4px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-muted); font-size: 10px; font-weight: 400; letter-spacing: .02em; vertical-align: 1px; }
+.option-warning { display: none !important; }
+.composer-menu__option:hover .option-warning, .composer-menu__option:focus-visible .option-warning { display: block !important; }
+
+.composer-menu__option[role='menuitem']:not(.submenu-back):not(.submenu-trigger) > .pg-icon { display: none; }
+#context-pill { margin-left: auto; }
+#context-pill[hidden] { display: none; }
+#context-pill + #server-pill { margin-left: 8px; }
+.pf-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+.pf-field { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.pf-field label { font-size: var(--text-body-sm); color: var(--ink-muted); }
+.pf-field .select-wrap { width: 100%; }
+.pf-modes { display: inline-flex; gap: var(--space-2); }
+.pf-modes .pg-btn[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.pf-modes [hidden] { display: none; }
+#pf-status { overflow-wrap: anywhere; }
+@media (max-width: 560px) { .pf-grid { grid-template-columns: minmax(0, 1fr); } }

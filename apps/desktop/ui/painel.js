@@ -149,7 +149,7 @@ function positionMenu(menu, trigger) {
   const below = anchor.bottom + 8;
   let top = below + bounds.height <= innerHeight - 16 ? below : Math.max(16, anchor.top - bounds.height - 8);
   let left = menu.dataset.align === "end" ? anchor.right - bounds.width : anchor.left;
-  if (["effort-menu", "appearance-menu"].includes(menu.id)) {
+  if (["effort-menu", "context-menu", "appearance-menu"].includes(menu.id)) {
     const parent = trigger.closest(".composer-menu").getBoundingClientRect();
     const rightFits = parent.right + 8 + bounds.width <= innerWidth - 16;
     const leftFits = parent.left - bounds.width - 8 >= 16;
@@ -190,7 +190,7 @@ document.querySelectorAll(".composer-menu").forEach(menu => {
   });
   menu.addEventListener("keydown", event => {
     if (event.target.closest(".composer-menu") !== menu) return;
-    if (event.key === "Escape" || (["effort-menu", "appearance-menu"].includes(menu.id) && event.key === "ArrowLeft")) {
+    if (event.key === "Escape" || (["effort-menu", "context-menu", "appearance-menu"].includes(menu.id) && event.key === "ArrowLeft")) {
       event.preventDefault(); event.stopPropagation(); menu.hidePopover(); menuInvokers.get(menu.id).focus(); return;
     }
     if (event.key === "ArrowRight" && document.activeElement.getAttribute("aria-haspopup") === "menu") {
@@ -224,15 +224,8 @@ document.querySelectorAll("[data-model-option]").forEach(option => option.addEve
   document.querySelector("#model-select").value = option.dataset.modelOption;
   syncEnvironment(); closeComposerMenu("#model-menu");
 }));
-document.querySelectorAll("[data-effort-option]").forEach(option => option.addEventListener("click", () => {
-  effort = option.dataset.effortOption;
-  const name = { low: "Baixo", medium: "Médio", high: "Alto" }[effort];
-  document.querySelector("#effort-name").textContent = name;
-  document.querySelector("#model-effort").setAttribute("aria-label", "Esforço: " + name);
-  document.querySelectorAll("[data-effort-option]").forEach(item => item.setAttribute("aria-checked", String(item.dataset.effortOption === effort)));
-  closeComposerMenu("#effort-menu", "#model-effort");
-}));
 document.querySelector("[data-effort-back]").addEventListener("click", () => closeComposerMenu("#effort-menu", "#model-effort"));
+document.querySelector("[data-context-back]").addEventListener("click", () => closeComposerMenu("#context-menu", "#model-context"));
 const resourceDescriptions = {
   files: ["Adicionar imagens e arquivos", "Selecione imagens, PDFs e documentos do seu computador para acompanhar a mensagem.", "#i-attach"],
   cloud: ["Arquivos da nuvem", "Reúna documentos de seus serviços de armazenamento sem sair da conversa.", "#i-cloud"],

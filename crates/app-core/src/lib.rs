@@ -2,5 +2,7 @@
 
 pub mod arbiter;
 pub mod conversations;
+pub mod model_prefs;
+pub mod profiles;
 pub mod roles;
 pub mod settings;

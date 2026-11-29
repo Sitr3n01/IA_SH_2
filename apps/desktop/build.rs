@@ -26,6 +26,9 @@ const COMMANDS: &[&str] = &[
     "conversation_delete",
     "notices_take",
     "workdir_pick",
+    "model_prefs_get",
+    "model_prefs_save",
+    "model_prefs_reset",
 ];
 
 fn main() {

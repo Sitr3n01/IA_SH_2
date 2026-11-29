@@ -27,6 +27,14 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// Identificador estável (`chat` ou `agent`), o mesmo usado nos cabeçalhos e no TOML.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Agent => "agent",
+        }
+    }
+
     /// Motivo mostrado ao outro modo enquanto este segura o lease.
     pub fn in_use_reason(self) -> &'static str {
         match self {

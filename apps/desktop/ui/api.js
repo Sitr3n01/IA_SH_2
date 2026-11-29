@@ -20,7 +20,10 @@
  *             | { type: "permissionRequest", id, title, command, description, who }
  *             | { type: "memoryGrantRequest", id, scopes: ["profile"|"projects"|"memories"], reason }
  *             | { type: "done", reason: "completed"|"cancelled" } | { type: "error", message }
- *   ModeState   { holder: "free"|"chat"|"agent", chatAvailable, agentAvailable, reason|null, queuePosition|null, serverOnline }
+ *   ModeState   { holder: "free"|"chat"|"agent", chatAvailable, agentAvailable, reason|null, queuePosition|null, serverOnline, reloading: { model, tier, reason }|null }
+ *   ModelInfo.profile (ver docs/CONTRATO-PERFIS.md): { fixed, tiers[{name,label,tokens,experimental,admissible}], autoCeiling, reasoningQualified, thinkingToggle, modes: { chat, agent: ModeProfile|null } }
+ *   Prefs       { context: "auto"|tier|null, thinking: "on"|"off"|null, effort|null, temperature, topP, topK, minP, presencePenalty, repeatPenalty, maxTokens }  (null = padrão)
+ *   ChatEvent também: { type: "context", tier, window, event: "none"|"cold"|"switch"|"grow"|"retry-grow" }
  *   Memória pessoal (só o app escreve; a auditoria só se lê):
  *   MemoryNote  { id, projectId|null, title, body, tags, createdAt, updatedAt }   MemoryDraft  { id|null, projectId|null, title, body, tags }
  *   ProjectNote { id, name, summary, updatedAt }                                   ProjectDraft { id|null, name, summary }
@@ -31,17 +34,73 @@
   const core = window.__TAURI__ && window.__TAURI__.core;
   const inTauri = Boolean(core && typeof core.invoke === "function");
 
+  const copy = value => JSON.parse(JSON.stringify(value));
+  /* Perfis de demonstração, no formato do backend (docs/CONTRATO-PERFIS.md). */
+  const tier = (name, label, tokens, extra) => ({ name, label, tokens, experimental: false, admissible: true, ...extra });
+  const sampling = (t, topP, topK, minP, pres, rep) => ({ temperature: t, topP, topK, minP, presencePenalty: pres, repeatPenalty: rep });
   const demoModels = [
-    { id: "qwen-3.8", name: "Qwen 3.8", description: "Modelo local", agentCapable: true, role: "both" },
-    { id: "inkling-2-mini", name: "Inkling 2 Mini", description: "Modelo local", agentCapable: false, role: "chat" }
+    { id: "qwen-3.8", name: "Qwen 3.8", description: "Modelo local pesado (27B)", agentCapable: true, role: "both",
+      profile: { fixed: false, autoCeiling: "64k", reasoningQualified: true, thinkingToggle: true,
+        tiers: [tier("32k", "32k", 32768), tier("64k", "64k", 65536), tier("128k", "128k", 131072, { admissible: false })],
+        modes: {
+          chat: { thinking: "on", effort: { default: "low", selectable: ["low"], experimental: ["medium", "xhigh"] },
+            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7 }, maxTokens: 8192 },
+          agent: { thinking: "on", effort: { default: "medium", selectable: ["medium"], experimental: ["xhigh"] },
+            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7 }, maxTokens: 8192 } } } },
+    { id: "gpt-oss-20b", name: "gpt-oss 20B", description: "Modelo local com raciocínio ajustável", agentCapable: true, role: "both",
+      profile: { fixed: false, autoCeiling: "128k", reasoningQualified: true, thinkingToggle: false,
+        tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072)],
+        modes: {
+          chat: { thinking: "on", effort: { default: "medium", selectable: ["low", "medium", "high"], experimental: [] },
+            sampling: sampling(1.0, 1.0, 0, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 8192 },
+          agent: { thinking: "on", effort: { default: "medium", selectable: ["low", "medium", "high"], experimental: [] },
+            sampling: sampling(1.0, 1.0, 0, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 16384 } } } },
+    { id: "gemma-12b-qat", name: "Gemma 12B QAT", description: "Modelo local de contexto longo", agentCapable: true, role: "both",
+      profile: { fixed: false, autoCeiling: "256k", reasoningQualified: true, thinkingToggle: true,
+        tiers: [tier("32k", "32k", 32768), tier("256k", "256k", 262144), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
+        modes: {
+          chat: { thinking: "on", effort: { default: "low", selectable: ["low", "medium", "high"], experimental: [] },
+            sampling: sampling(1.0, 0.95, 64, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 8192 },
+          agent: { thinking: "on", effort: { default: "medium", selectable: ["low", "medium", "high"], experimental: [] },
+            sampling: sampling(1.0, 0.95, 64, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 8192 } } } }
   ];
+  const profileLimits = {
+    temperature: ["Temperatura", 0, 2], topP: ["Top P", 0.0001, 1], topK: ["Top K", 0, 200, true], minP: ["Min P", 0, 1],
+    presencePenalty: ["Penalidade de presença", -2, 2], repeatPenalty: ["Penalidade de repetição", 0.5, 2], maxTokens: ["Saída máxima", 1, Infinity, true]
+  };
+  const emptyPrefs = () => ({ context: null, thinking: null, effort: null, temperature: null, topP: null, topK: null, minP: null,
+    presencePenalty: null, repeatPenalty: null, maxTokens: null });
+  const demoPrefs = {}; // só em RAM
+  const demoPrefsFor = model => (demoPrefs[model] = demoPrefs[model] || { chat: emptyPrefs(), agent: emptyPrefs() });
+  function demoPrefsSave(model, mode, prefs) {
+    const found = demoModels.find(m => m.id === model);
+    if (!found) return Promise.reject("Este modelo não existe.");
+    const card = found.profile.modes[mode];
+    if (!card) return Promise.reject("Este modelo não tem o modo " + (mode === "agent" ? "agente" : "chat") + ".");
+    const clean = { ...emptyPrefs(), ...prefs }, warnings = [];
+    for (const [key, [label, min, max, integer]] of Object.entries(profileLimits)) {
+      const value = clean[key];
+      if (value == null) continue;
+      const maxTokens = key === "maxTokens" ? Math.min(max, found.profile.tiers[found.profile.tiers.length - 1].tokens) : max;
+      if (!Number.isFinite(value) || value < min || value > maxTokens || (integer && !Number.isInteger(value))) {
+        warnings.push(label + " fora da faixa" + (Number.isFinite(maxTokens) ? " (" + min + " a " + maxTokens + ")" : " (mínimo " + min + ")") + ": o padrão será usado.");
+        clean[key] = null;
+      }
+    }
+    if (clean.context && clean.context !== "auto" && !found.profile.tiers.some(t => t.name === clean.context)) { warnings.push("Contexto desconhecido: o automático será usado."); clean.context = null; }
+    const allowedEffort = [...card.effort.selectable, ...card.effort.experimental];
+    if (clean.effort && !allowedEffort.includes(clean.effort)) { warnings.push("Esforço indisponível neste modo: o padrão será usado."); clean.effort = null; }
+    demoPrefsFor(model)[mode] = clean;
+    return Promise.resolve({ prefs: copy(demoPrefsFor(model)), warnings });
+  }
   const demoDefaults = {
     nickname: "Usuário", fullName: "", sendShortcut: "enter", reduceMotion: false,
-    model: "qwen-3.8", agentModel: "qwen-3.8", engine: "opencode", effort: "medium", agentWorkdir: "", claudeLoadUserConfig: true
+    model: "qwen-3.8", agentModel: "qwen-3.8", engine: "opencode", effort: "medium", experimentalEffort: false, agentWorkdir: "", claudeLoadUserConfig: true
   };
   const demoChatAnswer = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui, com a mesma tipografia e os controles desta conversa.";
   const demoAgentAnswer = "Vou conferir a organização do projeto e validar os testes. Antes de executar um comando, peço a sua permissão.";
   const demoCancelled = new Set();
+  const demoLoaded = {};
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   function newRunId() {
@@ -99,6 +158,17 @@
     const agent = req.mode === "agent";
     demoRecord(req, "user", req.text);
     onEvent({ type: "started" });
+    const found = demoModels.find(m => m.id === req.model);
+    if (found) {
+      const wanted = demoPrefsFor(found.id)[agent ? "agent" : "chat"].context;
+      const tierName = wanted && wanted !== "auto" ? wanted : found.profile.autoCeiling;
+      const first = !demoLoaded[found.id];
+      const grow = !first && demoLoaded[found.id] !== tierName && wanted && wanted !== "auto";
+      const info = found.profile.tiers.find(t => t.name === (grow || first ? tierName : demoLoaded[found.id])) || found.profile.tiers[0];
+      demoLoaded[found.id] = info.name;
+      onEvent({ type: "context", tier: info.name, window: info.tokens, event: first ? "cold" : grow ? "grow" : "none" });
+      if (first || grow) await sleep(1400);
+    }
     const words = (agent ? demoAgentAnswer : demoChatAnswer).split(" ");
     let reply = "";
     for (const word of words) {
@@ -148,7 +218,6 @@
       { id: 1, at: "2026-11-28T14:01:50.000Z", subject: "opencode/qwen-3.8", scope: "memories", action: "memoria_buscar", query: "interface", resultIds: [], decision: "deny_timeout" }
     ]
   };
-  const copy = value => JSON.parse(JSON.stringify(value));
   const memoryFail = message => Promise.reject(message);
   /** Mesma regra do backend: sem espaços nas pontas, sem controle, no limite de caracteres. */
   function cleanText(label, text, max, { multiline = false, required = false } = {}) {
@@ -218,7 +287,14 @@
     /** Abre o seletor nativo de pasta; devolve o caminho ou null se cancelou. Fora do Tauri, devolve uma pasta de exemplo. */
     workdirPick: async () => inTauri ? call("workdir_pick") : "C:\\Users\\você\\projeto-demo",
     /** Lista os modelos disponíveis. */
-    modelsList: async () => inTauri ? call("models_list") : demoModels,
+    modelsList: async () => inTauri ? call("models_list") : copy(demoModels),
+    /** Preferências do modelo nos dois modos: { chat: Prefs, agent: Prefs } (null = padrão). */
+    modelPrefsGet: async model => inTauri ? call("model_prefs_get", { model }) : copy(demoPrefsFor(model)),
+    /** Salva as preferências de um modo; devolve { prefs: {chat, agent}, warnings: [texto] }. */
+    modelPrefsSave: (model, mode, prefs) => inTauri ? call("model_prefs_save", { model, mode, prefs }) : demoPrefsSave(model, mode, prefs),
+    /** Volta um modo aos padrões do cartão; mesmo formato do salvar. */
+    modelPrefsReset: (model, mode) => inTauri ? call("model_prefs_reset", { model, mode })
+      : demoPrefsSave(model, mode, emptyPrefs()),
     /**
      * Envia uma mensagem (chat ou agente). `onEvent` recebe cada ChatEvent;
      * a promessa resolve quando o stream termina.
@@ -265,7 +341,7 @@
     },
     /** Estado do árbitro: quem usa o servidor e o que está disponível. */
     modeState: async () => inTauri ? call("mode_state")
-      : { holder: "free", chatAvailable: true, agentAvailable: true, reason: null, queuePosition: null, serverOnline: true },
+      : { holder: "free", chatAvailable: true, agentAvailable: true, reason: null, queuePosition: null, serverOnline: true, reloading: null },
     /** Avisos de inicialização (cada um sai uma vez). */
     noticesTake: async () => inTauri ? call("notices_take") : [],
     /** Resposta a um pedido de permissão do agente: decision = "once" | "session" | "deny". */

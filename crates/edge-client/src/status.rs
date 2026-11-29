@@ -31,6 +31,19 @@ pub struct GateStatus {
     pub oldest_wait_ms: Option<u64>,
     /// Tempo médio (ms) que as últimas requisições seguraram a vaga.
     pub mean_service_ms: Option<u64>,
+    /// Recarga de contexto em andamento (`gate.reloading`); `None` quando não há.
+    pub reloading: Option<Reloading>,
+}
+
+/// Recarga do modelo em andamento: o app mostra "ampliando o contexto".
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Reloading {
+    pub model: String,
+    pub tier: String,
+    /// `cold`, `switch`, `grow` ou `retry-grow`.
+    pub reason: String,
+    pub since_ms: u64,
 }
 
 /// Forma do `gate` no fio. Também aceita `oldest_wait_seconds` (servidores e mocks antigos).
@@ -52,6 +65,7 @@ struct RawGate {
     oldest_wait_ms: Option<u64>,
     oldest_wait_seconds: Option<f64>,
     mean_service_ms: Option<u64>,
+    reloading: Option<Reloading>,
 }
 
 impl From<RawGate> for GateStatus {
@@ -74,6 +88,7 @@ impl From<RawGate> for GateStatus {
                     .map(|s| (s * 1000.0).round() as u64)
             }),
             mean_service_ms: r.mean_service_ms,
+            reloading: r.reloading,
         }
     }
 }
@@ -91,8 +106,18 @@ pub struct EdgeStatus {
     /// O edge está em manutenção (drenando).
     pub draining: bool,
     pub gate: GateStatus,
+    /// Degrau carregado de cada modelo (`models[i].loaded_tier`), só dos que o status lista.
+    pub models: Vec<ModelStatus>,
     /// O JSON completo, para quem precisar de mais campos.
     pub raw: Value,
+}
+
+/// Um modelo listado em `models` do status.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelStatus {
+    pub id: Option<String>,
+    /// Nome do degrau carregado, ou `None` quando o modelo não está carregado.
+    pub loaded_tier: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -131,8 +156,17 @@ impl EdgeStatus {
             upstream_reachable: w.upstream.reachable,
             draining: w.maintenance.draining,
             gate: w.gate,
+            models: models_of(&raw),
             raw,
         })
+    }
+
+    /// Degrau carregado do modelo `id`, se o status o informa.
+    pub fn loaded_tier(&self, id: &str) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|m| m.id.as_deref() == Some(id))
+            .and_then(|m| m.loaded_tier.as_deref())
     }
 
     /// Motivo, em português, de o servidor estar ocupado com outro app; `None` se livre.
@@ -166,6 +200,28 @@ impl EdgeStatus {
         text.push('.');
         Some(text)
     }
+}
+
+/// Lê `models[i].{id, loaded_tier}` sem exigir a forma: um `models` que não é lista é ignorado.
+fn models_of(raw: &Value) -> Vec<ModelStatus> {
+    let text = |m: &Value, k: &str| {
+        m.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    raw.get("models")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter(|m| m.is_object())
+                .map(|m| ModelStatus {
+                    id: text(m, "id"),
+                    loaded_tier: text(m, "loaded_tier"),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -245,5 +301,25 @@ mod tests {
         .unwrap();
         assert_eq!(s.active_model, None);
         assert!(s.busy_reason().unwrap().contains("manutenção"));
+    }
+
+    #[test]
+    fn degrau_carregado_e_recarga() {
+        let s = EdgeStatus::from_json(json!({
+            "models": [{ "id": "a", "loaded_tier": "64k" }, { "id": "b", "loaded_tier": null }],
+            "gate": { "active": 1, "reloading": {
+                "model": "a", "tier": "128k", "reason": "grow", "since_ms": 900 } }
+        }))
+        .unwrap();
+        assert_eq!(s.loaded_tier("a"), Some("64k"));
+        assert_eq!(s.loaded_tier("b"), None);
+        let r = s.gate.reloading.unwrap();
+        assert_eq!(
+            (r.model.as_str(), r.reason.as_str(), r.since_ms),
+            ("a", "grow", 900)
+        );
+        let old =
+            EdgeStatus::from_json(json!({ "models": "x", "gate": { "reloading": null } })).unwrap();
+        assert!(old.models.is_empty() && old.gate.reloading.is_none());
     }
 }

@@ -3,33 +3,38 @@
 use std::sync::Arc;
 
 use app_core::arbiter::Mode;
-use edge_client::{ChatEvent as Wire, ChatMessage, ChatRequest as WireRequest};
+use edge_client::{ChatEvent as Wire, ChatMessage, ChatRequest as WireRequest, EdgeError};
 use futures::StreamExt;
 use tokio::sync::Notify;
 
 use super::sink::emit;
 use super::{Finish, Inner};
-use crate::backend::{
-    ChatEvent, ChatRequest, Effort, EventSink, HistoryMessage, HistoryRole, RunMode,
-};
+use crate::backend::{ChatEvent, ChatRequest, EventSink, HistoryMessage, HistoryRole, RunMode};
 
 /// Estimativa grosseira de tokens (português: cerca de 3 caracteres por token).
 fn estimate_tokens(text: &str) -> u32 {
     (text.chars().count() as u32 / 3).saturating_add(4)
 }
 
-/// Monta as mensagens do pedido: o histórico mais recente que cabe na janela de contexto
-/// (70 %, com folga para a resposta) e, sempre, a mensagem nova. Sem janela conhecida, tudo.
+/// Saída reservada quando o perfil não diz o máximo.
+const DEFAULT_OUTPUT: u32 = 1024;
+
+/// Orçamento do prompt (histórico e mensagem nova): 85 % do que sobra da janela depois de
+/// reservar a saída.
+pub fn prompt_budget(window: u32, output: u32) -> u32 {
+    (f64::from(window.saturating_sub(output)) * 0.85) as u32
+}
+
+/// Monta as mensagens do pedido: o histórico mais recente que cabe no orçamento (em tokens
+/// estimados, mensagem nova incluída) e, sempre, a mensagem nova. Sem orçamento, tudo.
 pub fn fit_history(
     history: &[HistoryMessage],
     text: &str,
-    context_length: Option<u32>,
+    budget_tokens: Option<u32>,
 ) -> Vec<ChatMessage> {
     let mut kept: Vec<&HistoryMessage> = Vec::new();
-    if let Some(context) = context_length {
-        let mut budget = (context / 10 * 7)
-            .saturating_sub(1024)
-            .saturating_sub(estimate_tokens(text));
+    if let Some(total) = budget_tokens {
+        let mut budget = total.saturating_sub(estimate_tokens(text));
         for message in history.iter().rev() {
             let cost = estimate_tokens(&message.content);
             if cost > budget {
@@ -64,12 +69,33 @@ pub fn fit_history(
     messages
 }
 
-pub(super) fn effort_label(effort: Effort) -> &'static str {
-    match effort {
-        Effort::Low => "low",
-        Effort::Medium => "medium",
-        Effort::High => "high",
-    }
+/// Refaz as mensagens com um orçamento menor, na proporção que o servidor mediu: o prompt
+/// tinha `n_prompt` tokens para uma janela de `n_ctx`.
+fn trim_for_overflow(
+    prior: &[HistoryMessage],
+    text: &str,
+    sent: &[ChatMessage],
+    (n_prompt, n_ctx): (u64, u64),
+    output: u32,
+) -> Vec<ChatMessage> {
+    let estimated: u64 = sent
+        .iter()
+        .map(|m| u64::from(estimate_tokens(&m.content)))
+        .sum();
+    let target = n_ctx.saturating_sub(u64::from(output)) as f64 * 0.85;
+    let scale = if n_prompt == 0 {
+        0.5
+    } else {
+        (target / n_prompt as f64).min(0.95)
+    };
+    let budget = ((estimated as f64 * scale) as u32).min(estimated.saturating_sub(1) as u32);
+    fit_history(prior, text, Some(budget))
+}
+
+fn overflow_message(n_prompt: u64, n_ctx: u64) -> String {
+    format!(
+        "A conversa é grande demais para o contexto do modelo ({n_prompt} tokens para uma janela de {n_ctx}). Comece uma conversa nova ou escolha um contexto maior nas configurações do modelo."
+    )
 }
 
 pub(super) async fn run(
@@ -92,18 +118,22 @@ pub(super) async fn run(
     inner.ensure_online().await?;
     let client = inner.env.client().map_err(|e| e.to_string())?;
     let known = inner.model_info(&req.model);
-    let messages = fit_history(
-        prior,
-        &req.text,
-        known.as_ref().and_then(|m| m.context_length),
-    );
-    let wire = WireRequest {
+    let profile = inner.resolve_profile(&req.model, Mode::Chat);
+    let output = profile
+        .max_tokens
+        .or(profile.max_output)
+        .unwrap_or(DEFAULT_OUTPUT);
+    let budget = (profile.window_tokens > 0).then(|| prompt_budget(profile.window_tokens, output));
+    let mut messages = fit_history(prior, &req.text, budget);
+    let base = WireRequest {
         model: req.model.clone(),
-        messages,
-        reasoning_effort: known
-            .as_ref()
-            .is_some_and(|m| m.capabilities.reasoning)
-            .then(|| effort_label(req.effort).to_owned()),
+        // Modelo sem `cia` (servidor antigo): o esforço global de antes, no corpo. Com `cia`,
+        // o esforço vai em `X-CIA-Sampling`.
+        reasoning_effort: (profile.fixed
+            && known.as_ref().is_some_and(|m| m.capabilities.reasoning))
+        .then(|| inner.legacy_effort(&req.model, Mode::Chat).to_owned()),
+        context: Some(profile.context_header().to_owned()),
+        sampling_header: Some(profile.sampling_header.clone()),
         ..Default::default()
     };
 
@@ -112,44 +142,91 @@ pub(super) async fn run(
         return Ok(Finish::Cancelled);
     };
     emit(sink, ChatEvent::Started)?;
+    inner.announce(sink, &req.model, Mode::Chat, &profile.warnings)?;
 
-    let mut stream = client.chat_stream(wire);
-    let outcome = loop {
-        let next = tokio::select! {
-            biased;
-            _ = cancel.notified() => break Finish::Cancelled,
-            next = stream.next() => next,
-        };
-        match next {
-            Some(Ok(Wire::Content(text))) => emit(sink, ChatEvent::Delta { text })?,
-            Some(Ok(Wire::Reasoning(text))) => emit(sink, ChatEvent::Reasoning { text })?,
-            Some(Ok(Wire::Usage {
-                prompt_tokens,
-                completion_tokens,
-            })) => emit(
-                sink,
-                ChatEvent::Usage {
+    let mut trimmed = false;
+    let outcome = 'attempts: loop {
+        let mut stream = client.chat_stream(WireRequest {
+            messages: messages.clone(),
+            ..base.clone()
+        });
+        // Depois do primeiro texto já não dá para refazer o pedido sem repetir a resposta.
+        let mut produced = false;
+        let overflow = loop {
+            let next = tokio::select! {
+                biased;
+                _ = cancel.notified() => break 'attempts Finish::Cancelled,
+                next = stream.next() => next,
+            };
+            match next {
+                Some(Ok(Wire::Context {
+                    tier,
+                    window,
+                    event,
+                })) => emit(
+                    sink,
+                    ChatEvent::Context {
+                        tier,
+                        window,
+                        event,
+                    },
+                )?,
+                Some(Ok(Wire::Content(text))) => {
+                    produced = true;
+                    emit(sink, ChatEvent::Delta { text })?;
+                }
+                Some(Ok(Wire::Reasoning(text))) => {
+                    produced = true;
+                    emit(sink, ChatEvent::Reasoning { text })?;
+                }
+                Some(Ok(Wire::Usage {
                     prompt_tokens,
                     completion_tokens,
-                },
-            )?,
-            Some(Ok(Wire::Done { finish_reason })) => {
-                if finish_reason.as_deref() == Some("length") {
-                    emit(
-                        sink,
-                        ChatEvent::Notice {
-                            message: "A resposta foi cortada pelo limite de tamanho.".into(),
-                        },
-                    )?;
+                })) => emit(
+                    sink,
+                    ChatEvent::Usage {
+                        prompt_tokens,
+                        completion_tokens,
+                    },
+                )?,
+                Some(Ok(Wire::Done { finish_reason })) => {
+                    if finish_reason.as_deref() == Some("length") {
+                        emit(
+                            sink,
+                            ChatEvent::Notice {
+                                message: "A resposta foi cortada pelo limite de tamanho.".into(),
+                            },
+                        )?;
+                    }
+                    break 'attempts Finish::Completed;
                 }
-                break Finish::Completed;
+                Some(Err(EdgeError::ContextOverflow {
+                    n_prompt, n_ctx, ..
+                })) if !produced => break (n_prompt, n_ctx),
+                Some(Err(e)) => return Err(e.to_string()),
+                None => break 'attempts Finish::Completed,
             }
-            Some(Err(e)) => return Err(e.to_string()),
-            None => break Finish::Completed,
+        };
+        // Soltar o stream cancela a requisição no servidor.
+        drop(stream);
+
+        // Estouro: apara o histórico pelos números do servidor e tenta mais uma vez.
+        if trimmed {
+            return Err(overflow_message(overflow.0, overflow.1));
         }
+        let shorter = trim_for_overflow(prior, &req.text, &messages, overflow, output);
+        if shorter.len() >= messages.len() {
+            return Err(overflow_message(overflow.0, overflow.1));
+        }
+        trimmed = true;
+        messages = shorter;
+        emit(
+            sink,
+            ChatEvent::Notice {
+                message: "O histórico foi encurtado para caber no contexto do modelo.".into(),
+            },
+        )?;
     };
-    // Soltar o stream cancela a requisição no servidor; só então a vaga é devolvida.
-    drop(stream);
     drop(lease);
     Ok(outcome)
 }
@@ -178,6 +255,12 @@ mod tests {
     }
 
     #[test]
+    fn the_budget_is_85_percent_of_the_window_minus_the_output() {
+        assert_eq!(prompt_budget(32768, 8192), 20889);
+        assert_eq!(prompt_budget(1000, 1024), 0);
+    }
+
+    #[test]
     fn drops_the_oldest_messages_and_starts_on_a_user_turn() {
         let big = "x".repeat(3000); // ~1000 tokens
         let history = vec![
@@ -186,8 +269,8 @@ mod tests {
             msg(HistoryRole::User, "recente"),
             msg(HistoryRole::Assistant, "resposta recente"),
         ];
-        // janela de 2600 tokens: 70 % = 1820, menos 1024 de folga = ~800 para o histórico
-        let out = fit_history(&history, "agora", Some(2600));
+        // orçamento de 820 tokens: a mensagem nova custa 5; sobram ~815 para o histórico
+        let out = fit_history(&history, "agora", Some(820));
         let contents: Vec<_> = out.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(contents, ["recente", "resposta recente", "agora"]);
         // se o corte deixar uma fala do assistente na frente, ela também sai
@@ -195,7 +278,7 @@ mod tests {
             msg(HistoryRole::User, &big),
             msg(HistoryRole::Assistant, "curta"),
         ];
-        let out = fit_history(&history, "agora", Some(2000));
+        let out = fit_history(&history, "agora", Some(1010));
         assert_eq!(out.len(), 1);
     }
 
@@ -203,5 +286,39 @@ mod tests {
     fn the_new_message_always_goes() {
         let out = fit_history(&[], &"y".repeat(100_000), Some(100));
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn an_overflow_shrinks_the_budget_in_the_servers_proportion() {
+        let history: Vec<_> = (0..20)
+            .flat_map(|i| {
+                [
+                    msg(
+                        HistoryRole::User,
+                        &format!("pergunta {i} {}", "p".repeat(290)),
+                    ),
+                    msg(
+                        HistoryRole::Assistant,
+                        &format!("resposta {i} {}", "r".repeat(290)),
+                    ),
+                ]
+            })
+            .collect();
+        let sent = fit_history(&history, "agora", None);
+        let shorter = trim_for_overflow(&history, "agora", &sent, (9000, 6000), 1024);
+        assert!(
+            shorter.len() < sent.len(),
+            "{} >= {}",
+            shorter.len(),
+            sent.len()
+        );
+        assert_eq!(shorter.last().unwrap().content, "agora");
+        assert_eq!(shorter.first().unwrap().role, "user");
+        // sem nada para cortar, o resultado não encolhe e quem chama desiste
+        let only = fit_history(&[], "agora", None);
+        assert_eq!(
+            trim_for_overflow(&[], "agora", &only, (9000, 6000), 1024).len(),
+            1
+        );
     }
 }

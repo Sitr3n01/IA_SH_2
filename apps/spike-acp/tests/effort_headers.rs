@@ -100,7 +100,7 @@ async fn no_effort_requested(kind: EngineKind) {
     }
 }
 
-/// Toda requisição que o motor faz ao servidor de modelo leva `X-CIA-Client: ia-sh-2`.
+/// Toda requisição que o motor faz ao servidor de modelo leva `X-CIA-Client: ia-sh`.
 async fn client_header_on_every_request(kind: EngineKind) {
     let Some(rig) = rig(kind, Scenario::Text).await else {
         return;

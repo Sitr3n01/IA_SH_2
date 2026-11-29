@@ -61,6 +61,9 @@ fn main() {
             commands::conversation_delete,
             commands::notices_take,
             commands::workdir_pick,
+            commands::model_prefs_get,
+            commands::model_prefs_save,
+            commands::model_prefs_reset,
         ])
         .build(tauri::generate_context!())
         .expect("falha ao iniciar o IA_SH_2")

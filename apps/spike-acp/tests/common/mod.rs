@@ -43,6 +43,18 @@ pub async fn rig_with_effort(
     scenario: Scenario,
     effort: Option<&str>,
 ) -> Option<Rig> {
+    rig_with_endpoint(kind, scenario, |endpoint| {
+        endpoint.effort = effort.map(str::to_owned);
+    })
+    .await
+}
+
+/// Como [`rig`], deixando o teste ajustar o `ModelEndpoint` (janela, cabeçalhos, limiar...).
+pub async fn rig_with_endpoint(
+    kind: EngineKind,
+    scenario: Scenario,
+    adjust: impl FnOnce(&mut ModelEndpoint),
+) -> Option<Rig> {
     if !kind.enabled() {
         eprintln!("{} desativado: teste pulado", kind.id());
         return None;
@@ -65,15 +77,16 @@ pub async fn rig_with_effort(
     })
     .await
     .unwrap();
-    let endpoint = ModelEndpoint {
+    let mut endpoint = ModelEndpoint {
         openai_base_url: mock.base_url(),
         anthropic_base_url: mock.root_url(),
         api_key: "mock-key".into(),
         model_id: mock_llm::MODEL_ID.into(),
         context_tokens: 65_536,
         output_tokens: 4_096,
-        effort: effort.map(str::to_owned),
+        ..Default::default()
     };
+    adjust(&mut endpoint);
     let command =
         engines::isolated_command(kind, &tools_dir(), &home, &workspace, &endpoint).unwrap();
     Some(Rig {
