@@ -122,7 +122,6 @@ updateProfileDraft();
 
 document.querySelector("#reduce-motion").addEventListener("change", event => { app.dataset.reduceMotion = String(event.target.checked); });
 document.querySelector("#engine-select").addEventListener("change", event => { document.querySelector("#settings-engine-name").textContent = event.target.value; });
-document.querySelector("#open-memory-settings").addEventListener("click", () => { dialog.close(); navigate("memoria"); });
 
 const requestedSettings = new URLSearchParams(location.search).get("configuracoes");
 if (requestedSettings) openSettings(requestedSettings);

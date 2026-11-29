@@ -1,28 +1,30 @@
 "use strict";
 /*
- * Tela de memória: perfil, projetos, memórias e auditoria.
- * Só o app escreve no banco; a auditoria só se lê. Todo texto entra no DOM por textContent
- * (a CSP não deixa HTML montado por texto, atributo style nem handler inline).
+ * Memória, no jeito dos assistentes conhecidos (ChatGPT, Claude, Gemini), dentro das
+ * Configurações, sem página própria:
+ * - Personalização → "Sobre você": perguntas fixas, como as instruções personalizadas, mais
+ *   outros fatos soltos (tudo vira fatos do perfil: nome, trabalho, preferencias e o que mais);
+ * - Memória → "Acesso dos agentes": o que a próxima conversa pode ler; num pedido de um agente,
+ *   as configurações abrem aqui com o acesso em destaque (ligacao.js mostra e responde);
+ * - "Memórias salvas": lista com busca e um campo rápido (a primeira linha vira o título);
+ * - "Histórico de acesso": a auditoria, só de leitura, recolhida.
+ * Só o app escreve no banco; a auditoria só se lê. Todo texto entra no DOM por textContent (a CSP
+ * não deixa HTML montado por texto, atributo style nem handler inline).
+ * Também oferece window.MemoryKit (estado, cartão de memória e compositor) para projetos.js.
  * Carregado depois de ligacao.js, que oferece toast(), failure(), icon(), navigate() e Api.
  */
 (() => {
-  const manage = document.querySelector("#mem-manage");
-  const tabs = [...manage.querySelectorAll("[data-mem-tab]")];
-  const panels = [...manage.querySelectorAll("[data-mem-panel]")];
+  // os blocos ficam em dois painéis das configurações (Personalização e Memória)
+  const page = document;
   const state = {
     data: { profile: [], projects: [], memories: [], audit: [] },
     loaded: { profile: false, projects: false, memories: false, audit: false },
     errors: { profile: "", projects: "", memories: "", audit: "" },
-    tab: "profile", query: "", refreshing: null, lastRefresh: 0
+    query: "", refreshing: null, lastRefresh: 0
   };
-  let editing = null;      // { name, item } enquanto um formulário está aberto
-  let confirming = null;   // { name, key } enquanto uma exclusão espera confirmação
-
-  const counts = {
-    profile: ["fato", "fatos"], projects: ["projeto", "projetos"], memories: ["memória", "memórias"], audit: ["leitura", "leituras"]
-  };
-  const plural = (name, n) => `${n} ${counts[name][n === 1 ? 0 : 1]}`;
-  const normalize = text => String(text).normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+  const listeners = new Set();
+  /** As perguntas fixas de "Sobre você" (as chaves no perfil). */
+  const ABOUT_KEYS = ["nome", "trabalho", "preferencias"];
 
   function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -37,140 +39,54 @@
   }
   const message = error => typeof error === "string" ? error : (error && error.message) || "Algo deu errado.";
   const shorten = (text, max) => { const chars = [...String(text)]; return chars.length > max ? chars.slice(0, max - 1).join("") + "…" : chars.join(""); };
+  const normalize = text => String(text).normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
   function formatTime(iso) {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return String(iso);
     return date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
   }
-
-  /* ---- O que cada seção edita ---- */
-  const sections = {
-    profile: {
-      load: () => Api.profileGet(),
-      key: item => item.key,
-      title: item => item.key,
-      text: item => item.value,
-      meta: () => "",
-      empty: "Nenhum fato no perfil ainda. Adicione o que o modelo deve saber sobre você.",
-      noun: "este fato",
-      formTitle: ["Novo fato", "Editar fato"],
-      fields: [
-        { name: "key", label: "Chave", max: 64, missing: "Preencha a chave.", lockWhenEditing: true, hint: "Um nome curto, como nome, cidade ou idioma. Para trocar a chave, apague o fato e crie outro." },
-        { name: "value", label: "Valor", kind: "textarea", rows: 3, max: 2000, missing: "Preencha o valor." }
-      ],
-      values: item => ({ key: item ? item.key : "", value: item ? item.value : "" }),
-      save: values => Api.profileSet({ key: values.key, value: values.value }),
-      remove: item => Api.profileDelete(item.key),
-      saved: "Fato salvo."
-    },
-    projects: {
-      load: () => Api.projectList(),
-      key: item => String(item.id),
-      title: item => item.name,
-      text: item => item.summary,
-      meta: item => "Alterado em " + formatTime(item.updatedAt),
-      empty: "Nenhum projeto ainda. Cadastre os que o modelo deve conhecer.",
-      noun: "este projeto",
-      formTitle: ["Novo projeto", "Editar projeto"],
-      removeNote: "As memórias dele ficam sem projeto.",
-      fields: [
-        { name: "name", label: "Nome", max: 120, missing: "Preencha o nome." },
-        { name: "summary", label: "Resumo", kind: "textarea", rows: 4, max: 1000 }
-      ],
-      values: item => ({ name: item ? item.name : "", summary: item ? item.summary : "" }),
-      save: (values, item) => Api.projectSave({ id: item ? item.id : null, name: values.name, summary: values.summary }),
-      remove: item => Api.projectDelete(item.id),
-      saved: "Projeto salvo."
-    },
-    memories: {
-      load: () => Api.memoryList(),
-      key: item => String(item.id),
-      title: item => item.title,
-      text: item => item.body,
-      meta: item => [projectName(item.projectId), item.tags && "#" + item.tags.split(/\s+/).join(" #"), "Alterada em " + formatTime(item.updatedAt)].filter(Boolean).join(" · "),
-      empty: "Nenhuma memória ainda. Guarde ideias e aprendizados para retomar depois.",
-      noun: "esta memória",
-      formTitle: ["Nova memória", "Editar memória"],
-      fields: [
-        { name: "title", label: "Título", max: 200, missing: "Preencha o título." },
-        { name: "body", label: "Texto", kind: "textarea", rows: 6, max: 8000 },
-        { name: "tags", label: "Etiquetas", max: 200, hint: "Separadas por espaço, como cozinha receita." },
-        { name: "projectId", label: "Projeto", kind: "project" }
-      ],
-      values: item => ({ title: item ? item.title : "", body: item ? item.body : "", tags: item ? item.tags : "", projectId: item && item.projectId !== null ? String(item.projectId) : "" }),
-      save: (values, item) => Api.memorySave({
-        id: item ? item.id : null, title: values.title, body: values.body, tags: values.tags,
-        projectId: values.projectId === "" ? null : Number(values.projectId)
-      }),
-      remove: item => Api.memoryDelete(item.id),
-      saved: "Memória salva."
-    }
-  };
+  /** "hoje", "ontem", "há 3 dias" ou a data, como nas listas dos assistentes. */
+  function whenText(iso) {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return "";
+    const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(date).setHours(0, 0, 0, 0)) / 86400000);
+    if (days <= 0) return "hoje";
+    if (days === 1) return "ontem";
+    if (days < 7) return `há ${days} dias`;
+    return date.toLocaleDateString("pt-BR", { day: "numeric", month: "short" });
+  }
   function projectName(id) {
     if (id === null || id === undefined) return "";
     const project = state.data.projects.find(item => item.id === id);
     return project ? project.name : "";
   }
-
-  /* ---- Abas ---- */
-  function selectTab(name, focus) {
-    state.tab = name;
-    tabs.forEach(tab => {
-      const on = tab.dataset.memTab === name;
-      tab.setAttribute("aria-selected", String(on));
-      tab.tabIndex = on ? 0 : -1;
-      if (on && focus) tab.focus();
-    });
-    panels.forEach(panel => { panel.hidden = panel.dataset.memPanel !== name; });
-    if (name === "audit") loadSection("audit").then(() => renderAll());
-  }
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => selectTab(tab.dataset.memTab, false));
-    tab.addEventListener("keydown", event => {
-      const move = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-      let next = move === undefined ? null : (index + move + tabs.length) % tabs.length;
-      if (event.key === "Home") next = 0;
-      if (event.key === "End") next = tabs.length - 1;
-      if (next === null) return;
-      event.preventDefault();
-      selectTab(tabs[next].dataset.memTab, true);
-    });
-  });
+  const iconButton = (href, label) => h("button", { type: "button", class: "pg-icon-btn mem-icon-btn", "aria-label": label, title: label }, icon(href));
 
   /* ---- Carregar ---- */
+  const loaders = {
+    profile: () => Api.profileGet(), projects: () => Api.projectList(),
+    memories: () => Api.memoryList(), audit: () => Api.auditRecent(100)
+  };
   function loadSection(name) {
-    const load = name === "audit" ? () => Api.auditRecent(100) : sections[name].load;
-    return load().then(rows => {
+    return loaders[name]().then(rows => {
       state.data[name] = rows; state.errors[name] = ""; state.loaded[name] = true;
     }).catch(error => {
       state.errors[name] = message(error); state.loaded[name] = true;
     });
   }
+  function notify() { renderAll(); listeners.forEach(fn => fn()); }
   function refresh(force) {
     if (state.refreshing) return state.refreshing;
     if (!force && Date.now() - state.lastRefresh < 1500) return Promise.resolve();
-    state.refreshing = Promise.all(["profile", "projects", "memories", "audit"].map(loadSection)).then(() => {
-      state.lastRefresh = Date.now(); state.refreshing = null; renderAll();
+    state.refreshing = Promise.all(Object.keys(loaders).map(loadSection)).then(() => {
+      state.lastRefresh = Date.now(); state.refreshing = null; notify();
     });
     return state.refreshing;
   }
+  /** Recarrega só o que mudou e avisa a todos. */
+  const reload = (...names) => Promise.all(names.map(loadSection)).then(notify);
 
-  /* ---- Desenhar ---- */
-  function renderCounts() {
-    ["profile", "projects", "memories"].forEach(name => {
-      const known = state.loaded[name] && !state.errors[name];
-      const n = state.data[name].length;
-      document.querySelectorAll(`[data-mem-count="${name}"]`).forEach(el => { el.textContent = known ? " · " + n : ""; });
-      document.querySelectorAll(`[data-settings-mem-count="${name}"]`).forEach(el => { el.textContent = known ? plural(name, n) : "—"; });
-      manage.querySelector(`[data-mem-tab-count="${name}"]`).textContent = known ? String(n) : "";
-    });
-    manage.querySelector('[data-mem-tab-count="audit"]').textContent = state.loaded.audit && !state.errors.audit ? String(state.data.audit.length) : "";
-    const last = state.data.audit[0];
-    document.querySelector("#settings-mem-last").textContent = last ? `${formatTime(last.at)} · ${last.subject}` : (state.loaded.audit && !state.errors.audit ? "Nenhuma leitura ainda" : "—");
-  }
-
-  function setState(name, text, retry) {
-    const el = manage.querySelector(`[data-mem-state="${name}"]`);
+  function setState(el, text, retry) {
     el.replaceChildren();
     el.hidden = !text;
     el.dataset.kind = retry ? "error" : "info";
@@ -178,68 +94,215 @@
     el.append(text);
     if (retry) {
       const again = h("button", { type: "button", class: "pg-btn", text: "Tentar de novo" });
-      again.addEventListener("click", () => { setState(name, "Carregando…"); loadSection(name).then(renderAll); });
+      again.addEventListener("click", () => { setState(el, "Carregando…"); retry(); });
       el.append(" ", again);
     }
   }
 
-  function renderSection(name) {
-    const list = manage.querySelector(`[data-mem-list="${name}"]`);
-    const cfg = sections[name];
-    list.replaceChildren();
-    if (!state.loaded[name]) { setState(name, "Carregando…"); return; }
-    if (state.errors[name]) { setState(name, state.errors[name], true); return; }
-    let items = state.data[name];
-    if (name === "memories" && state.query) {
-      const query = normalize(state.query);
-      items = items.filter(item => normalize(item.title + " " + item.body + " " + item.tags).includes(query));
+  /* ---- Cartão de memória (aqui e nos projetos) ---- */
+  let confirming = null; // id da memória cuja exclusão espera confirmação
+  /**
+   * Uma memória salva: título, texto, projeto, etiquetas e quando mudou. As ações aparecem no
+   * hover e no foco; apagar pede confirmação no próprio cartão.
+   */
+  function noteCard(note, { onEdit, showProject = true, rerender }) {
+    const li = h("li", { class: "mem-note", "data-key": String(note.id) });
+    const meta = h("div", { class: "mem-note__meta" });
+    const project = showProject && projectName(note.projectId);
+    if (project) {
+      const chip = h("a", { class: "mem-chip", href: "#p-" + note.projectId, title: "Abrir o projeto" }, icon("#i-folder"), project);
+      chip.addEventListener("click", () => { if (dialog.open) dialog.close(); }); // o projeto abre atrás das configurações
+      meta.append(chip);
     }
-    if (!items.length) {
-      setState(name, state.data[name].length ? "Nenhuma memória encontrada para essa busca." : cfg.empty);
-      return;
-    }
-    setState(name, "");
-    items.forEach(item => list.append(renderItem(name, item)));
-  }
-
-  function renderItem(name, item) {
-    const cfg = sections[name];
-    const key = cfg.key(item);
-    const li = h("li", { class: "mem-item", "data-key": key });
-    const body = cfg.text(item);
-    const meta = cfg.meta(item);
-    li.append(h("div", { class: "mem-item__main" },
-      h("strong", { class: "mem-item__title", text: cfg.title(item) }),
-      body ? h("p", { class: "mem-item__text", text: body }) : null,
-      meta ? h("p", { class: "mem-item__meta", text: meta }) : null));
-    const actions = h("div", { class: "mem-item__actions" });
-    li.append(actions);
-    if (confirming && confirming.name === name && confirming.key === key) {
-      const cancel = h("button", { type: "button", class: "pg-btn", text: "Cancelar" });
-      const confirm = h("button", { type: "button", class: "pg-btn pg-btn--filled", text: "Apagar" });
-      const note = h("span", { class: "mem-confirm__text", text: `Apagar ${cfg.noun}? Isso não pode ser desfeito.${cfg.removeNote ? " " + cfg.removeNote : ""}` });
-      const group = h("div", { class: "mem-confirm", role: "group", "aria-label": `Confirmar a exclusão de ${cfg.noun}` }, note, cancel, confirm);
-      actions.replaceChildren(group);
-      cancel.addEventListener("click", () => { confirming = null; renderSection(name); focusItem(name, key, "[data-mem-delete]"); });
-      confirm.addEventListener("click", () => remove(name, item, confirm));
+    if (note.tags) meta.append(h("span", { text: note.tags.split(/\s+/).filter(Boolean).map(tag => "#" + tag).join(" ") }));
+    meta.append(h("time", { datetime: note.updatedAt, title: "Alterada em " + formatTime(note.updatedAt), text: whenText(note.updatedAt) }));
+    li.append(h("div", { class: "mem-note__main" },
+      h("strong", { class: "mem-note__title", text: note.title }),
+      note.body ? h("p", { class: "mem-note__body", text: note.body }) : null, meta));
+    if (confirming === note.id) {
+      const cancel = h("button", { type: "button", class: "pg-btn mem-btn", text: "Cancelar" });
+      const confirm = h("button", { type: "button", class: "pg-btn pg-btn--filled mem-btn", text: "Apagar" });
+      const group = h("div", { class: "mem-confirm", role: "group", "aria-label": "Confirmar a exclusão da memória" },
+        h("span", { class: "mem-confirm__text", text: "Apagar esta memória? Não dá para desfazer." }), cancel, confirm);
+      cancel.addEventListener("click", () => { confirming = null; rerender(); });
+      confirm.addEventListener("click", () => {
+        confirm.disabled = true;
+        Api.memoryDelete(note.id).then(() => { confirming = null; toast("Memória apagada."); return reload("memories"); })
+          .catch(problem => { confirm.disabled = false; failure(message(problem)); });
+      });
       group.addEventListener("keydown", event => { if (event.key === "Escape") { event.stopPropagation(); cancel.click(); } });
+      li.dataset.confirming = "true";
+      li.append(group);
       queueMicrotask(() => cancel.focus());
     } else {
-      const edit = h("button", { type: "button", class: "pg-btn mem-btn", "data-mem-edit": true, "aria-label": `Editar ${cfg.title(item)}`, text: "Editar" });
-      const del = h("button", { type: "button", class: "pg-btn mem-btn", "data-mem-delete": true, "aria-label": `Apagar ${cfg.title(item)}`, text: "Apagar" });
-      edit.addEventListener("click", () => openForm(name, item));
-      del.addEventListener("click", () => { confirming = { name, key }; renderSection(name); });
-      actions.append(edit, del);
+      const edit = iconButton("#i-pencil", "Editar " + note.title);
+      const del = iconButton("#i-trash", "Apagar " + note.title);
+      edit.addEventListener("click", () => onEdit(note));
+      del.addEventListener("click", () => { confirming = note.id; rerender(); });
+      li.append(h("div", { class: "mem-note__actions" }, edit, del));
     }
     return li;
   }
-  function focusItem(name, key, selector) {
-    const li = [...manage.querySelectorAll(`[data-mem-list="${name}"] .mem-item`)].find(el => el.dataset.key === key);
-    const target = li && li.querySelector(selector);
-    if (target) target.focus();
+
+  /**
+   * O campo rápido de uma memória, aberto acima da lista: a primeira linha vira o título e o resto,
+   * o texto. Serve para criar e para editar. `fixedProject()` devolve o projeto da página (projetos)
+   * ou `null` (a memória escolhe o projeto num seletor).
+   */
+  function createComposer(slot, { fixedProject = null } = {}) {
+    const text = h("textarea", { class: "settings-input mem-compose__text", rows: 3, maxlength: 8200,
+      placeholder: "O que o modelo deve lembrar? A primeira linha vira o título.", "aria-label": "Texto da memória" });
+    const select = h("select", { "aria-label": "Projeto da memória" });
+    const tags = h("input", { class: "settings-input", type: "text", maxlength: 200, autocomplete: "off", spellcheck: "false",
+      placeholder: "Etiquetas, separadas por espaço", "aria-label": "Etiquetas" });
+    const error = h("p", { class: "settings-error mem-error", role: "alert", hidden: true });
+    const heading = h("p", { class: "mem-compose__heading" });
+    const save = h("button", { type: "submit", class: "pg-btn pg-btn--filled", text: "Salvar" });
+    const cancel = h("button", { type: "button", class: "pg-btn", text: "Cancelar" });
+    const more = h("div", { class: "mem-compose__more" },
+      fixedProject ? null : h("div", { class: "select-wrap" }, select, icon("#i-chevron")), tags);
+    const form = h("form", { class: "mem-card mem-compose", novalidate: true, hidden: true },
+      heading, text, more, error, h("div", { class: "mem-actions" }, cancel, save));
+    slot.replaceChildren(form);
+    let editing = null;
+    function fillProjects(current) {
+      if (fixedProject) return;
+      select.replaceChildren(new Option("Sem projeto", ""), ...state.data.projects.map(p => new Option(p.name, String(p.id))));
+      select.value = current == null ? "" : String(current);
+      if (select.value !== (current == null ? "" : String(current))) select.value = "";
+    }
+    function open(note) {
+      editing = note || null;
+      heading.textContent = note ? "Editar memória" : "Nova memória";
+      text.value = note ? note.title + (note.body ? "\n" + note.body : "") : "";
+      tags.value = note ? note.tags : "";
+      fillProjects(note ? note.projectId : null);
+      error.hidden = true; save.disabled = false;
+      form.hidden = false;
+      text.focus();
+      form.scrollIntoView({ block: "nearest" });
+    }
+    function close() { form.hidden = true; editing = null; }
+    cancel.addEventListener("click", close);
+    form.addEventListener("keydown", event => { if (event.key === "Escape") { event.stopPropagation(); close(); } });
+    text.addEventListener("keydown", event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.requestSubmit(); } });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const all = text.value.trim();
+      if (!all) { error.hidden = false; error.textContent = "Escreva o que o modelo deve lembrar."; text.focus(); return; }
+      const lines = all.split(/\r?\n/);
+      let title = lines[0].trim();
+      let body = lines.slice(1).join("\n").trim();
+      if ([...title].length > 200) { body = all; title = shorten(title, 80); }
+      const projectId = fixedProject ? fixedProject() : (select.value === "" ? null : Number(select.value));
+      save.disabled = true;
+      Api.memorySave({ id: editing ? editing.id : null, title, body, tags: tags.value, projectId }).then(() => {
+        toast(editing ? "Memória atualizada." : "Memória salva.");
+        close();
+        return reload("memories");
+      }).catch(problem => { save.disabled = false; error.hidden = false; error.textContent = message(problem); });
+    });
+    return { open, close, get isOpen() { return !form.hidden; } };
   }
 
-  /* ---- Auditoria (só leitura) ---- */
+  /* ---- Memórias salvas ---- */
+  const list = page.querySelector("#mem-list");
+  const listState = page.querySelector('[data-mem-state="memories"]');
+  const composer = createComposer(page.querySelector("#mem-composer-slot"));
+  function renderMemories() {
+    list.replaceChildren();
+    if (!state.loaded.memories) { setState(listState, "Carregando…"); return; }
+    if (state.errors.memories) { setState(listState, state.errors.memories, () => reload("memories")); return; }
+    let items = state.data.memories;
+    if (state.query) {
+      const query = normalize(state.query);
+      items = items.filter(item => normalize(item.title + " " + item.body + " " + item.tags + " " + projectName(item.projectId)).includes(query));
+    }
+    if (!items.length) {
+      setState(listState, state.data.memories.length ? "Nenhuma memória encontrada para essa busca." : "Nenhuma memória ainda. Guarde o que você quer que um agente lembre: uma decisão, uma preferência, uma ideia para depois.");
+      return;
+    }
+    setState(listState, "");
+    items.forEach(note => list.append(noteCard(note, { onEdit: composer.open, rerender: renderMemories })));
+  }
+  page.querySelector("#mem-new").addEventListener("click", () => composer.open(null));
+  page.querySelector("#mem-search").addEventListener("input", event => { state.query = event.target.value; renderMemories(); });
+
+  /* ---- Sobre você ---- */
+  const about = page.querySelector("#mem-about");
+  const aboutInputs = [...about.querySelectorAll("[data-about-key]")];
+  const factsList = about.querySelector("#mem-facts");
+  const aboutSave = about.querySelector("#mem-about-save");
+  const aboutReset = about.querySelector("#mem-about-reset");
+  const aboutStatus = about.querySelector("#mem-about-status");
+  const aboutError = about.querySelector("#mem-about-error");
+  const aboutState = page.querySelector('[data-mem-state="profile"]');
+  let aboutDirty = false;
+  const savedValue = key => { const fact = state.data.profile.find(f => f.key === key); return fact ? fact.value : ""; };
+  function factRow(key, value, isNew) {
+    const keyInput = h("input", { class: "settings-input mem-fact__key", type: "text", maxlength: 64, value: key, placeholder: "Assunto (ex.: cidade)",
+      "aria-label": "Assunto do fato", autocomplete: "off", spellcheck: "false" });
+    keyInput.readOnly = !isNew;
+    const valueInput = h("input", { class: "settings-input mem-fact__value", type: "text", maxlength: 2000, value, placeholder: "O que o modelo deve saber",
+      "aria-label": "Fato" + (key ? ": " + key : ""), autocomplete: "off" });
+    const remove = iconButton("#i-close", "Tirar este fato");
+    const li = h("li", { class: "mem-fact", "data-key": key, "data-new": isNew ? "true" : null }, keyInput, valueInput, remove);
+    remove.addEventListener("click", () => { li.remove(); markDirty(); });
+    return li;
+  }
+  function renderAbout() {
+    if (!state.loaded.profile) { setState(aboutState, "Carregando…"); return; }
+    if (state.errors.profile) { setState(aboutState, state.errors.profile, () => reload("profile")); return; }
+    setState(aboutState, "");
+    if (aboutDirty) return; // não apaga o que você está escrevendo
+    aboutInputs.forEach(input => { input.value = savedValue(input.dataset.aboutKey); });
+    factsList.replaceChildren(...state.data.profile.filter(f => !ABOUT_KEYS.includes(f.key)).map(f => factRow(f.key, f.value, false)));
+    aboutSave.disabled = true; aboutReset.hidden = true; aboutError.hidden = true;
+  }
+  function markDirty() {
+    aboutDirty = true; aboutSave.disabled = false; aboutReset.hidden = false; aboutStatus.textContent = "";
+  }
+  about.addEventListener("input", markDirty);
+  about.querySelector("#mem-fact-add").addEventListener("click", () => {
+    const row = factRow("", "", true);
+    factsList.append(row); markDirty(); row.querySelector("input").focus();
+  });
+  aboutReset.addEventListener("click", () => { aboutDirty = false; renderAbout(); });
+  about.addEventListener("submit", event => {
+    event.preventDefault();
+    const ops = [];
+    aboutInputs.forEach(input => {
+      const key = input.dataset.aboutKey, value = input.value.trim(), before = savedValue(key);
+      if (value === before.trim()) return;
+      ops.push(value ? () => Api.profileSet({ key, value }) : () => Api.profileDelete(key));
+    });
+    const kept = new Set();
+    for (const row of factsList.querySelectorAll(".mem-fact")) {
+      const key = row.querySelector(".mem-fact__key").value.trim();
+      const value = row.querySelector(".mem-fact__value").value.trim();
+      if (row.dataset.new && !key && !value) continue; // linha nova deixada em branco
+      if (!key) { aboutError.hidden = false; aboutError.textContent = "Dê um assunto a cada fato."; row.querySelector(".mem-fact__key").focus(); return; }
+      if (ABOUT_KEYS.includes(key) || kept.has(key) || (row.dataset.new && state.data.profile.some(f => f.key === key))) {
+        aboutError.hidden = false; aboutError.textContent = `O assunto "${key}" já existe.`; row.querySelector(".mem-fact__key").focus(); return;
+      }
+      kept.add(key);
+      if (!value) { aboutError.hidden = false; aboutError.textContent = `Escreva o fato de "${key}" ou tire a linha.`; row.querySelector(".mem-fact__value").focus(); return; }
+      if (value !== savedValue(key)) ops.push(() => Api.profileSet({ key, value }));
+    }
+    state.data.profile.filter(f => !ABOUT_KEYS.includes(f.key) && !kept.has(f.key)).forEach(f => ops.push(() => Api.profileDelete(f.key)));
+    aboutError.hidden = true;
+    aboutSave.disabled = true;
+    ops.reduce((chain, op) => chain.then(op), Promise.resolve()).then(() => {
+      aboutDirty = false;
+      aboutStatus.textContent = ops.length ? "Salvo." : "Nada mudou.";
+      return reload("profile");
+    }).catch(problem => { aboutSave.disabled = false; aboutError.hidden = false; aboutError.textContent = message(problem); });
+  });
+
+  /* ---- Histórico de acesso (só leitura) ---- */
+  const history = page.querySelector("#mem-history");
+  const auditList = history.querySelector('[data-mem-list="audit"]');
+  const auditState = history.querySelector('[data-mem-state="audit"]');
   const scopeLabels = { profile: "o perfil", projects: "os projetos", memories: "as memórias" };
   const decisionLabels = {
     allow_once: "Permitido uma vez", allow_session: "Permitido na sessão", allow_session_cached: "Permitido (já liberado)",
@@ -267,12 +330,11 @@
     return h("li", { class: "mem-id", title, text });
   }
   function renderAudit() {
-    const list = manage.querySelector('[data-mem-list="audit"]');
-    list.replaceChildren();
-    if (!state.loaded.audit) { setState("audit", "Carregando…"); return; }
-    if (state.errors.audit) { setState("audit", state.errors.audit, true); return; }
-    if (!state.data.audit.length) { setState("audit", "Nenhuma leitura registrada ainda. Quando um agente pedir sua memória, o pedido aparece aqui."); return; }
-    setState("audit", "");
+    auditList.replaceChildren();
+    if (!state.loaded.audit) { setState(auditState, "Carregando…"); return; }
+    if (state.errors.audit) { setState(auditState, state.errors.audit, () => reload("audit")); return; }
+    if (!state.data.audit.length) { setState(auditState, "Nenhuma leitura registrada ainda. Quando um agente pedir sua memória, o pedido aparece aqui."); return; }
+    setState(auditState, "");
     state.data.audit.forEach(row => {
       const info = decisionInfo(row.decision);
       const badge = h("span", { class: "pg-badge mem-outcome", "data-outcome": info.outcome }, info.outcome === "other" ? null : icon(info.outcome === "allowed" ? "#i-check" : "#i-close"), info.label);
@@ -290,134 +352,50 @@
       } else if (info.outcome === "allowed") {
         li.append(h("p", { class: "mem-item__meta", text: "Nenhum resultado registrado para esta leitura." }));
       }
-      list.append(li);
+      auditList.append(li);
     });
   }
+  history.querySelector("#mem-audit-refresh").addEventListener("click", () => {
+    setState(auditState, "Atualizando…");
+    reload("audit").then(() => toast("Histórico atualizado."));
+  });
 
+  /* ---- Contagens (aqui, nas configurações e na barra lateral) ---- */
+  const counts = { profile: ["fato", "fatos"], projects: ["projeto", "projetos"], memories: ["memória", "memórias"], audit: ["leitura", "leituras"] };
+  const plural = (name, n) => `${n} ${counts[name][n === 1 ? 0 : 1]}`;
+  function renderCounts() {
+    Object.keys(counts).forEach(name => {
+      const known = state.loaded[name] && !state.errors[name];
+      const n = state.data[name].length;
+      document.querySelectorAll(`[data-mem-count="${name}"]`).forEach(el => { el.textContent = known && n ? " · " + n : ""; });
+      document.querySelectorAll(`[data-settings-mem-count="${name}"]`).forEach(el => { el.textContent = known ? plural(name, n) : "—"; });
+    });
+    const last = state.data.audit[0];
+    const lastEl = document.querySelector("#settings-mem-last");
+    if (lastEl) lastEl.textContent = last ? `${formatTime(last.at)} · ${last.subject}` : (state.loaded.audit && !state.errors.audit ? "Nenhuma leitura ainda" : "—");
+  }
   function renderAll() {
     renderCounts();
-    ["profile", "projects", "memories"].forEach(renderSection);
+    renderAbout();
+    renderMemories();
     renderAudit();
-    if (editing && editing.name === "memories") fillProjectOptions();
-  }
-
-  /* ---- Formulários ---- */
-  function buildForm(name) {
-    const form = manage.querySelector(`[data-mem-form="${name}"]`);
-    const cfg = sections[name];
-    const fields = cfg.fields.map(field => {
-      const id = `mem-f-${name}-${field.name}`;
-      let control;
-      if (field.kind === "textarea") control = h("textarea", { class: "settings-input", id, name: field.name, rows: field.rows, maxlength: field.max });
-      else if (field.kind === "project") {
-        control = h("select", { id, name: field.name });
-        control = h("div", { class: "select-wrap" }, control, icon("#i-chevron"));
-      } else control = h("input", { class: "settings-input", id, name: field.name, type: "text", maxlength: field.max, autocomplete: "off", spellcheck: "false" });
-      return h("div", { class: "mem-field" }, h("label", { for: id, text: field.label }), control, field.hint ? h("small", { text: field.hint }) : null);
-    });
-    const error = h("p", { class: "settings-error mem-error", role: "alert", hidden: true });
-    const save = h("button", { type: "submit", class: "pg-btn pg-btn--filled", text: "Salvar" });
-    const cancel = h("button", { type: "button", class: "pg-btn", text: "Cancelar" });
-    form.append(h("h3", { class: "mem-form__title" }), ...fields, error, h("div", { class: "mem-form__actions" }, cancel, save));
-    cancel.addEventListener("click", () => closeForm(true));
-    form.addEventListener("keydown", event => { if (event.key === "Escape") { event.stopPropagation(); closeForm(true); } });
-    form.addEventListener("submit", event => { event.preventDefault(); submit(name, form, error, save); });
-  }
-  function fillProjectOptions() {
-    const select = manage.querySelector("#mem-f-memories-projectId");
-    if (!select) return;
-    const current = select.value;
-    select.replaceChildren(new Option("Sem projeto", ""), ...state.data.projects.map(project => new Option(project.name, String(project.id))));
-    select.value = [...select.options].some(option => option.value === current) ? current : "";
-  }
-  function openForm(name, item) {
-    if (editing) closeForm(false);
-    confirming = null; renderSection(name);
-    const form = manage.querySelector(`[data-mem-form="${name}"]`);
-    const cfg = sections[name];
-    editing = { name, item: item || null };
-    if (name === "memories") fillProjectOptions();
-    const values = cfg.values(item || null);
-    cfg.fields.forEach(field => {
-      const control = form.elements[field.name];
-      control.value = values[field.name];
-      control.readOnly = Boolean(item && field.lockWhenEditing);
-    });
-    form.querySelector(".mem-form__title").textContent = cfg.formTitle[item ? 1 : 0];
-    const error = form.querySelector(".mem-error");
-    error.hidden = true; error.textContent = "";
-    form.hidden = false;
-    form.querySelector('[type="submit"]').disabled = false;
-    const first = cfg.fields.find(field => !(item && field.lockWhenEditing));
-    form.elements[first.name].focus();
-    form.scrollIntoView({ block: "nearest" });
-  }
-  function closeForm(restoreFocus) {
-    if (!editing) return;
-    const { name, item } = editing;
-    const form = manage.querySelector(`[data-mem-form="${name}"]`);
-    form.hidden = true;
-    editing = null;
-    if (restoreFocus) {
-      const key = item ? sections[name].key(item) : null;
-      if (key) focusItem(name, key, "[data-mem-edit]");
-      else manage.querySelector(`[data-mem-new="${name}"]`).focus();
-    }
-  }
-  function submit(name, form, error, save) {
-    const cfg = sections[name];
-    const values = {};
-    cfg.fields.forEach(field => { values[field.name] = form.elements[field.name].value; });
-    const empty = cfg.fields.find(field => field.missing && !values[field.name].trim());
-    if (empty) {
-      error.hidden = false; error.textContent = empty.missing;
-      form.elements[empty.name].focus();
-      return;
-    }
-    error.hidden = true;
-    save.disabled = true;
-    const item = editing && editing.item;
-    cfg.save(values, item).then(() => {
-      toast(cfg.saved);
-      const key = item ? cfg.key(item) : null;
-      closeForm(false);
-      return loadSection(name).then(() => { renderAll(); if (key) focusItem(name, key, "[data-mem-edit]"); else manage.querySelector(`[data-mem-new="${name}"]`).focus(); });
-    }).catch(problem => {
-      save.disabled = false;
-      error.hidden = false; error.textContent = message(problem);
-    });
-  }
-  function remove(name, item, button) {
-    const cfg = sections[name];
-    button.disabled = true;
-    cfg.remove(item).then(() => {
-      confirming = null;
-      toast("Apagado.");
-      const reload = name === "projects" ? ["projects", "memories"] : [name];
-      return Promise.all(reload.map(loadSection));
-    }).then(() => {
-      renderAll();
-      manage.querySelector(`[data-mem-new="${name}"]`).focus();
-    }).catch(problem => { button.disabled = false; failure(message(problem)); });
   }
 
   /* ---- Ligações ---- */
-  Object.keys(sections).forEach(buildForm);
-  manage.querySelectorAll("[data-mem-new]").forEach(button => button.addEventListener("click", () => openForm(button.dataset.memNew, null)));
-  manage.querySelector("#mem-search").addEventListener("input", event => { state.query = event.target.value; renderSection("memories"); });
-  manage.querySelector("#mem-audit-refresh").addEventListener("click", () => {
-    setState("audit", "Atualizando…");
-    loadSection("audit").then(() => { renderAll(); toast("Auditoria atualizada."); });
-  });
-
-  // a página de memória abriu: recarrega o que está guardado
+  // recarrega ao abrir os painéis da memória nas configurações e as páginas de projetos
   const app = document.querySelector("#app");
-  new MutationObserver(() => { if (app.dataset.view === "memoria") refresh(false); }).observe(app, { attributes: true, attributeFilter: ["data-view"] });
-  // a aba Memória das configurações abriu: atualiza os números
-  const settingsPanel = document.querySelector("#settings-memoria");
-  new MutationObserver(() => { if (!settingsPanel.hidden) refresh(false); }).observe(settingsPanel, { attributes: true, attributeFilter: ["hidden"] });
-  document.querySelector("#open-memory-manage").addEventListener("click", () => { dialog.close(); navigate("memoria"); selectTab("profile", false); });
-  document.querySelector("#open-memory-audit").addEventListener("click", () => { dialog.close(); navigate("memoria"); selectTab("audit", false); });
+  const pagesWithMemory = ["projetos", "projeto"];
+  new MutationObserver(() => { if (pagesWithMemory.includes(app.dataset.view)) refresh(false); }).observe(app, { attributes: true, attributeFilter: ["data-view"] });
+  const panels = ["#settings-memoria", "#settings-personalizacao"].map(id => document.querySelector(id));
+  const panelOpen = () => dialog.open && panels.some(panel => !panel.hidden);
+  panels.forEach(panel => new MutationObserver(() => { if (panelOpen()) refresh(false); }).observe(panel, { attributes: true, attributeFilter: ["hidden"] }));
+  dialog.addEventListener("close", () => composer.close());
+
+  window.MemoryKit = {
+    state, refresh, reload, loadSection, noteCard, createComposer, projectName, formatTime, whenText, message, h, setState,
+    /** Chama `fn` sempre que os dados da memória mudam. */
+    onChange: fn => listeners.add(fn)
+  };
   renderAll();
-  if (app.dataset.view === "memoria" || !settingsPanel.hidden) refresh(true);
+  if (pagesWithMemory.includes(app.dataset.view) || panelOpen()) refresh(true);
 })();

@@ -10,6 +10,7 @@ mod commands;
 mod demo;
 mod real;
 mod server_view;
+mod title_bar;
 
 use std::sync::Arc;
 
@@ -37,6 +38,14 @@ fn main() {
         // Só o comando `workdir_pick` usa o plugin; nenhuma permissão `dialog:*` é concedida à UI.
         .plugin(tauri_plugin_dialog::init())
         .manage(backend)
+        // A barra nasce clara; a interface a acerta com o tema salvo assim que carrega.
+        .setup(|app| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = title_bar::paint(&window, false);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::settings_get,
             commands::settings_save,
@@ -67,6 +76,7 @@ fn main() {
             commands::model_prefs_reset,
             commands::server_snapshot,
             commands::server_detail,
+            commands::window_theme,
         ])
         .build(tauri::generate_context!())
         .expect("falha ao iniciar o IA_SH_2")

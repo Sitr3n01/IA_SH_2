@@ -10,6 +10,8 @@
 
   function render() {
     const dark = root.dataset.theme === 'dark';
+    // a barra de título do Windows acompanha o tema (o Api carrega antes deste arquivo)
+    if (window.Api) Api.windowTheme(dark).catch(() => {});
     theme.setAttribute('aria-pressed', String(dark));
     theme.setAttribute('aria-label', dark ? 'Usar tema claro' : 'Usar tema escuro');
     theme.title = dark ? 'Usar tema claro' : 'Usar tema escuro';

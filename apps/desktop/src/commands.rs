@@ -225,6 +225,12 @@ pub async fn server_snapshot(
     backend.server_snapshot().await
 }
 
+/// Pinta a barra de título do Windows nas cores do tema da interface (`dark`).
+#[tauri::command]
+pub fn window_theme(window: tauri::WebviewWindow, dark: bool) -> Result<(), String> {
+    crate::title_bar::paint(&window, dark)
+}
+
 /// A página completa do servidor.
 #[tauri::command]
 pub async fn server_detail(

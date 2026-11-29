@@ -437,7 +437,7 @@
     refresh();
     timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);
   }
-  window.addEventListener("hashchange", onRoute);
+  document.addEventListener("ia:route", onRoute);
   document.querySelectorAll("[data-open-server-page]").forEach(button => button.addEventListener("click", () => navigate("servidor")));
   onRoute();
 })();

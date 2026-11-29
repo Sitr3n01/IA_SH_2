@@ -38,9 +38,11 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
      - só o usuário em balão;
      - cabeçalho só com o título;
      - seletores sem cápsula; o motor é o submenu "Motor" do menu de modelos (decisão do dono, 29/11);
-     - barra lateral estática (Novo, Projetos, Fixados, Recentes) com o rodapé compacto;
-     - painel "Servidor" à direita, estático como a barra lateral, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada);
-     - "Painel do servidor" no menu do usuário: a página completa (Visão geral, Modelos, Requisições, Conexão), só de leitura.
+     - barra lateral (Novo, Projetos, Recentes) com o rodapé compacto; ela recolhe e abre deslizando (decisão do dono, 29/11);
+     - a memória fica só nas configurações (Personalização → Sobre você; Memória → acesso, memórias salvas e histórico), sem página própria;
+     - painel "Servidor" à direita, que abre e fecha deslizando, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada);
+     - menu do usuário só com Perfil, Painel do servidor (a página completa, só de leitura) e Todas as configurações;
+     - barra de título nativa do Windows, pintada nas cores do tema (DWM, `src/title_bar.rs`).
    - **Cada refino:** registre-o no `design/ahri/README.md` com uma captura nova em `evidencias/`. Respeite a redução de movimento (`data-reduce-motion` e `prefers-reduced-motion`).
 
 ## Mapa do código

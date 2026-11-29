@@ -33,6 +33,7 @@
     "allow-model-prefs-save",
     "allow-model-prefs-reset",
     "allow-server-snapshot",
-    "allow-server-detail"
+    "allow-server-detail",
+    "allow-window-theme"
   ]
 }

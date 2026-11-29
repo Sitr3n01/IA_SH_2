@@ -20,6 +20,7 @@
 <script src="perfis.js" defer></script>
 <script src="ligacao.js" defer></script>
 <script src="memoria.js" defer></script>
+<script src="projetos.js" defer></script>
 <script src="conversas.js" defer></script>
 <script src="servidor.js" defer></script>
 <script src="servidor-pagina.js" defer></script>
@@ -56,6 +57,7 @@
 <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></symbol>
 <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M6 3v5m0 4v9M12 3v11m0 4v3M18 3v2m0 4v12"/><path d="M3 8h6M9 14h6M15 5h6"/></symbol>
 <symbol id="i-bell" viewBox="0 0 24 24"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5zM10 21h4"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
 <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 3v18h17M8 16v-4M13 16V7M18 16v-7"/></symbol>
 </defs></svg>
 <a class="skip-link pg-btn pg-btn--filled" href="#main">Ir para o conteúdo</a>
@@ -68,7 +70,7 @@
     </div>
     <button class="pg-btn pg-nav__new" data-new><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Novo<kbd>Ctrl K</kbd></button>
     <section class="nav-section" aria-label="Projetos">
-      <div class="pg-nav__label">Projetos</div>
+      <a class="pg-nav__label nav-label-link" href="#projetos" data-chat-route="projetos">Projetos</a>
       <div class="nav-list" id="project-list"></div>
     </section>
     <section class="nav-section nav-history" aria-label="Conversas recentes">
@@ -130,46 +132,47 @@
         </section>
         <p class="agent-note"><svg class="pg-icon" aria-hidden="true"><use href="#i-lock"/></svg>O agente pede sua permissão antes de agir.</p>
       </section>
-      <section class="memory view content-column" data-view="memoria" hidden aria-label="Memória">
-        <div class="page-intro"><svg class="pg-icon" aria-hidden="true"><use href="#i-memory"/></svg><h1>Um pouco de contexto faz diferença.</h1><p>Escolha o que o modelo pode conhecer sobre você.<br>O acesso é autorizado a cada sessão.</p></div>
-        <div class="memory-list">
-          <button class="memory-row" data-memory="Perfil" aria-pressed="false"><svg class="pg-icon" aria-hidden="true"><use href="#i-file"/></svg><span><strong>Seu perfil<span class="mem-count" data-mem-count="profile"></span></strong><small>Preferências e informações que você decidiu guardar.</small></span><span class="memory-state">Desligado</span><span class="switch" aria-hidden="true"></span></button>
-          <button class="memory-row" data-memory="Projetos" aria-pressed="false"><svg class="pg-icon" aria-hidden="true"><use href="#i-folder"/></svg><span><strong>Seus projetos<span class="mem-count" data-mem-count="projects"></span></strong><small>Contexto, decisões e próximos passos de cada projeto.</small></span><span class="memory-state">Desligado</span><span class="switch" aria-hidden="true"></span></button>
-          <button class="memory-row" data-memory="Memórias" aria-pressed="false"><svg class="pg-icon" aria-hidden="true"><use href="#i-book"/></svg><span><strong>Suas memórias<span class="mem-count" data-mem-count="memories"></span></strong><small>Ideias e aprendizados para retomar quando precisar.</small></span><span class="memory-state">Desligado</span><span class="switch" aria-hidden="true"></span></button>
+      <section class="projects-page view content-column" data-view="projetos" hidden aria-labelledby="prj-title">
+        <header class="prj-head">
+          <div><h1 id="prj-title">Projetos</h1><p>Cada projeto reúne o contexto de um trabalho: o que ele é, o estado e o que você já decidiu. Um agente lê, com a sua licença.</p></div>
+          <button type="button" class="pg-btn pg-btn--filled" id="prj-new"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Novo projeto</button>
+        </header>
+        <form class="mem-card prj-create" id="prj-create" novalidate hidden aria-label="Novo projeto">
+          <div class="mem-field"><label for="prj-create-name">Nome</label><input class="settings-input" id="prj-create-name" type="text" maxlength="120" autocomplete="off" placeholder="Por exemplo: Horta em casa"></div>
+          <div class="mem-field"><label for="prj-create-summary">Sobre o projeto <small>opcional</small></label><textarea class="settings-input" id="prj-create-summary" rows="3" maxlength="1000" placeholder="O objetivo, o estado atual e as decisões importantes."></textarea></div>
+          <p class="settings-error mem-error" id="prj-create-error" role="alert" hidden></p>
+          <div class="mem-actions"><button type="button" class="pg-btn" id="prj-create-cancel">Cancelar</button><button type="submit" class="pg-btn pg-btn--filled">Criar projeto</button></div>
+        </form>
+        <label class="mem-search prj-search"><svg class="pg-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="prj-search" placeholder="Buscar projetos" aria-label="Buscar projetos" autocomplete="off"></label>
+        <p class="mem-state" id="prj-state" role="status" hidden></p>
+        <ul class="prj-grid" id="prj-grid" aria-label="Projetos"></ul>
+      </section>
+      <section class="project-page view content-column" data-view="projeto" hidden aria-labelledby="prj-name">
+        <a class="prj-back" href="#projetos"><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg>Projetos</a>
+        <header class="prj-detail-head"><svg class="pg-icon prj-detail-icon" aria-hidden="true"><use href="#i-folder"/></svg><div><h1 id="prj-name">Projeto</h1><p id="prj-meta"></p></div></header>
+        <div class="prj-layout">
+          <section class="mem-section prj-notes" aria-labelledby="prj-notes-title">
+            <div class="mem-section__head mem-section__head--row"><h2 id="prj-notes-title">Memórias do projeto</h2><button type="button" class="pg-btn pg-btn--filled" id="prj-note-new"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Nova memória</button></div>
+            <div id="prj-composer-slot"></div>
+            <p class="mem-state" id="prj-notes-state" role="status" hidden></p>
+            <ul class="mem-notes" id="prj-notes" aria-label="Memórias do projeto"></ul>
+          </section>
+          <aside class="prj-side" aria-label="Detalhes do projeto">
+            <form class="mem-card prj-about" id="prj-about" novalidate>
+              <h2>Sobre o projeto</h2>
+              <p class="mem-hint">É o que um agente lê sobre este projeto, com a sua licença.</p>
+              <div class="mem-field"><label for="prj-about-name">Nome</label><input class="settings-input" id="prj-about-name" type="text" maxlength="120" autocomplete="off"></div>
+              <div class="mem-field"><label for="prj-about-summary">Descrição</label><textarea class="settings-input" id="prj-about-summary" rows="6" maxlength="1000" placeholder="O objetivo, o estado atual e as decisões importantes."></textarea><small class="mem-counter" id="prj-about-count"></small></div>
+              <p class="settings-error mem-error" id="prj-about-error" role="alert" hidden></p>
+              <div class="mem-actions"><p class="mem-status" id="prj-about-status" role="status"></p><button type="submit" class="pg-btn pg-btn--filled" id="prj-about-save" disabled>Salvar</button></div>
+            </form>
+            <section class="mem-card prj-danger" aria-labelledby="prj-danger-title">
+              <h2 id="prj-danger-title">Apagar projeto</h2>
+              <p class="mem-hint">As memórias dele continuam salvas, sem projeto.</p>
+              <div class="mem-actions" id="prj-danger-actions"><button type="button" class="pg-btn" id="prj-delete"><svg class="pg-icon" aria-hidden="true"><use href="#i-trash"/></svg>Apagar projeto</button></div>
+            </section>
+          </aside>
         </div>
-        <section class="pg-ask memory-summary"><div class="pg-ask__title"><svg class="pg-icon" aria-hidden="true"><use href="#i-lock"/></svg>Você escolhe o que compartilhar</div><p id="memory-summary">Nenhuma parte da memória está selecionada.</p><div class="pg-ask__who">Destino desta prévia: modelo local · seleção ilustrativa</div><div class="memory-actions"><button class="pg-btn pg-btn--filled" id="memory-confirm" disabled>Usar na próxima conversa</button><button class="pg-btn" id="memory-deny" hidden>Negar</button></div></section>
-        <section class="mem-manage" id="mem-manage" aria-labelledby="mem-manage-title">
-          <div class="mem-manage__head"><h2 id="mem-manage-title">O que está guardado</h2><p>Só este app escreve aqui. O agente apenas lê, com a sua licença, e cada leitura fica na auditoria.</p></div>
-          <div class="mem-tabs" role="tablist" aria-label="Partes da memória">
-            <button type="button" class="pg-chip mem-tab" role="tab" id="mem-tab-profile" data-mem-tab="profile" aria-controls="mem-panel-profile" aria-selected="true">Perfil<span class="pg-chip__meta" data-mem-tab-count="profile"></span></button>
-            <button type="button" class="pg-chip mem-tab" role="tab" id="mem-tab-projects" data-mem-tab="projects" aria-controls="mem-panel-projects" aria-selected="false" tabindex="-1">Projetos<span class="pg-chip__meta" data-mem-tab-count="projects"></span></button>
-            <button type="button" class="pg-chip mem-tab" role="tab" id="mem-tab-memories" data-mem-tab="memories" aria-controls="mem-panel-memories" aria-selected="false" tabindex="-1">Memórias<span class="pg-chip__meta" data-mem-tab-count="memories"></span></button>
-            <button type="button" class="pg-chip mem-tab" role="tab" id="mem-tab-audit" data-mem-tab="audit" aria-controls="mem-panel-audit" aria-selected="false" tabindex="-1">Auditoria<span class="pg-chip__meta" data-mem-tab-count="audit"></span></button>
-          </div>
-          <div class="mem-panel" role="tabpanel" id="mem-panel-profile" data-mem-panel="profile" aria-labelledby="mem-tab-profile" tabindex="0">
-            <div class="mem-toolbar"><p>Fatos curtos sobre você, como nome, cidade ou idioma.</p><button type="button" class="pg-btn pg-btn--filled" data-mem-new="profile"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Novo fato</button></div>
-            <form class="mem-form" data-mem-form="profile" aria-label="Fato do perfil" novalidate hidden></form>
-            <p class="mem-state" data-mem-state="profile" role="status"></p>
-            <ul class="mem-items" data-mem-list="profile" aria-label="Fatos do perfil"></ul>
-          </div>
-          <div class="mem-panel" role="tabpanel" id="mem-panel-projects" data-mem-panel="projects" aria-labelledby="mem-tab-projects" tabindex="0" hidden>
-            <div class="mem-toolbar"><p>Contexto, decisões e próximos passos de cada projeto.</p><button type="button" class="pg-btn pg-btn--filled" data-mem-new="projects"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Novo projeto</button></div>
-            <form class="mem-form" data-mem-form="projects" aria-label="Projeto" novalidate hidden></form>
-            <p class="mem-state" data-mem-state="projects" role="status"></p>
-            <ul class="mem-items" data-mem-list="projects" aria-label="Projetos"></ul>
-          </div>
-          <div class="mem-panel" role="tabpanel" id="mem-panel-memories" data-mem-panel="memories" aria-labelledby="mem-tab-memories" tabindex="0" hidden>
-            <div class="mem-toolbar"><label class="mem-search"><svg class="pg-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="mem-search" placeholder="Buscar nas memórias" aria-label="Buscar nas memórias" autocomplete="off"></label><button type="button" class="pg-btn pg-btn--filled" data-mem-new="memories"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Nova memória</button></div>
-            <form class="mem-form" data-mem-form="memories" aria-label="Memória" novalidate hidden></form>
-            <p class="mem-state" data-mem-state="memories" role="status"></p>
-            <ul class="mem-items" data-mem-list="memories" aria-label="Memórias"></ul>
-          </div>
-          <div class="mem-panel" role="tabpanel" id="mem-panel-audit" data-mem-panel="audit" aria-labelledby="mem-tab-audit" tabindex="0" hidden>
-            <div class="mem-toolbar"><p>Quem leu o quê, quando e o que foi negado. A auditoria só pode ser lida: ninguém a edita nem a apaga.</p><button type="button" class="pg-btn" id="mem-audit-refresh"><svg class="pg-icon" aria-hidden="true"><use href="#i-clock"/></svg>Atualizar</button></div>
-            <p class="mem-state" data-mem-state="audit" role="status"></p>
-            <ul class="mem-items mem-audit-list" data-mem-list="audit" aria-label="Leituras da memória"></ul>
-          </div>
-        </section>
       </section>
       <section class="server-page view content-column" data-view="servidor" hidden aria-labelledby="srv-title">
         <div class="srv-intro"><h1 id="srv-title">Painel do servidor</h1><p>O que o servidor local está fazendo, o que cada modelo sabe fazer e o que a máquina aguenta.</p></div>
@@ -246,18 +249,8 @@
 <div id="user-menu" class="composer-menu account-menu" popover="auto" role="menu" aria-label="Menu do usuário">
   <button type="button" class="account-menu__profile" role="menuitem" data-settings="conta" tabindex="-1"><span class="pg-avatar" data-profile-avatar aria-hidden="true">U</span><span class="account-menu__identity"><span class="account-menu__name" data-profile-nickname>Usuário</span><small>Perfil local</small></span><svg class="pg-icon account-menu__arrow" aria-hidden="true"><use href="#i-chevron"/></svg></button>
   <div class="account-menu__divider" role="separator"></div>
-  <button type="button" class="account-menu__item" role="menuitem" data-settings="preferencias" tabindex="-1"><svg class="pg-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h3m4 0h9M4 17h9m4 0h3"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg><span>Todas as configurações</span></button>
-  <button type="button" class="account-menu__item" id="account-appearance" role="menuitem" popovertarget="appearance-menu" aria-haspopup="menu" aria-controls="appearance-menu" aria-expanded="false" tabindex="-1"><svg class="pg-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></svg><span>Aparência<small data-theme-name>Claro</small></span><svg class="pg-icon account-menu__arrow" aria-hidden="true"><use href="#i-chevron"/></svg></button>
-  <div id="appearance-menu" class="composer-menu" popover="auto" role="menu" aria-label="Aparência">
-    <button type="button" class="composer-menu__option submenu-back" role="menuitem" data-theme-back tabindex="-1"><span>Voltar ao usuário</span></button>
-    <div class="composer-menu__heading" role="presentation">Aparência</div>
-    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-theme-option="light" tabindex="-1"><span>Claro</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-theme-option="dark" tabindex="-1"><span>Escuro</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  </div>
-  <button type="button" class="account-menu__item" role="menuitem" data-account-route="memoria" tabindex="-1"><svg class="pg-icon" aria-hidden="true"><use href="#i-memory"/></svg><span>Memória</span></button>
   <button type="button" class="account-menu__item" role="menuitem" data-account-route="servidor" tabindex="-1"><svg class="pg-icon" aria-hidden="true"><use href="#i-chart"/></svg><span>Painel do servidor</span></button>
-  <div class="account-menu__divider" role="separator"></div>
-  <button type="button" class="account-menu__item" role="menuitem" data-settings="sobre" tabindex="-1"><svg class="pg-icon" aria-hidden="true"><use href="#i-book"/></svg><span>Sobre o IA_SH_2</span></button>
+  <button type="button" class="account-menu__item" role="menuitem" data-settings="preferencias" tabindex="-1"><svg class="pg-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h3m4 0h9M4 17h9m4 0h3"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg><span>Todas as configurações</span></button>
 </div>
 <div id="conversation-menu" class="composer-menu" popover="auto" role="menu" aria-label="Ações da conversa">
   <button type="button" class="composer-menu__option" role="menuitem" data-conversation-action="rename" tabindex="-1"><span>Renomear</span></button>
@@ -314,8 +307,8 @@
         <section class="settings-nav-group" data-settings-group><h2>Conta</h2>
           <button class="settings-nav-item" data-settings-tab="conta" data-settings-search="perfil foto nome apelido usuário" aria-controls="settings-conta" aria-current="page"><svg class="pg-icon" aria-hidden="true"><use href="#i-user"/></svg>Conta</button>
           <button class="settings-nav-item" data-settings-tab="preferencias" data-settings-search="idioma enviar mensagem enter" aria-controls="settings-preferencias"><svg class="pg-icon" aria-hidden="true"><use href="#i-sliders"/></svg>Preferências</button>
-          <button class="settings-nav-item" data-settings-tab="personalizacao" data-settings-search="instruções tom resposta" aria-controls="settings-personalizacao"><svg class="pg-icon" aria-hidden="true"><use href="#i-pencil"/></svg>Personalização</button>
-          <button class="settings-nav-item" data-settings-tab="memoria" data-settings-search="contexto perfil projetos memórias auditoria apagar dados privacidade" aria-controls="settings-memoria"><svg class="pg-icon" aria-hidden="true"><use href="#i-memory"/></svg>Memória</button>
+          <button class="settings-nav-item" data-settings-tab="personalizacao" data-settings-search="instruções tom resposta sobre você nome trabalho preferências perfil" aria-controls="settings-personalizacao"><svg class="pg-icon" aria-hidden="true"><use href="#i-pencil"/></svg>Personalização</button>
+          <button class="settings-nav-item" data-settings-tab="memoria" data-settings-search="contexto acesso agentes memórias salvas histórico auditoria apagar dados privacidade" aria-controls="settings-memoria"><svg class="pg-icon" aria-hidden="true"><use href="#i-memory"/></svg>Memória</button>
           <button class="settings-nav-item" data-settings-tab="notificacoes" data-settings-search="avisos tarefas permissões" aria-controls="settings-notificacoes"><svg class="pg-icon" aria-hidden="true"><use href="#i-bell"/></svg>Notificações</button>
         </section>
         <section class="settings-nav-group" data-settings-group><h2>Ambiente</h2>
@@ -350,17 +343,52 @@
           <section class="settings-section"><h2>Acessibilidade</h2><div class="settings-card"><label class="settings-row" for="reduce-motion"><span>Reduzir movimento<small>Desativa as animações da interface.</small></span><input class="settings-switch" type="checkbox" role="switch" id="reduce-motion"></label></div></section>
         </section>
         <section class="settings-panel" id="settings-personalizacao" data-settings-panel="personalizacao" aria-label="Personalização" hidden>
-          <section class="settings-section"><h2>Como você gosta de conversar?</h2><div class="settings-card"><label class="settings-field" for="custom-instructions">Instruções pessoais<small>Preferências de estilo e contexto que você gostaria de informar ao modelo.</small><textarea class="settings-input" id="custom-instructions" rows="5" placeholder="Por exemplo: prefiro respostas em português, com exemplos práticos."></textarea></label><p class="settings-note">Campo de demonstração. As instruções não são enviadas a um modelo nesta prévia.</p></div></section>
+          <section class="settings-section" aria-labelledby="mem-about-title">
+            <h2 id="mem-about-title">Sobre você</h2>
+            <p class="settings-note mem-lead">O que os modelos devem saber para responder do seu jeito, em toda conversa em que você liberar o perfil (em Memória).</p>
+            <form class="settings-card mem-about" id="mem-about" novalidate>
+              <div class="mem-field"><label for="mem-about-nome">Como os modelos devem te chamar?</label><input class="settings-input" id="mem-about-nome" data-about-key="nome" type="text" maxlength="2000" autocomplete="off" placeholder="Seu nome ou apelido"></div>
+              <div class="mem-field"><label for="mem-about-trabalho">O que você faz?</label><textarea class="settings-input" id="mem-about-trabalho" data-about-key="trabalho" rows="2" maxlength="2000" placeholder="Por exemplo: desenvolvo jogos e estudo IA local."></textarea></div>
+              <div class="mem-field"><label for="mem-about-preferencias">Como você prefere as respostas?</label><textarea class="settings-input" id="mem-about-preferencias" data-about-key="preferencias" rows="3" maxlength="2000" placeholder="Por exemplo: em português, direto ao ponto, com exemplos práticos."></textarea></div>
+              <div class="mem-facts">
+                <div class="mem-facts__head"><span>Outros fatos</span><button type="button" class="pg-btn mem-btn" id="mem-fact-add"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Adicionar fato</button></div>
+                <ul class="mem-facts__list" id="mem-facts" aria-label="Outros fatos"></ul>
+              </div>
+              <p class="settings-error mem-error" id="mem-about-error" role="alert" hidden></p>
+              <div class="mem-actions"><p class="mem-status" id="mem-about-status" role="status"></p><button type="button" class="pg-btn" id="mem-about-reset" hidden>Descartar</button><button type="submit" class="pg-btn pg-btn--filled" id="mem-about-save" disabled>Salvar</button></div>
+            </form>
+            <p class="mem-state" data-mem-state="profile" role="status" hidden></p>
+          </section>
         </section>
         <section class="settings-panel" id="settings-memoria" data-settings-panel="memoria" aria-label="Memória" hidden>
-          <section class="settings-section"><h2>Contexto sob seu controle</h2><div class="settings-card settings-card--intro"><svg class="pg-icon" aria-hidden="true"><use href="#i-memory"/></svg><p>Seu perfil, seus projetos e suas memórias podem ajudar a dar contexto à conversa. Você escolhe o que compartilhar em cada sessão.</p><button class="pg-btn" id="open-memory-settings">Escolher contexto</button></div></section>
-          <section class="settings-section"><h2>O que está guardado</h2><div class="settings-card">
-            <div class="settings-row"><span>Perfil<small>Fatos curtos sobre você.</small></span><span class="settings-value" data-settings-mem-count="profile">—</span></div>
-            <div class="settings-row"><span>Projetos<small>Nome e resumo de cada um.</small></span><span class="settings-value" data-settings-mem-count="projects">—</span></div>
-            <div class="settings-row"><span>Memórias<small>Notas que o agente pode buscar, se você deixar.</small></span><span class="settings-value" data-settings-mem-count="memories">—</span></div>
-            <div class="settings-row"><span>Última leitura<small>A auditoria só pode ser lida.</small></span><span class="settings-value" id="settings-mem-last">—</span></div>
-            <div class="settings-row"><span>Criar, editar e apagar<small>Tudo fica neste computador, em um banco só seu.</small></span><span class="settings-field-control mem-settings-actions"><button class="pg-btn pg-btn--filled" type="button" id="open-memory-manage">Gerenciar memória</button><button class="pg-btn" type="button" id="open-memory-audit">Ver auditoria</button></span></div>
-          </div></section>
+          <p class="settings-note mem-lead mem-lead--panel">Fica só neste computador. Um agente só lê com a sua licença, pedida a cada leitura, e cada leitura fica no histórico.</p>
+          <section class="settings-section" aria-labelledby="mem-access-title">
+            <h2 id="mem-access-title">Acesso dos agentes</h2>
+            <div class="settings-card memory-summary mem-access">
+              <p class="pg-ask__who">Escolha o que a próxima conversa com um agente pode ler.</p>
+              <div class="memory-list" role="group" aria-label="Partes da memória">
+                <button type="button" class="memory-row" data-memory="Perfil" aria-pressed="false"><svg class="pg-icon" aria-hidden="true"><use href="#i-user"/></svg><span><strong>Sobre você<span class="mem-count" data-mem-count="profile"></span></strong><small>Como te chamar, o que você faz e como prefere as respostas (em Personalização).</small></span><span class="memory-state">Desligado</span><span class="switch" aria-hidden="true"></span></button>
+                <button type="button" class="memory-row" data-memory="Projetos" aria-pressed="false"><svg class="pg-icon" aria-hidden="true"><use href="#i-folder"/></svg><span><strong>Projetos<span class="mem-count" data-mem-count="projects"></span></strong><small>O que cada projeto é e o que você já decidiu.</small></span><span class="memory-state">Desligado</span><span class="switch" aria-hidden="true"></span></button>
+                <button type="button" class="memory-row" data-memory="Memórias" aria-pressed="false"><svg class="pg-icon" aria-hidden="true"><use href="#i-book"/></svg><span><strong>Memórias salvas<span class="mem-count" data-mem-count="memories"></span></strong><small>Notas que um agente pode buscar.</small></span><span class="memory-state">Desligado</span><span class="switch" aria-hidden="true"></span></button>
+              </div>
+              <p id="memory-summary">Nenhuma parte da memória está selecionada.</p>
+              <div class="memory-actions"><button class="pg-btn pg-btn--filled" id="memory-confirm" disabled>Liberar para a próxima conversa</button><button class="pg-btn" id="memory-deny" hidden>Negar</button></div>
+            </div>
+          </section>
+          <section class="settings-section" aria-labelledby="mem-saved-title">
+            <h2 id="mem-saved-title">Memórias salvas<span class="mem-count" data-mem-count="memories"></span></h2>
+            <p class="settings-note mem-lead">Ideias, decisões e o que você quer retomar depois. Um agente busca aqui quando você deixa.</p>
+            <div class="mem-toolbar"><label class="mem-search"><svg class="pg-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="mem-search" placeholder="Buscar nas memórias" aria-label="Buscar nas memórias" autocomplete="off"></label><button type="button" class="pg-btn pg-btn--filled" id="mem-new"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Nova memória</button></div>
+            <div id="mem-composer-slot"></div>
+            <p class="mem-state" data-mem-state="memories" role="status" hidden></p>
+            <ul class="mem-notes" id="mem-list" aria-label="Memórias salvas"></ul>
+          </section>
+          <details class="settings-section mem-history" id="mem-history">
+            <summary><span class="mem-history__title"><h2>Histórico de acesso<span class="mem-count" data-mem-count="audit"></span></h2><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span><span class="mem-history__hint">Quem leu o quê, quando, e o que foi negado. Ninguém edita nem apaga este histórico.</span></summary>
+            <div class="mem-toolbar"><button type="button" class="pg-btn mem-btn" id="mem-audit-refresh"><svg class="pg-icon" aria-hidden="true"><use href="#i-clock"/></svg>Atualizar</button></div>
+            <p class="mem-state" data-mem-state="audit" role="status" hidden></p>
+            <ul class="mem-items mem-audit-list" data-mem-list="audit" aria-label="Leituras da memória"></ul>
+          </details>
         </section>
         <section class="settings-panel" id="settings-notificacoes" data-settings-panel="notificacoes" aria-label="Notificações" hidden>
           <section class="settings-section"><h2>Avisos</h2><div class="settings-card"><div class="settings-row"><span>Tarefas concluídas<small>Receba um aviso quando o agente terminar.</small></span><span class="pg-badge">Em breve</span></div><div class="settings-row"><span>Pedidos de permissão<small>Acompanhe as ações que aguardam sua decisão.</small></span><span class="pg-badge">Em breve</span></div></div></section>

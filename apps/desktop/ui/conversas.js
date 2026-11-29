@@ -1,7 +1,7 @@
 "use strict";
 /*
- * Conversas guardadas: "Recentes" e "Projetos" na barra lateral, abrir uma conversa, renomear,
- * apagar e o envio que cria uma conversa nova.
+ * Conversas guardadas: "Recentes" na barra lateral, abrir uma conversa, renomear, apagar e o
+ * envio que cria uma conversa nova. Os projetos ficam em projetos.js.
  * O histórico mora no backend (conversas.db, só texto). Aqui só se lista, se abre e se mostra.
  * Todo texto entra no DOM por textContent (a CSP não deixa HTML montado por texto, atributo
  * style nem handler inline).
@@ -9,7 +9,6 @@
  */
 (() => {
   const recent = document.querySelector("#conversation-list");
-  const projects = document.querySelector("#project-list");
   const menu = document.querySelector("#conversation-menu");
   const LIST_LIMIT = 100;
   let conversations = [];   // ConversationSummary (as otimistas levam pending: true)
@@ -214,25 +213,6 @@
     }).catch(() => {});
   };
 
-  /* ---- Barra lateral: Projetos (os da memória pessoal) ---- */
-  function openProjects() { navigate("memoria"); document.querySelector("#mem-tab-projects").click(); }
-  function renderProjects(list) {
-    const items = list.map(project => {
-      const button = h("button", { type: "button", class: "pg-nav__item", title: project.summary || project.name },
-        icon("#i-folder"), h("span", { class: "pg-nav__text", text: project.name }));
-      button.addEventListener("click", openProjects);
-      return button;
-    });
-    projects.replaceChildren(...(items.length ? items : [h("p", { class: "nav-empty", text: "Nenhum projeto ainda." })]));
-  }
-  function refreshProjects() { return Api.projectList().then(renderProjects).catch(() => renderProjects([])); }
-  // a tela de memória grava pelo Api: a barra lateral acompanha
-  ["projectSave", "projectDelete"].forEach(name => {
-    const original = Api[name];
-    Api[name] = (...args) => original(...args).then(result => { refreshProjects(); return result; });
-  });
-  window.addEventListener("hashchange", () => { if (["inicio", "memoria"].includes(activeRoute)) refreshProjects(); });
-
   /* ---- Início ---- */
   if (!Api.inTauri) {
     const footer = document.querySelector(".preview-footer");
@@ -242,5 +222,4 @@
   }
   render();
   refreshConversations();
-  refreshProjects();
 })();

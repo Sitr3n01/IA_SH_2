@@ -1,18 +1,30 @@
 /* Painel do servidor (direita) e indicadores do compositor: velocidade e anel de contexto.
-   Mesmo vidro e mesma paleta monocromática da barra lateral; estático como ela. */
+   Mesmo vidro e mesma paleta monocromática da barra lateral; abre e fecha deslizando como ela. */
 :root { --server-width: 320px; }
 .pg-icon.mirror { transform: scaleX(-1); }
 
-/* ---- Disposição: terceira coluna em telas largas, gaveta por cima nas estreitas ---- */
-.server-panel, .server-scrim { display: none; }
-.app.server-open { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--server-width); }
-.app.nav-collapsed.server-open { grid-template-columns: minmax(0, 1fr) var(--server-width); }
-.app.server-open .server-panel { display: flex; }
+/* ---- Disposição: três colunas (barra lateral, conversa, painel do servidor) ----
+   Abrir e fechar anima a largura da coluna; nas telas estreitas as barras viram gavetas que
+   deslizam. A redução de movimento corta as transições (ahri.css). */
+.app { --nav-col: var(--sidebar-width); --srv-col: 0px; }
+.app.nav-collapsed { --nav-col: 0px; }
+.app.server-open { --srv-col: var(--server-width); }
+.app, .app.nav-collapsed, .app.server-open, .app.nav-collapsed.server-open { grid-template-columns: var(--nav-col) minmax(0, 1fr) var(--srv-col); }
+.app-nav { grid-column: 1; grid-row: 1; }
+.app-main { grid-column: 2; grid-row: 1; }
+.server-panel { grid-column: 3; grid-row: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .app { transition: grid-template-columns 300ms var(--ease-out); }
+}
+/* largura fixa: a coluna que anima recorta o painel pela borda da janela (.app tem overflow
+   hidden), então o conteúdo não se espreme nem passa da borda quando aparece a barra de rolagem */
+.server-panel { display: flex; width: var(--server-width); justify-self: start; overflow-x: hidden; visibility: hidden; transition: visibility 0s 300ms; }
+.app.server-open .server-panel { visibility: visible; transition: visibility 0s; }
+.server-scrim { display: none; }
 .app.server-open .server-toggle { display: none; }
 .server-toggle { flex: none; }
 
-.server-panel { flex-direction: column; gap: 4px; min-width: 0; min-height: 0; overflow-y: auto; padding: 12px; background: var(--sidebar); backdrop-filter: blur(40px); -webkit-backdrop-filter: blur(40px); border-left: 1px solid var(--glass-border); box-shadow: -8px 0 32px rgba(0,0,0,.04); font-size: 13px; line-height: 20px; }
-.server-panel, .server-panel *, .server-panel *::before, .server-panel *::after { animation: none !important; transition: none !important; }
+.server-panel { flex-direction: column; gap: 4px; min-width: 0; min-height: 0; overflow-y: auto; padding: 12px 14px; background: var(--sidebar); backdrop-filter: blur(40px); -webkit-backdrop-filter: blur(40px); border-left: 1px solid var(--glass-border); scrollbar-gutter: stable; box-shadow: -8px 0 32px rgba(0,0,0,.04); font-size: 13px; line-height: 20px; }
 .server-panel .pg-icon { width: 18px; height: 18px; }
 .server-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; margin-bottom: 4px; }
 .server-head h2 { padding: 8px 10px; font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -.3px; }
@@ -93,13 +105,17 @@
 /* Motor dentro do menu de modelos: a dica só aparece no modo chat */
 #model-engine-hint[hidden] { display: none; }
 @media (max-width: 1100px) {
-  .app.server-open, .app.nav-collapsed.server-open { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
-  .app.nav-collapsed.server-open { grid-template-columns: minmax(0, 1fr); }
-  .app.server-open .server-panel { position: fixed; inset: 0 0 0 auto; z-index: 12; width: min(340px, calc(100vw - 40px)); }
-  .app.server-open .server-scrim { display: block; position: fixed; inset: 0; z-index: 11; border: 0; background: rgba(0,0,0,.12); }
-}
-@media (max-width: 760px) {
-  .app.server-open { grid-template-columns: minmax(0, 1fr); }
+  /* gaveta por cima da conversa: desliza da direita, com um fundo que esmaece e fecha */
+  .app.server-open { --srv-col: 0px; }
+  .server-panel { position: fixed; inset: 0 0 0 auto; z-index: 12; width: min(340px, calc(100vw - 40px)); transform: translateX(100%); box-shadow: var(--elev-3); }
+  .app.server-open .server-panel { transform: none; }
+  .server-scrim { display: block; position: fixed; inset: 0; z-index: 11; border: 0; background: rgba(0,0,0,.12); opacity: 0; pointer-events: none; }
+  .app.server-open .server-scrim { opacity: 1; pointer-events: auto; }
+  @media (prefers-reduced-motion: no-preference) {
+    .server-panel { transition: transform 300ms var(--ease-out), visibility 0s 300ms; }
+    .app.server-open .server-panel { transition: transform 300ms var(--ease-out), visibility 0s; }
+    .server-scrim { transition: opacity 300ms ease; }
+  }
 }
 
 /* ---- Página completa do servidor (menu do usuário → Painel do servidor) ----

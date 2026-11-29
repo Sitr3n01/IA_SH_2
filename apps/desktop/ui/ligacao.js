@@ -10,7 +10,8 @@ let savedSettings = null;
 let activeRun = null;
 let pendingPermissionId = null;
 let pendingMemoryId = null;
-let memoryReturnRoute = "inicio";
+let memoryDialogForRequest = false; // as configurações abriram só para o pedido de memória
+let memoryWhoBefore = null;          // a frase do acesso antes do motivo do pedido
 let lastQueuePosition = null;
 let serverWasOnline = null;
 
@@ -272,23 +273,34 @@ document.querySelectorAll("[data-permission]").forEach(el => el.addEventListener
 const memoryConfirmLabel = document.querySelector("#memory-confirm").textContent;
 function showMemoryRequest(request) {
   pendingMemoryId = request.id;
-  memoryReturnRoute = activeRoute === "memoria" ? memoryReturnRoute : activeRoute;
   document.querySelectorAll("[data-memory]").forEach(row => {
     const wanted = request.scopes.includes(memoryScopeIds[row.dataset.memory]);
     if ((row.getAttribute("aria-pressed") === "true") !== wanted) row.click();
   });
-  document.querySelector(".memory-summary .pg-ask__who").textContent = request.reason;
+  const who = document.querySelector(".memory-summary .pg-ask__who");
+  if (memoryWhoBefore === null) memoryWhoBefore = who.textContent;
+  who.textContent = request.reason;
   document.querySelector("#memory-confirm").textContent = "Permitir leitura";
   document.querySelector("#memory-deny").hidden = false;
-  navigate("memoria");
+  // a memória mora nas configurações: o pedido abre o painel Memória, com o acesso em destaque
+  memoryDialogForRequest = !dialog.open;
+  if (dialog.open) showSettings("memoria"); else openSettings("memoria");
 }
 function finishMemoryAnswer() {
   pendingMemoryId = null;
   document.querySelector("#memory-confirm").textContent = memoryConfirmLabel;
   document.querySelector("#memory-deny").hidden = true;
-  navigate(memoryReturnRoute);
-  memoryReturnRoute = "inicio";
+  if (memoryWhoBefore !== null) { document.querySelector(".memory-summary .pg-ask__who").textContent = memoryWhoBefore; memoryWhoBefore = null; }
+  if (memoryDialogForRequest && dialog.open) dialog.close();
+  memoryDialogForRequest = false;
 }
+// fechar as configurações com um pedido sem resposta conta como negar (falha fechada)
+dialog.addEventListener("close", () => {
+  if (pendingMemoryId === null) return;
+  Api.memoryGrantAnswer(pendingMemoryId, []).catch(failure);
+  toast("Acesso à memória negado.");
+  finishMemoryAnswer();
+});
 document.querySelector("#memory-confirm").addEventListener("click", () => {
   const scopes = selectedMemories().map(label => memoryScopeIds[label]);
   const answeringRequest = pendingMemoryId !== null;

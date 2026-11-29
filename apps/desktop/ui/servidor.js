@@ -321,7 +321,7 @@ const serverPanel = (function () {
       node.title = m && m.generating ? "Velocidade da geração agora" : "Velocidade da última resposta";
     });
   }
-  window.addEventListener("hashchange", renderMetrics);
+  document.addEventListener("ia:route", renderMetrics);
 
   /** Chamado por ligacao.js a cada ChatEvent: guarda a janela, os tokens e a velocidade da conversa. */
   function noteRunMetrics(run, event) {

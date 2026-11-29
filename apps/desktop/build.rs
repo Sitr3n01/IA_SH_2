@@ -31,6 +31,7 @@ const COMMANDS: &[&str] = &[
     "model_prefs_reset",
     "server_snapshot",
     "server_detail",
+    "window_theme",
 ];
 
 fn main() {

@@ -118,6 +118,35 @@ Pedido pelo dono. A identidade não muda: o movimento é curto e calmo, e a barr
 
 ![Resposta aguardando: três pontos](evidencias/resposta-aguardando.jpg)
 
+## Refino: barra do Windows, barras animadas, Memória e Projetos (29/11/2026)
+
+Pedido pelo dono, depois de ver o app com o backend real.
+- **Barra de título do Windows:** continua nativa (arrastar, encaixe do Windows 11, botões e teclado do sistema), mas nas cores do app, pelo DWM:
+  - fundo igual à área da conversa (`#f5f5f5` no claro, `#161616` no escuro);
+  - texto na tinta do tema e borda neutra;
+  - glifos dos botões no modo do tema.
+  - A interface avisa o app a cada troca de tema (comando `window_theme`). No Windows 10, a barra fica como o sistema desenha.
+- **Barras laterais animadas:** a esquerda e o painel do servidor abrem e fecham deslizando em 300 ms (a coluna da grade anima, e o conteúdo é recortado, sem se espremer). Nas telas estreitas, as duas viram gavetas que deslizam, com um fundo que esmaece. Os itens da barra ganharam a transição do hover. A redução de movimento corta tudo.
+- **Menu do usuário:** só Perfil, Painel do servidor e Todas as configurações. O tema fica no botão da lua da barra lateral.
+- **Memória só nas configurações** (ajuste do dono no mesmo dia): sem item na barra lateral e sem página própria, como no ChatGPT e no Claude. O rótulo "Projetos" da barra lateral abre a página de projetos.
+  - **Configurações → Memória:** o acesso dos agentes, as memórias salvas e o histórico de acesso.
+  - **Acesso dos agentes:** o que a próxima conversa pode ler. Num pedido de um agente, as configurações abrem em Memória, e o cartão ganha a borda escura em volta e o halo de foco (sem faixa lateral), com "Permitir leitura" e "Negar". Fechar as configurações sem responder conta como negar.
+  - **Configurações → Personalização → Sobre você,** como as instruções personalizadas: "Como os modelos devem te chamar?", "O que você faz?", "Como você prefere as respostas?", mais "Outros fatos" (assunto e fato). Tudo vira fatos do perfil (`nome`, `trabalho`, `preferencias`…).
+  - **Memórias salvas,** como no Gemini e no ChatGPT: busca, "Nova memória" num campo rápido (a primeira linha vira o título; projeto e etiquetas opcionais) e cartões com as ações no hover e no foco, além de apagar com confirmação no próprio cartão.
+  - **Histórico de acesso:** recolhido, só de leitura.
+- **Projetos (novos):**
+  - a página "Projetos", com busca, "Novo projeto" e cartões (nome, descrição, quantas memórias, quando mudou);
+  - a página de cada projeto, como no Claude: as memórias do projeto à esquerda (com o mesmo campo rápido) e, à direita, "Sobre o projeto" (nome e descrição, que é o que um agente lê) e "Apagar projeto", em que as memórias ficam sem projeto.
+- **Configurações → Personalização:** o campo de demonstração deu lugar a "Sobre você".
+
+![Configurações → Memória: acesso dos agentes e memórias salvas](evidencias/configuracoes-memoria.jpg)
+
+![Configurações → Personalização: Sobre você](evidencias/configuracoes-personalizacao.jpg)
+
+![Projetos em cartões](evidencias/projetos-lista.jpg)
+
+![Página de um projeto](evidencias/projeto-pagina.jpg)
+
 ## Evidências
 
 Versão atual:

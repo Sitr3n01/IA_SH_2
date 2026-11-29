@@ -4,8 +4,8 @@ const dialog = document.querySelector("#settings-dialog");
 /* As conversas entram em `routes` como "c-<id>" (conversas.js); aqui ficam só as telas fixas. */
 const routes = {
   inicio: { view: "inicio", title: "Nova conversa", context: "Espaço pessoal" },
-  memoria: { view: "memoria", title: "Sua memória", context: "Espaço pessoal" },
-  servidor: { view: "servidor", title: "Painel do servidor", context: "Espaço pessoal" }
+  servidor: { view: "servidor", title: "Painel do servidor", context: "Espaço pessoal" },
+  projetos: { view: "projetos", title: "Projetos", context: "Espaço pessoal" }
 };
 let activeRoute = "inicio";
 let focusHomeOnShow = false;
@@ -111,6 +111,8 @@ function show(route) {
   document.querySelector("#scroll-area").scrollTop = 0;
   updateForms();
   if (route === "inicio" && focusHomeOnShow) { focusHomeOnShow = false; homeInput.focus(); }
+  // a tela já trocou: com a transição de visualização, isso acontece depois do hashchange
+  document.dispatchEvent(new CustomEvent("ia:route", { detail: { route } }));
 }
 window.addEventListener("hashchange", () => withTransition("route", () => show(location.hash.slice(1))));
 function navigate(view) { if (location.hash === "#" + view) show(view); else location.hash = view; }
@@ -279,7 +281,8 @@ document.querySelectorAll("[data-account-route]").forEach(button => button.addEv
   navigate(button.dataset.accountRoute);
   document.querySelector("#main").focus();
 }));
-document.querySelector("[data-theme-back]").addEventListener("click", () => closeComposerMenu("#appearance-menu"));
+// o submenu Aparência saiu do menu do usuário (29/11); o tema fica no botão da barra lateral e nas configurações
+document.querySelectorAll("[data-theme-back]").forEach(el => el.addEventListener("click", () => closeComposerMenu("#appearance-menu")));
 document.querySelector("#scroll-area").addEventListener("scroll", closeComposerMenus);
 window.addEventListener("resize", closeComposerMenus);
 document.querySelectorAll("[data-new]").forEach(el => el.addEventListener("click", () => {
@@ -392,7 +395,6 @@ document.querySelectorAll("[data-memory]").forEach(el => el.addEventListener("cl
   document.querySelector("#memory-summary").textContent = selected.length ? "Selecionado para esta sessão: " + selected.join(", ") + "." : "Nenhuma parte da memória está selecionada.";
   document.querySelector("#memory-confirm").disabled = !selected.length;
 }));
-document.querySelector("#memory-confirm").addEventListener("click", () => { navigate("inicio"); toast("Seleção ilustrativa: " + selectedMemories().join(", ") + "."); });
 document.addEventListener("click", async event => {
   const button = event.target.closest("[data-copy]");
   if (!button) return;

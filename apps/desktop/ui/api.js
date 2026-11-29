@@ -529,6 +529,8 @@
     serverSnapshot: async () => inTauri ? call("server_snapshot") : demoServerSnapshot(),
     /** A página completa do servidor (ServerDetail). */
     serverDetail: async () => inTauri ? call("server_detail") : demoServerDetail(),
+    /** Pinta a barra de título do Windows no tema (`dark`). Fora do Tauri não faz nada. */
+    windowTheme: dark => inTauri ? call("window_theme", { dark }) : Promise.resolve(),
     /** Avisos de inicialização (cada um sai uma vez). */
     noticesTake: async () => inTauri ? call("notices_take") : [],
     /** Resposta a um pedido de permissão do agente: decision = "once" | "session" | "deny". */

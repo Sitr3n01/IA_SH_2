@@ -345,6 +345,12 @@
           "markdownDescription": "Enables the settings_save command without any pre-configured scope."
         },
         {
+          "description": "Enables the window_theme command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-window-theme",
+          "markdownDescription": "Enables the window_theme command without any pre-configured scope."
+        },
+        {
           "description": "Enables the workdir_pick command without any pre-configured scope.",
           "type": "string",
           "const": "allow-workdir-pick",
@@ -517,6 +523,12 @@
           "type": "string",
           "const": "deny-settings-save",
           "markdownDescription": "Denies the settings_save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the window_theme command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-window-theme",
+          "markdownDescription": "Denies the window_theme command without any pre-configured scope."
         },
         {
           "description": "Denies the workdir_pick command without any pre-configured scope.",

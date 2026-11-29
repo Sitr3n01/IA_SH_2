@@ -400,6 +400,19 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - a troca de tema esmaece.
 - **Ficou:** conferir no WebView2 do app (a prévia é Chromium; o WebView2 do Windows 11 também tem View Transitions e `@starting-style`).
 
+## A20. Barra do Windows, barras animadas, Memória e Projetos
+- **Estado:** feito em 29/11 na prévia e com `cargo check`/`clippy`/testes; falta o dono validar no app (ele pediu para fazer o build).
+- **O que mudou:**
+  - `src/title_bar.rs` e o comando `window_theme`: a barra nativa pintada pelo DWM nas cores do tema. O `windows-sys` entrou como dependência só no Windows;
+  - as duas barras laterais deslizam (`servidor.css`, `ahri.css`);
+  - o menu do usuário ficou só com Perfil, Painel do servidor e Todas as configurações;
+  - a Memória foi reescrita (`memoria.js`, `memoria.css`) e mora só nas configurações: Personalização → Sobre você; Memória → acesso dos agentes, memórias salvas e histórico. Um pedido de agente abre as configurações em Memória, e fechar sem responder nega;
+  - Projetos ganhou páginas próprias (`projetos.js`): a lista e uma página por projeto (rota `p-<id>`);
+  - o `show()` passou a avisar a troca de tela com o evento `ia:route`. Com a transição de visualização, a troca acontece depois do `hashchange`; quem dependia dele (o painel completo, o anel e os projetos) agora escuta o evento.
+- **Ficou:**
+  - a barra de título só foi conferida na compilação; falta ver no Windows 11;
+  - as conversas ainda não se ligam a um projeto (continua como no A7).
+
 ---
 
 ## Decisões que esperam o dono
