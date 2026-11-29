@@ -26,9 +26,10 @@ Regra de segurança: o app sempre abre a sessão no modo que pergunta ao usuári
 | `crates/engines` | Sessão ACP interativa (`session.rs`), lançamento isolado dos motores (`launch.rs`), skills e hooks do Claude (`claude_user.rs`), catálogo |
 | `crates/mock-llm` | LLM falso com roteiro fixo, nos formatos OpenAI Chat, Anthropic Messages e OpenAI Responses |
 | `apps/central-mcp` | Ponte MCP da memória, que pede concessão a cada chamada |
-| `apps/desktop` | App Tauri 2 com a interface Pergaminho (`ui/`) e o backend real (`src/real/`) |
+| `apps/desktop` | App Tauri 2 com a interface Ahri (`ui/`), o backend real (`src/real/`) e o de demonstração |
 | `apps/spike-acp` | CLI de teste e testes de ponta a ponta dos motores |
-| `design/pergaminho` | Design system Pergaminho: `tokens.json` (fonte), `tokens.css` (gerado por `build_tokens.py`), guia (`README.md`), componentes (`components/*`), e o painel de exemplo (`preview/painel.html`) |
+| `design/ahri` | Guia da interface Ahri, o design definitivo aprovado em 28/11 (`README.md`, `PORTABILIDADE.md`, capturas em `evidencias/`) |
+| `design/pergaminho` | Base de tokens e componentes da interface: `tokens.json` (fonte), `tokens.css` (gerado por `build_tokens.py`), guia (`README.md`), componentes (`components/*`), e o painel de exemplo (`preview/painel.html`) |
 | `.tools/` | Adaptadores ACP em Node (fora do git; reinstale com o comando abaixo) |
 
 ## Pré-requisitos

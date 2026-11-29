@@ -24,7 +24,20 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
    - O app sempre abre a sessão no modo que pergunta: Claude em `default`, Codex em `read-only`. Se o motor não oferecer o modo, a rodada falha.
    - Nenhum caminho aprova uma ação sozinho.
    - Em concessões de memória, erro, tempo esgotado ou token errado significam negar.
-7. **`design/`** é o design system Pergaminho, cuja última revisão o dono fez com o GPT. Não edite sem pedido. O app usa cópias em `apps/desktop/ui/`.
+7. **O design está definido: é a interface Ahri, aprovada pelo dono em 28/11.** Daqui para frente o trabalho é só refinar, sem redesenhar.
+   - **Guia:** `design/ahri/README.md` registra as decisões aprovadas e as capturas em `evidencias/`. `design/ahri/PORTABILIDADE.md` explica como a interface entrou no app.
+   - **Implementação:** fica em `apps/desktop/ui/`. A camada `ahri.css` vem por cima da base Pergaminho (`tokens.css`, `components/bundle.css`, `painel.css`).
+   - **Tokens:** a fonte é `design/pergaminho/tokens.json`. Gere com `python -I design/pergaminho/build_tokens.py` e copie o `tokens.css` para `apps/desktop/ui/`, porque os dois precisam ficar idênticos.
+   - **O que não muda sem o dono pedir:**
+     - fundo neutro e paleta monocromática nos temas claro e escuro;
+     - só as imagens têm cor;
+     - vidro discreto;
+     - sem avatares;
+     - só o usuário em balão;
+     - cabeçalho só com o título;
+     - seletores sem cápsula, com o motor antes do modelo;
+     - barra lateral estática (Novo, Projetos, Fixados, Recentes) com o rodapé compacto.
+   - **Cada refino:** registre-o no `design/ahri/README.md` com uma captura nova em `evidencias/`. Respeite a redução de movimento (`data-reduce-motion` e `prefers-reduced-motion`).
 
 ## Mapa do código
 | Caminho | Papel | Entrada principal |
