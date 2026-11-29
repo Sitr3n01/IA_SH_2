@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="ahri.css">
 <link rel="stylesheet" href="memoria.css">
 <link rel="stylesheet" href="conversas.css">
+<link rel="stylesheet" href="servidor.css">
 <script src="painel.js" defer></script>
 <script src="configuracoes.js" defer></script>
 <script src="api.js" defer></script>
@@ -20,6 +21,8 @@
 <script src="ligacao.js" defer></script>
 <script src="memoria.js" defer></script>
 <script src="conversas.js" defer></script>
+<script src="servidor.js" defer></script>
+<script src="servidor-pagina.js" defer></script>
 <script src="ahri.js" defer></script>
 </head>
 <body>
@@ -85,7 +88,7 @@
       <div class="top-heading"><button class="pg-icon-btn" id="open-nav" aria-label="Abrir barra lateral" aria-expanded="false" aria-controls="sidebar"><svg class="pg-icon" aria-hidden="true"><use href="#i-panel"/></svg></button><div class="top-titles"><span id="page-title">Nova conversa</span></div></div>
       <span class="pg-status" id="context-pill" role="status" hidden><span class="pg-status__dot" aria-hidden="true"></span><span id="context-pill-text"></span></span>
       <span class="pg-status" id="server-pill" role="status" hidden><span class="pg-status__dot" aria-hidden="true"></span><span id="server-pill-text"></span></span>
-
+      <button class="pg-icon-btn server-toggle" id="open-server" type="button" aria-label="Abrir o painel do servidor" title="Servidor" aria-expanded="false" aria-controls="server-panel"><svg class="pg-icon mirror" aria-hidden="true"><use href="#i-panel"/></svg></button>
     </header>
     <div class="app-scroll" id="scroll-area">
       <section class="home view" data-view="inicio" aria-label="Nova conversa">
@@ -104,8 +107,9 @@
           <div class="pg-composer__bar composer-controls">
             <button type="button" class="pg-chip model-trigger mode-trigger" id="home-mode" data-composer-mode data-mode="Chat" popovertarget="mode-menu" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-label="Escolher modo: Chat"><span class="mode-name">Chat</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <span class="composer-spacer"></span>
-            <button type="button" class="pg-chip model-trigger engine-trigger" id="home-engine" popovertarget="engine-menu" aria-haspopup="menu" aria-controls="engine-menu" aria-expanded="false" aria-label="Escolher motor: OpenCode"><span class="engine-name">OpenCode</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <button type="button" class="pg-chip model-trigger" id="home-model" popovertarget="model-menu" aria-haspopup="menu" aria-controls="model-menu" aria-expanded="false" aria-label="Escolher modelo: Qwen 3.8"><span class="model-name">Qwen 3.8</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+            <span class="gen-speed" data-gen-speed hidden></span>
+            <span class="context-ring" data-context-ring tabindex="0" role="img" aria-label="Janela de contexto: sem medição ainda"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring__track" cx="10" cy="10" r="7.5"/><circle class="context-ring__fill" cx="10" cy="10" r="7.5" pathLength="100" stroke-dasharray="0 100"/></svg><span class="context-ring__tip" aria-hidden="true"><span>Janela de contexto:</span><span data-ring-percent>sem medição ainda</span><strong data-ring-tokens></strong></span></span>
           </div>
         </form>
       </section>
@@ -167,6 +171,20 @@
           </div>
         </section>
       </section>
+      <section class="server-page view content-column" data-view="servidor" hidden aria-labelledby="srv-title">
+        <div class="srv-intro"><h1 id="srv-title">Painel do servidor</h1><p>O que o servidor local está fazendo, o que cada modelo sabe fazer e o que a máquina aguenta.</p></div>
+        <div class="mem-tabs srv-tabs" role="tablist" aria-label="Partes do painel">
+          <button type="button" class="pg-chip mem-tab" role="tab" id="srv-tab-overview" data-srv-tab="overview" aria-controls="srv-panel-overview" aria-selected="true">Visão geral</button>
+          <button type="button" class="pg-chip mem-tab" role="tab" id="srv-tab-models" data-srv-tab="models" aria-controls="srv-panel-models" aria-selected="false" tabindex="-1">Modelos<span class="pg-chip__meta" data-srv-count="models"></span></button>
+          <button type="button" class="pg-chip mem-tab" role="tab" id="srv-tab-requests" data-srv-tab="requests" aria-controls="srv-panel-requests" aria-selected="false" tabindex="-1">Requisições<span class="pg-chip__meta" data-srv-count="requests"></span></button>
+          <button type="button" class="pg-chip mem-tab" role="tab" id="srv-tab-connection" data-srv-tab="connection" aria-controls="srv-panel-connection" aria-selected="false" tabindex="-1">Conexão</button>
+        </div>
+        <div class="srv-panel" role="tabpanel" id="srv-panel-overview" data-srv-panel="overview" aria-labelledby="srv-tab-overview" tabindex="0"></div>
+        <div class="srv-panel" role="tabpanel" id="srv-panel-models" data-srv-panel="models" aria-labelledby="srv-tab-models" tabindex="0" hidden></div>
+        <div class="srv-panel" role="tabpanel" id="srv-panel-requests" data-srv-panel="requests" aria-labelledby="srv-tab-requests" tabindex="0" hidden></div>
+        <div class="srv-panel" role="tabpanel" id="srv-panel-connection" data-srv-panel="connection" aria-labelledby="srv-tab-connection" tabindex="0" hidden></div>
+        <p class="srv-foot" id="srv-foot" role="status"></p>
+      </section>
     </div>
     <div class="conversation-footer" id="conversation-footer" hidden>
         <form class="pg-composer ahri-composer" id="thread-form">
@@ -183,8 +201,9 @@
           <div class="pg-composer__bar composer-controls">
             <button type="button" class="pg-chip model-trigger mode-trigger" id="thread-mode" data-composer-mode data-mode="Chat" popovertarget="mode-menu" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-label="Escolher modo: Chat"><span class="mode-name">Chat</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <span class="composer-spacer"></span>
-            <button type="button" class="pg-chip model-trigger engine-trigger" id="thread-engine" popovertarget="engine-menu" aria-haspopup="menu" aria-controls="engine-menu" aria-expanded="false" aria-label="Escolher motor: OpenCode"><span class="engine-name">OpenCode</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <button type="button" class="pg-chip model-trigger" id="thread-model" popovertarget="model-menu" aria-haspopup="menu" aria-controls="model-menu" aria-expanded="false" aria-label="Escolher modelo: Qwen 3.8"><span class="model-name">Qwen 3.8</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+            <span class="gen-speed" data-gen-speed hidden></span>
+            <span class="context-ring" data-context-ring tabindex="0" role="img" aria-label="Janela de contexto: sem medição ainda"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="context-ring__track" cx="10" cy="10" r="7.5"/><circle class="context-ring__fill" cx="10" cy="10" r="7.5" pathLength="100" stroke-dasharray="0 100"/></svg><span class="context-ring__tip" aria-hidden="true"><span>Janela de contexto:</span><span data-ring-percent>sem medição ainda</span><strong data-ring-tokens></strong></span></span>
           </div>
         </form>
     </div>
@@ -192,6 +211,36 @@
       <span class="privacy-note"><svg class="pg-icon" aria-hidden="true"><use href="#i-lock"/></svg>Sua memória só entra na conversa quando você permite.</span>
     </footer>
   </main>
+  <button class="server-scrim" id="server-scrim" type="button" aria-label="Fechar o painel do servidor" hidden></button>
+  <aside class="server-panel" id="server-panel" aria-labelledby="server-title">
+    <div class="server-head">
+      <h2 id="server-title">Servidor</h2>
+      <button class="pg-icon-btn" id="close-server" type="button" aria-label="Fechar o painel do servidor" title="Fechar"><svg class="pg-icon mirror" aria-hidden="true"><use href="#i-panel"/></svg></button>
+    </div>
+    <section class="server-state" aria-live="polite">
+      <p class="server-phase" id="server-phase">Conectando…</p>
+      <p class="server-phase-detail" id="server-phase-detail"></p>
+      <div class="server-meter server-load" id="server-load" hidden><span class="server-meter__fill" id="server-load-fill"></span></div>
+    </section>
+    <section class="server-section" aria-labelledby="server-res-title">
+      <div class="server-section__head"><h3 id="server-res-title">Recursos</h3><span class="server-lens" id="server-lens"></span></div>
+      <p class="server-fit" id="server-fit" hidden><span class="server-tag" id="server-fit-tag"></span><span id="server-fit-text"></span></p>
+      <div class="server-bars" id="server-bars"></div>
+    </section>
+    <section class="server-section" aria-labelledby="server-sensors-title">
+      <div class="server-section__head"><h3 id="server-sensors-title">Sensores</h3></div>
+      <dl class="server-sensors" id="server-sensors"></dl>
+    </section>
+    <section class="server-section" id="server-advice" aria-labelledby="server-advice-title" hidden>
+      <div class="server-section__head"><h3 id="server-advice-title">Avisos</h3></div>
+      <ul class="server-advice" id="server-advice-list"></ul>
+    </section>
+    <section class="server-section" aria-labelledby="server-models-title">
+      <div class="server-section__head"><h3 id="server-models-title">Modelos</h3><span class="server-lens" id="server-models-count"></span></div>
+      <ul class="server-models" id="server-models"></ul>
+    </section>
+    <div class="server-foot"><p id="server-foot"></p><button type="button" class="server-more" data-open-server-page>Abrir o painel completo</button></div>
+  </aside>
 </div>
 <input type="file" id="file-input" hidden>
 <div id="user-menu" class="composer-menu account-menu" popover="auto" role="menu" aria-label="Menu do usuário">
@@ -206,6 +255,7 @@
     <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-theme-option="dark" tabindex="-1"><span>Escuro</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
   </div>
   <button type="button" class="account-menu__item" role="menuitem" data-account-route="memoria" tabindex="-1"><svg class="pg-icon" aria-hidden="true"><use href="#i-memory"/></svg><span>Memória</span></button>
+  <button type="button" class="account-menu__item" role="menuitem" data-account-route="servidor" tabindex="-1"><svg class="pg-icon" aria-hidden="true"><use href="#i-chart"/></svg><span>Painel do servidor</span></button>
   <div class="account-menu__divider" role="separator"></div>
   <button type="button" class="account-menu__item" role="menuitem" data-settings="sobre" tabindex="-1"><svg class="pg-icon" aria-hidden="true"><use href="#i-book"/></svg><span>Sobre o IA_SH_2</span></button>
 </div>
@@ -218,15 +268,17 @@
   <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-mode-option="Chat" tabindex="-1"><span>Chat<small>Converse com um modelo.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
   <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-mode-option="Agente" tabindex="-1"><span>Agente<small>Trabalhe em uma tarefa com ferramentas.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
 </div>
-<div id="engine-menu" class="composer-menu" data-align="end" popover="auto" role="menu" aria-label="Motor do agente">
-  <div class="composer-menu__heading" role="presentation">Motor do agente</div>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-engine-option="OpenCode" tabindex="-1"><span>OpenCode<small>Motor de agente</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-engine-option="Claude Agent" tabindex="-1"><span>Claude Agent<small>Motor de agente</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-engine-option="Codex" tabindex="-1"><span>Codex<small>Motor de agente</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" aria-disabled="true" data-engine-option="Hermes · indisponível" tabindex="-1"><span>Hermes<small>Indisponível</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-</div>
 <div id="model-menu" class="composer-menu" data-align="end" popover="auto" role="menu" aria-label="Escolher modelo">
-  <div class="composer-menu__heading" role="presentation">Modelo</div>
+  <button type="button" class="composer-menu__option submenu-trigger" id="model-engine" role="menuitem" popovertarget="engine-menu" aria-haspopup="menu" aria-controls="engine-menu" aria-expanded="false" aria-label="Motor: OpenCode" tabindex="-1"><span>Motor<small id="model-engine-hint">Usado no modo agente</small></span><span class="submenu-value"><span class="engine-name">OpenCode</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>
+  <div id="engine-menu" class="composer-menu effort-submenu" popover="auto" role="menu" aria-label="Motor do agente">
+    <button type="button" class="composer-menu__option submenu-back" role="menuitem" data-engine-back tabindex="-1"><span>Voltar aos modelos</span></button>
+    <div class="composer-menu__heading" role="presentation">Motor do agente</div>
+    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-engine-option="OpenCode" tabindex="-1"><span>OpenCode<small>Motor de agente</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-engine-option="Claude Agent" tabindex="-1"><span>Claude Agent<small>Motor de agente</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-engine-option="Codex" tabindex="-1"><span>Codex<small>Motor de agente</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+    <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" aria-disabled="true" data-engine-option="Hermes · indisponível" tabindex="-1"><span>Hermes<small>Indisponível</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  </div>
+  <div class="composer-menu__heading composer-menu__group-start" role="presentation">Modelo</div>
   <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-model-option="Qwen 3.8" tabindex="-1"><span>Qwen 3.8<small>Modelo local</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
   <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-model-option="Inkling 2 Mini" tabindex="-1"><span>Inkling 2 Mini<small>Modelo local</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
   <button type="button" class="composer-menu__option submenu-trigger composer-menu__group-start" id="model-context" role="menuitem" popovertarget="context-menu" aria-haspopup="menu" aria-controls="context-menu" aria-expanded="false" aria-label="Contexto: Automático" tabindex="-1" hidden><span>Contexto</span><span class="submenu-value"><span id="context-name">Automático</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>

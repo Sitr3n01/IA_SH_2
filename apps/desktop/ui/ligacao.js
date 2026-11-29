@@ -208,6 +208,7 @@ function renderTool(event) {
   if (event.detail) item.querySelector(".pg-tool__body").textContent = event.detail;
 }
 function handleChatEvent(run, event) {
+  noteRunMetrics(run, event); // velocidade e anel de contexto (servidor.js)
   switch (event.type) {
     case "queued": toast("Na fila: posição " + event.position + "."); break;
     case "started": clearPlaceholder(run); break;

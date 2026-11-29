@@ -186,6 +186,8 @@ pub async fn start(config: MockConfig) -> anyhow::Result<MockServer> {
         .route("/v1/messages/count_tokens", post(count_tokens))
         .route("/v1/responses", post(responses))
         .route("/api/v1/status", get(edge_status))
+        .route("/api/v1/inference", get(edge_inference))
+        .route("/api/snapshot", get(monitor_snapshot))
         .fallback(unknown)
         .with_state(shared);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -363,6 +365,10 @@ struct ControlState {
     answered_calls: std::collections::HashSet<String>,
     /// Ids das chamadas de `ToolSearch` que o roteiro fez (o resultado leva à chamada de fato).
     search_calls: std::collections::HashSet<String>,
+    /// Corpo de `GET /api/v1/inference` (`None` = 404, como um edge antigo).
+    inference: Option<Value>,
+    /// Corpo de `GET /api/snapshot`, a rota do monitor do servidor (`None` = 404).
+    monitor_snapshot: Option<Value>,
 }
 
 /// Janela simulada: um prompt estimado maior que `n_ctx` recebe o 400 de estouro do contrato.
@@ -473,6 +479,18 @@ impl MockServer {
     /// Define `gate.reloading` do status (`None` = sem recarga).
     pub fn set_reloading(&self, reloading: Option<MockReloading>) {
         self.control.state().reloading = reloading;
+    }
+
+    /// Define o corpo de `GET /api/v1/inference` (telemetria do edge). `None` devolve 404.
+    /// As leituras desta rota não entram em [`recorded`](Self::recorded).
+    pub fn set_inference(&self, body: Option<Value>) {
+        self.control.state().inference = body;
+    }
+
+    /// Define o corpo de `GET /api/snapshot` (o monitor do servidor). `None` devolve 404.
+    /// As leituras desta rota não entram em [`recorded`](Self::recorded).
+    pub fn set_monitor_snapshot(&self, body: Option<Value>) {
+        self.control.state().monitor_snapshot = body;
     }
 
     /// Troca o roteiro: na primeira requisição com ferramentas de cada turno, chama a
@@ -588,6 +606,22 @@ fn paced_sse(events: Vec<Event>, delay: std::time::Duration, control: Arc<Contro
 }
 
 /// `GET /api/v1/status` com a forma do edge (campos de fila só quando ocupado).
+/// Telemetria do edge: o corpo definido em `set_inference`, sem gravar a leitura.
+async fn edge_inference(State(shared): State<Arc<Shared>>) -> Response {
+    match shared.control.state().inference.clone() {
+        Some(body) => Json(body).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Snapshot do monitor: o corpo definido em `set_monitor_snapshot`, sem gravar a leitura.
+async fn monitor_snapshot(State(shared): State<Arc<Shared>>) -> Response {
+    match shared.control.state().monitor_snapshot.clone() {
+        Some(body) => Json(body).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<Value> {
     shared
         .requests

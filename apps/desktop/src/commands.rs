@@ -217,6 +217,22 @@ pub async fn model_prefs_reset(
     backend.model_prefs_reset(model, mode).await
 }
 
+/// Estado do servidor e da máquina para o painel da direita.
+#[tauri::command]
+pub async fn server_snapshot(
+    backend: State<'_, SharedBackend>,
+) -> Result<crate::server_view::ServerView, String> {
+    backend.server_snapshot().await
+}
+
+/// A página completa do servidor.
+#[tauri::command]
+pub async fn server_detail(
+    backend: State<'_, SharedBackend>,
+) -> Result<crate::server_view::ServerDetail, String> {
+    backend.server_detail().await
+}
+
 /// Avisos de inicialização, entregues uma vez.
 #[tauri::command]
 pub async fn notices_take(backend: State<'_, SharedBackend>) -> Result<Vec<String>, String> {

@@ -20,6 +20,7 @@ mod memory_ui;
 mod pending;
 mod profile_map;
 mod profiles;
+mod server;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,8 @@ mod tests_conversations;
 mod tests_memory;
 #[cfg(test)]
 mod tests_profiles;
+#[cfg(test)]
+mod tests_server;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -801,6 +804,14 @@ impl Backend for RealBackend {
 
     async fn model_prefs_reset(&self, model: String, mode: RunMode) -> Result<PrefsSaved, String> {
         self.inner.prefs_write(&model, mode, None)
+    }
+
+    async fn server_snapshot(&self) -> Result<crate::server_view::ServerView, String> {
+        Ok(self.inner.server_view().await)
+    }
+
+    async fn server_detail(&self) -> Result<crate::server_view::ServerDetail, String> {
+        Ok(self.inner.server_detail().await)
     }
 
     async fn notices_take(&self) -> Result<Vec<String>, String> {

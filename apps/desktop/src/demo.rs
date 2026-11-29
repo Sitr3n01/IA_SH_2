@@ -23,6 +23,52 @@ use crate::backend::{
 const CHAT_ANSWER: &str = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui.";
 const AGENT_ANSWER: &str = "Vou conferir a organização do projeto e validar os testes. Antes de executar um comando, peço a sua permissão.";
 
+/// Snapshot de monitor de demonstração: a máquina do dono, com o Qwen carregado e o Inkling sem
+/// RAM para entrar.
+fn demo_monitor_snapshot() -> serde_json::Value {
+    serde_json::json!({
+        "edge": {
+            "reachable": true,
+            "status": {
+                "ready": true, "active_model": "qwen-3.8",
+                "gate": { "active": 0, "queued": 0 },
+                "capacity": { "model": "qwen-3.8", "device_vram_gib": 15.9 },
+                "models": [
+                    { "id": "qwen-3.8", "display_name": "Qwen 3.8", "loaded_tier": "64k" },
+                    { "id": "inkling-2-mini", "display_name": "Inkling 2 Mini" }
+                ],
+                "model_statuses": [
+                    { "id": "qwen-3.8", "available": true, "active": true, "process_state": "running",
+                      "reason": "model_already_running", "loaded_tier": "64k", "capacity": {} },
+                    { "id": "inkling-2-mini", "available": false, "active": false, "process_state": "stopped",
+                      "reason": "insufficient_physical_memory",
+                      "capacity": { "required_vram_gib": 12.5, "device_vram_gib": 15.9, "reserve_vram_gib": 1.0,
+                                    "required_physical_gib": 18.2, "physical_headroom_gib": 17.4,
+                                    "reserve_physical_gib": 2.0, "reclaimable_physical_gib": 6.5,
+                                    "required_commit_gib": 32.6, "commit_headroom_gib": 39.0,
+                                    "reserve_commit_gib": 4.0 } }
+                ]
+            },
+            "inference": { "live": [], "recent": [
+                { "model": "qwen-3.8", "prompt_tokens": 9120, "cached_tokens": 8800, "output_tokens": 412,
+                  "decode_tokens_per_second": 31.4 }
+            ] }
+        },
+        "activity": { "phase": "ready" },
+        "machine": { "cpu_name": "AMD Ryzen 7 7700X", "cores": 8, "threads": 16 },
+        "hardware": {
+            "gpu_name": "AMD Radeon RX 9070 XT", "gpu_util": 4.0, "vram_total_mib": 16304.0,
+            "vram_dedicated_mib": 12390.0, "vram_shared_mib": 610.0,
+            "model_process": { "vram_dedicated_mib": 8900.0 }, "cpu_util": 6.0,
+            "ram_total_bytes": 33_393_000_000.0_f64, "ram_used_bytes": 21_600_000_000.0_f64,
+            "commit_limit_bytes": 67_750_000_000.0_f64, "commit_used_bytes": 47_200_000_000.0_f64,
+            "disk_read_bytes_per_second": 120_000.0, "disk_write_bytes_per_second": 60_000.0,
+            "gpu_temp_c": 52.0, "power_w": 34.0
+        },
+        "advisories": []
+    })
+}
+
 /// Perfil de demonstração do Qwen: cinco degraus (o último experimental) e padrões nos dois modos.
 fn demo_qwen_profile() -> ModelProfileInfo {
     let tier = |name: &str, tokens: u32, experimental: bool| TierInfo {
@@ -550,6 +596,31 @@ impl Backend for DemoBackend {
 
     async fn model_prefs_reset(&self, model: String, mode: RunMode) -> Result<PrefsSaved, String> {
         self.write_prefs(model.trim(), mode, None)
+    }
+
+    async fn server_snapshot(&self) -> Result<crate::server_view::ServerView, String> {
+        Ok(crate::server_view::build(
+            Some(&demo_monitor_snapshot()),
+            None,
+            None,
+            &|_| None,
+        ))
+    }
+
+    async fn server_detail(&self) -> Result<crate::server_view::ServerDetail, String> {
+        let snapshot = demo_monitor_snapshot();
+        Ok(crate::server_view::ServerDetail {
+            view: crate::server_view::build(Some(&snapshot), None, None, &|_| None),
+            snapshot: Some(snapshot),
+            status: None,
+            inference: None,
+            endpoints: crate::server_view::Endpoints {
+                openai: "http://127.0.0.1:18090/v1".into(),
+                anthropic: "http://127.0.0.1:18090".into(),
+                control: "http://127.0.0.1:18091".into(),
+                monitor: "http://127.0.0.1:18095".into(),
+            },
+        })
     }
 
     async fn permission_answer(&self, _answer: PermissionAnswer) -> Result<(), String> {

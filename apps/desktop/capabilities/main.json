@@ -31,6 +31,8 @@
     "allow-workdir-pick",
     "allow-model-prefs-get",
     "allow-model-prefs-save",
-    "allow-model-prefs-reset"
+    "allow-model-prefs-reset",
+    "allow-server-snapshot",
+    "allow-server-detail"
   ]
 }

@@ -8,6 +8,7 @@ use app_core::arbiter::Mode;
 use app_core::profiles::{ResolvedProfile, Thinking};
 use app_core::settings::Settings;
 use async_trait::async_trait;
+use edge_client::Inference;
 use engines::session::{PermissionChoice, PermissionDecider, PermissionPrompt};
 use engines::{
     AgentSession, ClaudeUserConfig, EngineEvent, EngineKind, McpStdioServer, ModelEndpoint,
@@ -38,6 +39,10 @@ const DETAIL_MAX_CHARS: usize = 2000;
 const CONTEXT_MAX_CHARS: usize = 12_000;
 /// Tamanho máximo de cada mensagem dentro do bloco de contexto.
 const CONTEXT_MESSAGE_MAX_CHARS: usize = 3_000;
+/// Intervalo da leitura da telemetria do edge durante um turno (velocidade e contexto).
+const METRICS_INTERVAL: Duration = Duration::from_secs(1);
+/// Quanto esperar a última leitura da telemetria depois que o turno termina.
+const METRICS_LAST_READ: Duration = Duration::from_secs(2);
 
 pub fn engine_label(kind: EngineKind) -> &'static str {
     match kind {
@@ -585,10 +590,84 @@ pub(super) async fn run(
         profile,
         window,
     };
+    // Os motores ACP não informam tokens: a janela vai agora, e a velocidade e o contexto vêm da
+    // telemetria do edge enquanto o turno roda (a vaga é deste app, então as requisições são dele).
+    emit(
+        sink,
+        ChatEvent::Metrics {
+            tokens_per_second: None,
+            context_tokens: None,
+            window: Some(window),
+        },
+    )?;
+    let stop = Arc::new(Notify::new());
+    let watcher = tokio::spawn(watch_metrics(
+        Arc::clone(inner),
+        model.clone(),
+        Arc::clone(sink),
+        Arc::clone(&stop),
+    ));
     let result = turn(inner, req, prior, sink, cancel, &target).await;
+    stop.notify_one();
+    // a leitura final tem prazo: se o edge demorar, o turno termina sem ela
+    let _ = tokio::time::timeout(METRICS_LAST_READ, watcher).await;
     inner.active.clear();
     drop(lease);
     result
+}
+
+/// Lê a telemetria do edge a cada [`METRICS_INTERVAL`] até `stop`, e uma última vez depois dele
+/// (a chamada final do motor termina junto com o turno).
+async fn watch_metrics(inner: Arc<Inner>, model: String, sink: EventSink, stop: Arc<Notify>) {
+    // só contam as requisições terminadas depois do começo do turno
+    let mut seen = inner
+        .inference()
+        .await
+        .and_then(|i| i.recent.first().map(|r| r.started_at.clone()));
+    let mut tick = tokio::time::interval(METRICS_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let last = tokio::select! {
+            _ = stop.notified() => true,
+            _ = tick.tick() => false,
+        };
+        if let Some(inference) = inner.inference().await
+            && let Some(event) = metrics_from(&inference, &model, &mut seen)
+            && emit(&sink, event).is_err()
+        {
+            return; // a interface parou de escutar
+        }
+        if last {
+            return;
+        }
+    }
+}
+
+/// As métricas de uma leitura da telemetria: a velocidade da requisição em andamento e, quando uma
+/// requisição nova do modelo terminou, o contexto dela (prompt mais saída). `None` sem novidade.
+pub fn metrics_from(
+    inference: &Inference,
+    model: &str,
+    seen: &mut Option<String>,
+) -> Option<ChatEvent> {
+    let live = inference.live.iter().find(|l| l.model == model);
+    let finished = inference.recent.first().filter(|r| {
+        r.model == model && !r.started_at.is_empty() && seen.as_deref() != Some(&r.started_at)
+    });
+    let mut tokens_per_second = live.and_then(|l| l.tokens_per_second);
+    let mut context_tokens = None;
+    if let Some(record) = finished {
+        *seen = Some(record.started_at.clone());
+        context_tokens = record
+            .prompt_tokens
+            .map(|prompt| prompt.saturating_add(record.output_tokens.unwrap_or(0)));
+        tokens_per_second = tokens_per_second.or(record.decode_tokens_per_second);
+    }
+    (tokens_per_second.is_some() || context_tokens.is_some()).then_some(ChatEvent::Metrics {
+        tokens_per_second,
+        context_tokens,
+        window: None,
+    })
 }
 
 struct Target<'a> {
@@ -914,6 +993,57 @@ mod tests {
             role,
             content: content.into(),
         }
+    }
+
+    #[test]
+    fn metrics_come_from_live_speed_and_new_finished_requests() {
+        let read = |raw: serde_json::Value| edge_client::Inference::from_json(&raw);
+        let mut seen = Some("t0".to_owned());
+        // a requisição antiga (do turno anterior) não conta; a em andamento dá a velocidade
+        let first = read(serde_json::json!({
+            "live": [{ "model": "m", "phase": "generating", "tokens_per_second": 41.0 }],
+            "recent": [{ "model": "m", "started_at": "t0", "prompt_tokens": 100 }]
+        }));
+        let Some(ChatEvent::Metrics {
+            tokens_per_second,
+            context_tokens,
+            window,
+        }) = metrics_from(&first, "m", &mut seen)
+        else {
+            panic!("esperava métricas");
+        };
+        assert_eq!(
+            (tokens_per_second, context_tokens, window),
+            (Some(41.0), None, None)
+        );
+        // terminou uma requisição nova: o contexto é prompt + saída, uma vez só
+        let done = read(serde_json::json!({
+            "live": [],
+            "recent": [{ "model": "m", "started_at": "t1", "prompt_tokens": 9000,
+                         "output_tokens": 250, "decode_tokens_per_second": 38.0 }]
+        }));
+        let Some(ChatEvent::Metrics {
+            tokens_per_second,
+            context_tokens,
+            ..
+        }) = metrics_from(&done, "m", &mut seen)
+        else {
+            panic!("esperava métricas");
+        };
+        assert_eq!(
+            (tokens_per_second, context_tokens),
+            (Some(38.0), Some(9250))
+        );
+        assert!(
+            metrics_from(&done, "m", &mut seen).is_none(),
+            "a mesma requisição não repete"
+        );
+        // outro modelo não é deste turno
+        let other = read(serde_json::json!({
+            "live": [{ "model": "x", "tokens_per_second": 10.0 }],
+            "recent": [{ "model": "x", "started_at": "t2", "prompt_tokens": 5 }]
+        }));
+        assert!(metrics_from(&other, "m", &mut seen).is_none());
     }
 
     #[test]

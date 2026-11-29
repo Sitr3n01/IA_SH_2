@@ -2,12 +2,14 @@
 //!
 //! O edge fala OpenAI Chat Completions em `base_url` (por padrão `http://127.0.0.1:18090`)
 //! e publica o status no plano de controle, sem credencial (porta seguinte, `18091`).
+//! O monitor do servidor (`cia-monitor`) fica 5 portas acima do edge (`18095`).
 
 mod credential;
 mod error;
 mod profile;
 mod sse;
 mod status;
+mod telemetry;
 #[cfg(windows)]
 mod windows_credential;
 
@@ -27,6 +29,7 @@ pub use profile::{
 };
 pub use sse::SseParser;
 pub use status::{EdgeStatus, GateStatus, ModelStatus, Reloading};
+pub use telemetry::{FinishedRequest, Inference, LiveRequest, MonitorClient};
 #[cfg(windows)]
 pub use windows_credential::{CLAUDE_GATEWAY_TARGET, INFERENCE_TARGET, WindowsCredential};
 
@@ -202,6 +205,16 @@ impl EdgeClient {
         Self::new(base_url, source.api_key()?)
     }
 
+    /// Raiz do plano de controle (status e telemetria), sem a barra final.
+    pub fn control_url(&self) -> String {
+        self.status_url.as_str().trim_end_matches('/').to_owned()
+    }
+
+    /// Raiz da API (rotas OpenAI e Anthropic), sem a barra final.
+    pub fn api_url(&self) -> String {
+        self.base_url.as_str().trim_end_matches('/').to_owned()
+    }
+
     /// Define a raiz do plano de controle, de onde sai `/api/v1/status`.
     pub fn with_status_url(mut self, status_url: &str) -> Result<Self> {
         self.status_url = parse_url(status_url)?;
@@ -248,6 +261,23 @@ impl EdgeClient {
             .await
             .map_err(|e| EdgeError::Protocol(format!("status ilegível: {e}")))?;
         EdgeStatus::from_json(raw).map_err(|e| EdgeError::Protocol(format!("status ilegível: {e}")))
+    }
+
+    /// Lê a telemetria das requisições (`GET /api/v1/inference`): as que seguram a vaga agora
+    /// e as últimas terminadas. Fica no plano de controle, sem credencial.
+    pub async fn inference(&self) -> Result<Inference> {
+        let resp = self
+            .http
+            .get(join(&self.status_url, "/api/v1/inference"))
+            .timeout(SHORT_TIMEOUT)
+            .send()
+            .await?;
+        let raw: Value = check(resp)
+            .await?
+            .json()
+            .await
+            .map_err(|e| EdgeError::Protocol(format!("telemetria ilegível: {e}")))?;
+        Ok(Inference::from_json(&raw))
     }
 
     /// Conversa em streaming (`POST /v1/chat/completions`, `stream: true`).

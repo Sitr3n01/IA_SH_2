@@ -4,7 +4,8 @@ const dialog = document.querySelector("#settings-dialog");
 /* As conversas entram em `routes` como "c-<id>" (conversas.js); aqui ficam só as telas fixas. */
 const routes = {
   inicio: { view: "inicio", title: "Nova conversa", context: "Espaço pessoal" },
-  memoria: { view: "memoria", title: "Sua memória", context: "Espaço pessoal" }
+  memoria: { view: "memoria", title: "Sua memória", context: "Espaço pessoal" },
+  servidor: { view: "servidor", title: "Painel do servidor", context: "Espaço pessoal" }
 };
 let activeRoute = "inicio";
 let focusHomeOnShow = false;
@@ -110,6 +111,8 @@ function setMode(value) {
     trigger.querySelector(".mode-name").textContent = value;
     trigger.setAttribute("aria-label", "Escolher modo: " + value);
   });
+  // o motor fica no menu de modelos nos dois modos; no chat, avisa que ele vale para o agente
+  document.querySelector("#model-engine-hint").hidden = value === "Agente";
   document.querySelectorAll("[data-mode-option]").forEach(option => {
     const selected = option.dataset.modeOption === value;
     option.setAttribute("aria-checked", String(selected));
@@ -149,7 +152,7 @@ function positionMenu(menu, trigger) {
   const below = anchor.bottom + 8;
   let top = below + bounds.height <= innerHeight - 16 ? below : Math.max(16, anchor.top - bounds.height - 8);
   let left = menu.dataset.align === "end" ? anchor.right - bounds.width : anchor.left;
-  if (["effort-menu", "context-menu", "appearance-menu"].includes(menu.id)) {
+  if (["effort-menu", "context-menu", "engine-menu", "appearance-menu"].includes(menu.id)) {
     const parent = trigger.closest(".composer-menu").getBoundingClientRect();
     const rightFits = parent.right + 8 + bounds.width <= innerWidth - 16;
     const leftFits = parent.left - bounds.width - 8 >= 16;
@@ -190,7 +193,7 @@ document.querySelectorAll(".composer-menu").forEach(menu => {
   });
   menu.addEventListener("keydown", event => {
     if (event.target.closest(".composer-menu") !== menu) return;
-    if (event.key === "Escape" || (["effort-menu", "context-menu", "appearance-menu"].includes(menu.id) && event.key === "ArrowLeft")) {
+    if (event.key === "Escape" || (["effort-menu", "context-menu", "engine-menu", "appearance-menu"].includes(menu.id) && event.key === "ArrowLeft")) {
       event.preventDefault(); event.stopPropagation(); menu.hidePopover(); menuInvokers.get(menu.id).focus(); return;
     }
     if (event.key === "ArrowRight" && document.activeElement.getAttribute("aria-haspopup") === "menu") {
@@ -217,8 +220,9 @@ document.querySelectorAll("[data-engine-option]").forEach(option => option.addEv
   if (!chosen || chosen.disabled) return;
   select.value = chosen.value;
   select.dispatchEvent(new Event("change", { bubbles: true }));
-  closeComposerMenu("#engine-menu");
+  closeComposerMenu("#engine-menu", "#model-engine");
 }));
+document.querySelector("[data-engine-back]").addEventListener("click", () => closeComposerMenu("#engine-menu", "#model-engine"));
 
 document.querySelectorAll("[data-model-option]").forEach(option => option.addEventListener("click", () => {
   document.querySelector("#model-select").value = option.dataset.modelOption;
@@ -303,7 +307,7 @@ function syncEnvironment() {
   const engineSelect = document.querySelector("#engine-select");
   const engine = engineSelect.value;
   document.querySelectorAll(".engine-name").forEach(el => { el.textContent = engine; });
-  document.querySelectorAll('[popovertarget="engine-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Escolher motor: " + engine));
+  document.querySelectorAll('[popovertarget="engine-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Motor: " + engine));
   document.querySelectorAll("[data-engine-option]").forEach(option => {
     const source = [...engineSelect.options].find(item => item.value === option.dataset.engineOption);
     option.setAttribute("aria-checked", String(Boolean(source && source.selected)));

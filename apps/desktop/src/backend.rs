@@ -608,6 +608,17 @@ pub enum ChatEvent {
         /// `none`, `cold`, `switch`, `grow` ou `retry-grow`.
         event: Option<String>,
     },
+    /// Velocidade e contexto lidos do edge durante uma rodada de agente (os motores ACP não os
+    /// informam). Campos ausentes mantêm o valor anterior na interface.
+    #[serde(rename_all = "camelCase")]
+    Metrics {
+        /// Velocidade da geração agora (ou da última chamada do motor).
+        tokens_per_second: Option<f64>,
+        /// Tokens no contexto: prompt mais saída da última chamada do motor.
+        context_tokens: Option<u32>,
+        /// Janela do degrau em uso.
+        window: Option<u32>,
+    },
     /// Contagem de tokens da resposta.
     #[serde(rename_all = "camelCase")]
     Usage {
@@ -1116,6 +1127,11 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<PrefsSaved, String>;
     /// Apaga as escolhas do modelo num modo (volta aos padrões do servidor).
     async fn model_prefs_reset(&self, model: String, mode: RunMode) -> Result<PrefsSaved, String>;
+    /// Estado do servidor e da máquina para o painel da direita. Nunca falha: servidor parado
+    /// vira `online: false`.
+    async fn server_snapshot(&self) -> Result<crate::server_view::ServerView, String>;
+    /// A página completa do servidor: o painel, os dados como vieram e os endereços.
+    async fn server_detail(&self) -> Result<crate::server_view::ServerDetail, String>;
     /// Avisos de inicialização (por exemplo, configuração inválida). Cada aviso sai uma vez só.
     async fn notices_take(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())

@@ -29,6 +29,8 @@ const COMMANDS: &[&str] = &[
     "model_prefs_get",
     "model_prefs_save",
     "model_prefs_reset",
+    "server_snapshot",
+    "server_detail",
 ];
 
 fn main() {

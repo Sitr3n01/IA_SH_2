@@ -8,7 +8,7 @@ Na área de conversa não há avatares nem cabeçalho de perfil/modelo. Apenas a
 
 A área de conversa está versionada em `1b30a6b`. Os ajustes seguintes retiram as cápsulas de modo, motor e modelo, inclusive com menu aberto e no hover, e deixam apenas o nome do chat no cabeçalho. O dono aprovou esse ponto de design para versionamento local em 28/11/2026.
 
-Variação atual: barra de aproximadamente 54px, com + antes do texto e envio à direita; modo, motor e modelo abaixo, com seletores e menus de mesmo estilo. O motor fica imediatamente antes do modelo e mostra o nome escolhido. Ambiente local saiu do cabeçalho. Avisos reunidos em uma linha no rodapé e conjunto mais próximo da base. O painel de recursos mantém a largura da caixa. Os refinamentos posteriores à base `1edabe0` foram aprovados pelo dono para versionamento em 28/11/2026.
+Variação atual: barra de aproximadamente 54px, com + antes do texto e envio à direita; modo, motor e modelo abaixo, com seletores e menus de mesmo estilo. O motor ficava imediatamente antes do modelo; desde 29/11/2026 ele é o submenu "Motor" do menu de modelos (veja o refino abaixo). Ambiente local saiu do cabeçalho. Avisos reunidos em uma linha no rodapé e conjunto mais próximo da base. O painel de recursos mantém a largura da caixa. Os refinamentos posteriores à base `1edabe0` foram aprovados pelo dono para versionamento em 28/11/2026.
 
 Perfil, configurações e tema estão juntos no rodapé compacto da sidebar, com ícones menores. O tema não fica mais no cabeçalho.
 
@@ -44,6 +44,51 @@ Sem mudar a identidade visual, o menu do modelo ganhou dois submenus no mesmo pa
 ![Ajustes por modelo nas configurações](evidencias/perfis-ajustes-modelo.jpg)
 
 ![Raciocínio indisponível, tema escuro](evidencias/perfis-raciocinio-indisponivel-escuro.jpg)
+
+## Refino: painel do servidor, contexto e motor no menu de modelos (29/11/2026)
+
+Pedido e aprovado pelo dono. A identidade visual não muda: o painel novo usa o mesmo vidro, a mesma paleta monocromática e a mesma ausência de animação da barra lateral.
+- **Painel "Servidor" à direita:** abre e fecha pelo ícone no canto direito do cabeçalho (o espelho do ícone da barra lateral) e lembra o estado. Em telas largas é uma terceira coluna; abaixo de 1100 px vira gaveta por cima, com fundo que fecha. Segue a lógica do monitor do servidor (`feat/monitor-ux`):
+  - **Estado:** Ocioso, Na fila, Carregando (com quanto já está na placa), Lendo o prompt, Gerando (tok/s e saída), Ocupado, Em manutenção ou Servidor desligado.
+  - **Recursos:** barras de VRAM, RAM física, commit, GPU e CPU para um modelo por vez (a "lente": o que carrega, o escolhido no painel, o do compositor, o carregado, o público). Para um modelo que não está carregado, o hachurado mostra o que ele somaria ("Com o modelo: 14,9 de 15,9 GiB"). O veredicto usa as regras do monitor: "Cabe agora · margem 5,5 GiB de RAM", "Faltam 0,6 GiB de RAM física", "Não cabe na VRAM declarada".
+  - **Sensores, Avisos e Modelos:** velocidade, contexto da conversa, temperatura, energia, memória compartilhada, disco e fila; os avisos do monitor; cada modelo com Carregado, Cabe ou Não cabe e o motivo. Clicar num modelo muda a lente.
+  - Sem o monitor, o painel mostra só o que o edge publica e diz isso no rodapé.
+- **Velocidade e anel de contexto:** depois do seletor de modelo, nos dois compositores. A velocidade aparece ao vivo e, no fim, a medida pelos tokens. O anel só mostra o contexto: sem fundo nem contorno, nem com o painel aberto, e não abre nada. No hover ou no foco, um balão de três linhas: "Janela de contexto:", "58% cheia" (ou "menos de 1% cheia") e "273k / 475k tokens usados".
+- **Motor no menu de modelos:** o seletor de motor saiu da barra nos dois modos. Agora é o submenu "Motor" no topo do menu de modelos, no mesmo padrão de Contexto e Esforço; no modo chat ele avisa "Usado no modo agente".
+
+![Painel do servidor com a lente num modelo que não cabe e o balão do anel](evidencias/painel-servidor-claro.jpg)
+
+![Painel do servidor, tema escuro](evidencias/painel-servidor-escuro.jpg)
+
+![Submenu Motor dentro do menu de modelos](evidencias/menu-modelo-motor.jpg)
+
+As capturas são da prévia no navegador, com dados de demonstração.
+
+## Refino: painel completo do servidor (29/11/2026)
+
+Pedido pelo dono: a UX nova do monitor do servidor (`feat/monitor-ux`: Monitor, Modelos, Rodada e Conexão) redesenhada no padrão do app, aberta pelo menu do usuário.
+- **Acesso:** "Painel do servidor", no menu do usuário, logo depois de Memória. O painel lateral ganhou, no rodapé, o atalho "Abrir o painel completo".
+- **Forma:** a mesma da página de memória. Um vidro com o título e uma frase; abas no estilo `mem-tab` (Visão geral, Modelos, Requisições, Conexão); cartões em `--canvas-raised`; linhas como os itens da memória; estados vazios tracejados. Monocromático, sem animação.
+- **Visão geral:**
+  - o estado com as cinco fases do monitor em pílulas (a atual preenchida), o título grande e a frase;
+  - os recursos da lente em quatro cartões (número grande, barra com a projeção hachurada, nota) e o veredicto;
+  - sete sensores com o traço da última hora;
+  - avisos, outras ferramentas com modelo (LM Studio, Ollama…), as seis últimas requisições e a linha do tempo.
+- **Modelos:**
+  - a lista com o veredicto de cada modelo e, ao lado, o modelo escolhido: contexto, degraus, saída, cache K/V, pesos, raciocínio, compactação, runtime, checkpoints, o que requer e o papel no app;
+  - as **habilidades** declaradas no manifesto (Chat, Streaming, Ferramentas, JSON estruturado, Raciocínio, Responses), as não liberadas riscadas;
+  - abaixo, "Esta máquina": os processos na GPU e quem ocupa a RAM; e os modelos de outras ferramentas.
+- **Requisições:** totais do período, filtros (Todas, IA Local, Externas, Falhas), a tabela e todos os eventos. A exportação da Rodada fica no monitor.
+- **Conexão:** os endereços OpenAI, Anthropic, de controle e do monitor, com botão de copiar; a implantação, os runtimes e as regras de segurança.
+- A página só lê: carregar, trocar e descarregar modelos continuam no monitor, com a confirmação do Windows.
+
+![Menu do usuário com o Painel do servidor](evidencias/menu-usuario-painel.jpg)
+
+![Painel completo: visão geral](evidencias/painel-completo-visao-geral.jpg)
+
+![Painel completo: modelos e habilidades](evidencias/painel-completo-modelos.jpg)
+
+![Painel completo, tema escuro](evidencias/painel-completo-escuro.jpg)
 
 ## Evidências
 

@@ -369,6 +369,27 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Falta (com GPU, depois do "start"):** os itens 1 a 8 da seção de GPU do plano aprovado. Em resumo: medir cada degrau e o 1M experimental, confirmar o estouro e a subida de degrau no servidor real, e conferir que cada campo de amostragem chega ao llama.cpp.
 - **Autorização:** sim, para a GPU.
 
+## A18. Painel do servidor, velocidade e anel de contexto
+- **Estado:** feito em 29/11, contra o `mock-llm` e na prévia do navegador. Pedido e aprovado pelo dono; registrado em `design/ahri/README.md`.
+- **Interface** (`ui/servidor.js`, `ui/servidor.css`, `painel.html`):
+  - painel "Servidor" à direita, com estado, recursos (a lente e o veredicto "cabe / não cabe" do monitor), sensores, avisos e modelos;
+  - depois do seletor de modelo, a velocidade e o anel de contexto, que só mostra (balão no hover e no foco);
+  - o motor virou o submenu "Motor" do menu de modelos, nos dois modos;
+  - **página completa** (`ui/servidor-pagina.js`), aberta por "Painel do servidor" no menu do usuário: Visão geral, Modelos (com as habilidades de cada modelo), Requisições e Conexão. É a UX do `feat/monitor-ux` no padrão do app, só de leitura.
+- **Backend:**
+  - comando `server_detail` para a página completa: o resumo do painel, o snapshot do monitor como veio (ou o status e a telemetria do edge) e os endereços;
+  - comando `server_snapshot` (`src/server_view.rs`, `src/real/server.rs`): lê o snapshot do monitor (`/api/snapshot`, 5 portas acima do edge, ou `monitor_url` no `settings.toml`). Sem o monitor, usa o status e a telemetria do edge (`/api/v1/inference`). Só o plano de controle, sem a chave de inferência;
+  - modo agente: durante o turno, o app lê a telemetria do edge a cada 1 s e manda `ChatEvent::Metrics` (velocidade e contexto da última chamada do motor). A janela vai no começo do turno. No chat, a velocidade e o contexto saem do `usage` do stream.
+  - `mock-llm` ganhou `set_inference` e `set_monitor_snapshot` (só acréscimo).
+- **Testes:** `cargo test -p desktop` (120, inclusive `tests_server`, com o OpenCode), `-p edge-client`, `-p app-core`, `-p mock-llm`; clippy e fmt limpos.
+- **Ficou:**
+  - conferir no app Tauri e com o monitor e o edge reais (precisa do OK do dono);
+  - uma conversa reaberta mostra o anel vazio até a próxima resposta (o contexto não é guardado);
+  - o contexto do agente é o da última chamada do motor; a compactação de cada motor não aparece no anel;
+  - o `context_tokens` da requisição em andamento é a janela, não o prompt: durante a leitura do prompt, o painel não mostra quantos tokens entram;
+  - a página completa não carrega nem troca modelos (fica no monitor) e não exporta a Rodada (o app não tem permissão de arquivo).
+- **Contrato com o servidor:** o app lê campos do `/api/snapshot` do monitor e do `/api/v1/inference` do edge. Mudanças nesses formatos devem só acrescentar (nota no S10 do backlog do servidor).
+
 ---
 
 ## Decisões que esperam o dono

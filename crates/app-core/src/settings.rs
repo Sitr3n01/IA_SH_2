@@ -67,6 +67,9 @@ pub struct Settings {
     /// Raiz do plano de controle do servidor (de onde sai `/api/v1/status`). `None` usa a porta
     /// seguinte à de `edge_base_url`, como faz o `edge-client`.
     pub edge_status_url: Option<String>,
+    /// Raiz do monitor do servidor (`cia-monitor`), lido pelo painel do servidor. `None` usa a
+    /// porta 5 acima da de `edge_base_url` (18090 → 18095).
+    pub monitor_url: Option<String>,
     /// Pasta em que o agente trabalha. O modo agente não começa sem ela.
     pub agent_workdir: Option<PathBuf>,
     /// O motor Claude carrega suas skills e hooks do usuário.
@@ -86,6 +89,7 @@ impl Default for Settings {
             effort: Effort::default(),
             experimental_effort: false,
             edge_status_url: None,
+            monitor_url: None,
             agent_workdir: None,
             claude_load_user_config: true,
             send_shortcut: SendShortcut::default(),
@@ -121,6 +125,11 @@ impl Settings {
             && !(status.starts_with("http://") || status.starts_with("https://"))
         {
             bail!("O endereço do status do servidor deve começar com http:// ou https://.");
+        }
+        if let Some(monitor) = self.monitor_url.as_deref().map(str::trim)
+            && !(monitor.starts_with("http://") || monitor.starts_with("https://"))
+        {
+            bail!("O endereço do monitor do servidor deve começar com http:// ou https://.");
         }
         Ok(())
     }
@@ -360,6 +369,7 @@ mod tests {
             effort: Effort::High,
             experimental_effort: true,
             edge_status_url: Some("http://127.0.0.1:19001".into()),
+            monitor_url: Some("http://127.0.0.1:19005".into()),
             agent_workdir: Some(PathBuf::from(r"C:\work\proj")),
             claude_load_user_config: false,
             send_shortcut: SendShortcut::CtrlEnter,
@@ -580,6 +590,11 @@ reduced_motion = true
         let (_tmp, store) = store();
         let s = Settings {
             edge_status_url: Some("127.0.0.1:18091".into()),
+            ..Settings::default()
+        };
+        assert!(store.save(&s).is_err());
+        let s = Settings {
+            monitor_url: Some("127.0.0.1:18095".into()),
             ..Settings::default()
         };
         assert!(store.save(&s).is_err());

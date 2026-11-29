@@ -9,6 +9,7 @@ mod backend;
 mod commands;
 mod demo;
 mod real;
+mod server_view;
 
 use std::sync::Arc;
 
@@ -64,6 +65,8 @@ fn main() {
             commands::model_prefs_get,
             commands::model_prefs_save,
             commands::model_prefs_reset,
+            commands::server_snapshot,
+            commands::server_detail,
         ])
         .build(tauri::generate_context!())
         .expect("falha ao iniciar o IA_SH_2")

@@ -15,7 +15,7 @@ Chat e agente nunca rodam juntos. Os dois dividem uma vaga só, numa fila em ord
 O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai-provider). A instalação ativa fica em `C:\IA\local-ai-v2`. A API OpenAI/Anthropic responde em `http://127.0.0.1:18090` e o status em `http://127.0.0.1:18091/api/v1/status`. As tarefas do servidor estão em `C:\IA\IA_local_server\docs\plans\PROXIMOS-PASSOS-20261128.md`.
 
 ## Regras que não se negociam
-1. **GPU e servidor real só com o OK explícito do dono.** Não chame `127.0.0.1:18090/18091`, não carregue modelos e não inicie `llama-server`. Os testes usam o `crates/mock-llm`. O dono revisa cada modelo antes de qualquer teste com GPU.
+1. **GPU e servidor real só com o OK explícito do dono.** Não chame `127.0.0.1:18090/18091` nem o monitor em `18095`, não carregue modelos e não inicie `llama-server`. Os testes usam o `crates/mock-llm`. O dono revisa cada modelo antes de qualquer teste com GPU.
 2. **Git:** commit, push, criação de branch e merge só quando o dono pedir. Nunca reescreva histórico.
 3. **Downloads:** pacotes de build do crates.io são permitidos. Modelos, binários, adaptadores novos e instaladores pedem OK (diga o nome, a origem e o tamanho).
 4. **Segredos:**
@@ -37,20 +37,22 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
      - sem avatares;
      - só o usuário em balão;
      - cabeçalho só com o título;
-     - seletores sem cápsula, com o motor antes do modelo;
-     - barra lateral estática (Novo, Projetos, Fixados, Recentes) com o rodapé compacto.
+     - seletores sem cápsula; o motor é o submenu "Motor" do menu de modelos (decisão do dono, 29/11);
+     - barra lateral estática (Novo, Projetos, Fixados, Recentes) com o rodapé compacto;
+     - painel "Servidor" à direita, estático como a barra lateral, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada);
+     - "Painel do servidor" no menu do usuário: a página completa (Visão geral, Modelos, Requisições, Conexão), só de leitura.
    - **Cada refino:** registre-o no `design/ahri/README.md` com uma captura nova em `evidencias/`. Respeite a redução de movimento (`data-reduce-motion` e `prefers-reduced-motion`).
 
 ## Mapa do código
 | Caminho | Papel | Entrada principal |
 |---|---|---|
 | `crates/app-core` | Árbitro de modos, configurações, papéis dos modelos | `arbiter::ModeArbiter`, `settings::SettingsStore`, `roles` |
-| `crates/edge-client` | Cliente do edge (modelos, chat em streaming, status, credenciais) | `EdgeClient`, `ChatEvent`, `EdgeStatus::busy_reason`, `WindowsCredential` |
+| `crates/edge-client` | Cliente do edge (modelos, chat em streaming, status, telemetria, credenciais) e do monitor do servidor | `EdgeClient`, `ChatEvent`, `EdgeStatus::busy_reason`, `EdgeClient::inference`, `MonitorClient`, `WindowsCredential` |
 | `crates/memory` | SQLite + FTS5, auditoria, canal de concessões (named pipe) | `MemoryStore`, `broker::{Broker, serve, SessionRegistry, GrantDecider, GrantClient}` |
 | `crates/engines` | Motores ACP | `session::AgentSession` (sessão longa), `launch::isolated_command_with`, `claude_user::ClaudeUserConfig`, `catalog::EngineKind` |
-| `crates/mock-llm` | LLM falso: OpenAI Chat (com stream), Anthropic Messages, OpenAI Responses e status do edge | `MockServer` e os setters `set_*` |
+| `crates/mock-llm` | LLM falso: OpenAI Chat (com stream), Anthropic Messages, OpenAI Responses, status e telemetria do edge, snapshot do monitor | `MockServer` e os setters `set_*` |
 | `apps/central-mcp` | Ponte MCP (stdio, rmcp 3.12) da memória, só leitura, com concessão por chamada | `README.md` tem o contrato de variáveis de ambiente |
-| `apps/desktop` | App Tauri 2: `src/real/` (backend real), `src/demo.rs`, `ui/` (HTML/CSS/JS), `modelos.toml` (papéis) | `backend::Backend`, `commands.rs` |
+| `apps/desktop` | App Tauri 2: `src/real/` (backend real), `src/demo.rs`, `src/server_view.rs` (painel do servidor), `ui/` (HTML/CSS/JS), `modelos.toml` (papéis) | `backend::Backend`, `commands.rs` |
 | `apps/spike-acp` | CLI de teste e testes de ponta a ponta dos motores | `tests/{engines_mock,session,mcp_bridge,claude_user}.rs` |
 
 As decisões e a arquitetura estão em `docs/ARQUITETURA.md`. Os resultados ficam em `docs/RESULTADOS-SPIKE-0{1,2}.md` e `docs/RESULTADOS-FASE-2.md`.
