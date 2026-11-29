@@ -188,6 +188,26 @@ Decisão do dono, depois de comparar cada aba e menu com o roadmap (`docs/ARQUIT
 
 ![Cinco abas, com o chip em Modelos e agentes](evidencias/configuracoes-modelos-chip.jpg)
 
+## Bandeja do Windows (29/11/2026)
+
+Pedido do dono: a bandeja do servidor (`cia-tray`) redesenhada no jeito do app, mais completa e dinâmica, e dentro do IA_SH_2. A barra lateral "Servidor" da janela principal continua como estava, só de leitura.
+- **Onde fica:** um ícone do IA_SH_2 na área de notificação. O clique esquerdo abre uma janela de 360 × 600 junto do ícone, acima da barra de tarefas (ou abaixo, com a barra em cima), dentro da área útil do monitor. Ela fecha ao perder o foco e com Esc, como os painéis do Windows. O clique direito abre um menu: Abrir o IA_SH_2, Painel do servidor e Sair.
+- **O que mostra**, nos tons da Ahri (sem as cores da bandeja do servidor):
+  - **Cabeçalho:** a marca, o ambiente (CANARY) e a pílula do estado. O ponto é cheio quando há trabalho ou modelo pronto, e o fundo fica cheio no que pede atenção (desligado, sem espaço, degradado).
+  - **Estado:** as frases da bandeja do servidor (pronto, em uso, na fila, "O modelo não cabe agora" com o motivo, degradado, desligado, iniciando). Durante uma ação, o que está sendo feito, o modelo e os segundos, com a barra de progresso (medida pelo monitor, ou correndo).
+  - **Modelos:** um rádio, como na bandeja do servidor, com o veredicto do monitor ("Cabe na troca · margem 7,6 GiB de RAM", "Não cabe · faltam 0,8 GiB"). Embaixo, Carregar, Trocar para este e Descarregar, cada um com o motivo quando não pode (fila ocupada, não cabe, ação em andamento).
+  - **Máquina:** VRAM, RAM e commit, com o que o modelo escolhido somaria (as barras deslizam até o valor novo), e GPU, temperatura, energia e velocidade.
+  - **Claude Desktop:** Claude oficial e Claude Local, pela própria bandeja do servidor.
+  - **Rodapé fixo:** Abrir o app, Painel (abre a página completa na janela principal) e Encerrar, com confirmação que diz quantos pedidos para. Desligado, o estado oferece "Iniciar o servidor".
+- **Uma ação por vez**, e as que tiram o modelo de alguém esperam a fila esvaziar e a resposta do app terminar (o backend confere de novo). O aviso no fim diz quanto levou ("Gemma 12B QAT carregado em 3 s").
+- O tema é o da janela principal e acompanha a troca feita lá.
+
+![Bandeja: trocando de modelo, com o tempo e a barra de progresso](evidencias/bandeja-trocando.jpg)
+
+![Bandeja: máquina, sensores e Claude Desktop](evidencias/bandeja-maquina-claude.jpg)
+
+![Bandeja no tema escuro](evidencias/bandeja-escuro.jpg)
+
 ## Evidências
 
 Versão atual:

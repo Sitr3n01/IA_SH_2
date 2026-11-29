@@ -1132,6 +1132,14 @@ pub trait Backend: Send + Sync + 'static {
     async fn server_snapshot(&self) -> Result<crate::server_view::ServerView, String>;
     /// A página completa do servidor: o painel, os dados como vieram e os endereços.
     async fn server_detail(&self) -> Result<crate::server_view::ServerDetail, String>;
+    /// Faz uma ação no servidor local (as mesmas da bandeja) e só volta quando ela termina.
+    /// Carregar, trocar, descarregar e encerrar esperam o app terminar a própria resposta.
+    async fn server_action(
+        &self,
+        action: crate::server_control::ServerAction,
+    ) -> Result<(), String>;
+    /// O Claude Desktop como a bandeja do servidor o vê.
+    async fn server_claude(&self) -> Result<crate::server_control::ClaudeView, String>;
     /// Avisos de inicialização (por exemplo, configuração inválida). Cada aviso sai uma vez só.
     async fn notices_take(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())

@@ -37,6 +37,25 @@ pub struct ServerView {
     pub hardware: Option<HardwareView>,
     pub models: Vec<ServerModelView>,
     pub advisories: Vec<AdvisoryView>,
+    /// Se o edge aceita pedidos, e por quê não; `None` com o servidor desligado.
+    pub health: Option<HealthView>,
+}
+
+/// Se o edge aceita pedidos: o que a bandeja do servidor usa para decidir o estado ("Pronto",
+/// "Sem espaço", "Degradado").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthView {
+    /// `canary` ou `final`.
+    pub environment: Option<String>,
+    /// O edge aceita pedidos.
+    pub ready: bool,
+    /// O roteador de modelos responde.
+    pub upstream_ready: bool,
+    /// O modelo público cabe agora.
+    pub capacity_ok: bool,
+    /// O motivo de não caber (`insufficient_physical_memory`…).
+    pub capacity_reason: Option<String>,
 }
 
 /// A vaga de inferência e a fila.
@@ -274,6 +293,13 @@ pub fn build(
             .and_then(|m| m["advisories"].as_array())
             .map(|list| list.iter().map(advisory).collect())
             .unwrap_or_default(),
+        health: Some(HealthView {
+            environment: text(&status["deployment"]["environment"]),
+            ready: status["ready"].as_bool().unwrap_or(true),
+            upstream_ready: status["upstream"]["reachable"].as_bool().unwrap_or(true),
+            capacity_ok: status["capacity"]["available"].as_bool().unwrap_or(true),
+            capacity_reason: text(&status["capacity"]["reason"]),
+        }),
     }
 }
 
@@ -667,6 +693,36 @@ mod tests {
         assert_eq!(
             (busy.phase.as_str(), busy.queue.client.as_deref()),
             ("busy", Some("Claude Local"))
+        );
+    }
+
+    #[test]
+    fn health_says_why_the_edge_is_not_ready() {
+        let full = json!({
+            "ready": false,
+            "upstream": { "reachable": true },
+            "capacity": { "model": "gemma", "available": false, "reason": "insufficient_physical_memory" },
+            "deployment": { "environment": "canary" }
+        });
+        let health = build(None, Some(&full), None, &no_names).health.unwrap();
+        assert_eq!(
+            health,
+            HealthView {
+                environment: Some("canary".into()),
+                ready: false,
+                upstream_ready: true,
+                capacity_ok: false,
+                capacity_reason: Some("insufficient_physical_memory".into()),
+            }
+        );
+        // um edge antigo sem esses campos conta como pronto, como antes
+        let old = build(None, Some(&json!({ "gate": {} })), None, &no_names)
+            .health
+            .unwrap();
+        assert!(old.ready && old.upstream_ready && old.capacity_ok);
+        assert!(
+            build(None, None, None, &no_names).health.is_none(),
+            "desligado não tem saúde"
         );
     }
 }

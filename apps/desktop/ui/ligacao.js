@@ -340,6 +340,8 @@ if (Api.inTauri) {
   document.querySelector(".memory-summary .pg-ask__who").textContent = "O agente só lê o que você liberar, e cada leitura fica registrada.";
   // no app as configurações ficam gravadas; o rodapé de prévia ("válidas nesta aba") não vale aqui
   document.querySelector(".settings-footer").textContent = "As configurações ficam salvas neste computador.";
+  // a bandeja do Windows pede uma tela (o painel do servidor) ao abrir esta janela
+  Api.on("ia:navegar", route => { if (typeof route === "string") { closeComposerMenus(); navigate(route); } });
 }
 Api.settingsGet().then(applySettings).catch(failure);
 loadModels();

@@ -432,6 +432,19 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 
 ---
 
+## A22. O IA_SH_2 na bandeja do Windows, com a central do servidor
+- **Estado:** feito em 29/11 na prévia (`ui/bandeja.html` no navegador, com a CSP do app e o servidor de mentira do `api.js`) e com `fmt`, `clippy` e os testes do desktop; falta o dono conferir no app, que não foi compilado de novo a pedido dele.
+- **O que mudou:**
+  - `src/tray.rs`: o ícone (feature `tray-icon` do Tauri, o crate já estava no `Cargo.lock`), o menu do clique direito e a janela `bandeja`, criada oculta no `setup` (criar janelas em eventos trava no Windows). A posição junto do ícone é uma função pura, com testes. Como a janela oculta fica viva, fechar a principal chama `exit`;
+  - `src/server_control.rs`: as ações, atrás da trait `ServerControl`. Carregar, trocar e descarregar vão pelo pipe de administração do edge, com o dono do pipe conferido (`GetNamedPipeServerProcessId` e o caminho do `cia-edge.exe`), sem credencial e sem o HTTP antigo. Iniciar e encerrar rodam as tarefas agendadas pelo PowerShell do sistema (caminho absoluto, nomes fixos). O Claude Desktop abre pelo `cia-tray.exe`. Os testes usam um pipe criado dentro do teste;
+  - `server_view.rs` ganhou `health` (pronto, roteador, capacidade e o motivo, ambiente);
+  - comandos `server_action`, `server_claude`, `tray_open` e `tray_hide`. A capacidade `bandeja` (só a janela da bandeja) é a única com as ações; a `main` não as tem;
+  - a janela principal obedece ao "Painel" da bandeja pelo evento `ia:navegar`.
+- **Ficou:**
+  - conferir no Windows 11: a posição junto do ícone, o fechar ao perder o foco, o menu, e uma ação de verdade (só com o OK do dono, porque carrega modelo na GPU);
+  - a redução de movimento das configurações do app não chega à janela da bandeja (só a do sistema);
+  - o app continua fechando junto com a janela principal. Ficar só na bandeja ao fechar é uma decisão do dono.
+
 ## Decisões que esperam o dono
 1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.
 2. O atalho do ping de saúde do Claude Desktop no servidor (ADR 0026, no branch `feat/edge-gate-fifo`): manter ligado ou desligar.

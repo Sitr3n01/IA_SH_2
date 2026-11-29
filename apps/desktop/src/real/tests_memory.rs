@@ -371,25 +371,55 @@ fn every_command_has_a_permission_and_the_audit_has_only_a_reader() {
         .collect();
     assert!(commands.contains(&"memory_save") && commands.contains(&"audit_recent"));
 
-    let capability: serde_json::Value =
-        serde_json::from_str(include_str!("../../capabilities/main.json")).unwrap();
-    let granted: Vec<&str> = capability["permissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|p| p.as_str())
-        .collect();
+    let read = |text: &str| -> Vec<String> {
+        let capability: serde_json::Value = serde_json::from_str(text).unwrap();
+        capability["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect()
+    };
+    let main = read(include_str!("../../capabilities/main.json"));
+    let tray = read(include_str!("../../capabilities/bandeja.json"));
     for command in &commands {
         let permission = format!("allow-{}", command.replace('_', "-"));
-        assert!(granted.contains(&permission.as_str()), "falta {permission}");
+        assert!(
+            main.contains(&permission) || tray.contains(&permission),
+            "falta {permission}"
+        );
     }
     let audit: Vec<_> = commands.iter().filter(|c| c.contains("audit")).collect();
     assert_eq!(audit, [&"audit_recent"], "só existe leitura da auditoria");
+    // As ações no servidor (carregar, encerrar, Claude Desktop) são só da janela da bandeja, e ela
+    // só lê o servidor e age nele: nada de memória, conversas ou configurações.
+    let tray_only = [
+        "allow-server-action",
+        "allow-server-claude",
+        "allow-tray-open",
+        "allow-tray-hide",
+    ];
+    for permission in tray_only {
+        assert!(
+            !main.contains(&permission.to_owned()),
+            "{permission} na janela principal"
+        );
+        assert!(
+            tray.contains(&permission.to_owned()),
+            "falta {permission} na bandeja"
+        );
+    }
+    assert!(
+        tray.iter().all(|p| p == "core:default"
+            || p == "allow-server-snapshot"
+            || tray_only.contains(&p.as_str())),
+        "a bandeja pediu mais do que precisa: {tray:?}"
+    );
     // e nada de permissões genéricas de plugin além do núcleo
     assert!(
-        granted
-            .iter()
-            .all(|p| p.starts_with("allow-") || *p == "core:default")
+        main.iter()
+            .chain(&tray)
+            .all(|p| p.starts_with("allow-") || p == "core:default")
     );
 }
 

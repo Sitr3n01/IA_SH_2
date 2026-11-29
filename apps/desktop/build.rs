@@ -31,6 +31,10 @@ const COMMANDS: &[&str] = &[
     "model_prefs_reset",
     "server_snapshot",
     "server_detail",
+    "server_action",
+    "server_claude",
+    "tray_open",
+    "tray_hide",
     "window_theme",
 ];
 

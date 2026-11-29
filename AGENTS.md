@@ -16,6 +16,7 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
 
 ## Regras que não se negociam
 1. **GPU e servidor real só com o OK explícito do dono.** Não chame `127.0.0.1:18090/18091` nem o monitor em `18095`, não carregue modelos e não inicie `llama-server`. Os testes usam o `crates/mock-llm`. O dono revisa cada modelo antes de qualquer teste com GPU.
+   - A bandeja do app tem botões que carregam modelos e iniciam ou encerram o servidor: são ações do dono, nunca de um agente. Nos testes, `Deps.server_control` é sempre o falso (`RecordingControl`); não rode o `InstalledControl`, o pipe `cia-local-ai-admin-*`, as tarefas agendadas nem o `cia-tray.exe`.
 2. **Git:** commit, push, criação de branch e merge só quando o dono pedir. Nunca reescreva histórico.
 3. **Downloads:** pacotes de build do crates.io são permitidos. Modelos, binários, adaptadores novos e instaladores pedem OK (diga o nome, a origem e o tamanho).
 4. **Segredos:**
@@ -40,7 +41,8 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
      - seletores sem cápsula; o motor é o submenu "Motor" do menu de modelos (decisão do dono, 29/11);
      - barra lateral (Novo, Projetos, Recentes) com o rodapé compacto; ela recolhe e abre deslizando (decisão do dono, 29/11);
      - a memória fica só nas configurações (Personalização → Sobre você; Memória → acesso, memórias salvas e histórico), sem página própria;
-     - painel "Servidor" à direita, que abre e fecha deslizando, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada);
+     - painel "Servidor" à direita, que abre e fecha deslizando, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada). O painel e a página completa só leem;
+     - o IA_SH_2 na bandeja do Windows (decisão do dono, 29/11): um ícone abre uma janela pequena perto do relógio com a central do servidor, como a bandeja do servidor (`cia-tray`), no design do app. Ela carrega, troca e descarrega modelos, inicia e encerra o servidor e abre o Claude Desktop (`ui/bandeja.*`, `src/tray.rs`, `src/server_control.rs`). Clique direito: abrir o app, o painel do servidor e sair. Fechar a janela principal encerra o app;
      - menu do usuário só com Perfil, Painel do servidor (a página completa, só de leitura) e Todas as configurações;
      - configurações só com Conta (o apelido), Preferências, Personalização, Memória e Modelos e agentes; compositor sem o botão + (decisão do dono, 29/11);
      - nada de placeholder "Em breve" fora do roadmap: um recurso entra na interface quando tiver backend e card no backlog;
@@ -56,7 +58,7 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
 | `crates/engines` | Motores ACP | `session::AgentSession` (sessão longa), `launch::isolated_command_with`, `claude_user::ClaudeUserConfig`, `catalog::EngineKind` |
 | `crates/mock-llm` | LLM falso: OpenAI Chat (com stream), Anthropic Messages, OpenAI Responses, status e telemetria do edge, snapshot do monitor | `MockServer` e os setters `set_*` |
 | `apps/central-mcp` | Ponte MCP (stdio, rmcp 3.12) da memória, só leitura, com concessão por chamada | `README.md` tem o contrato de variáveis de ambiente |
-| `apps/desktop` | App Tauri 2: `src/real/` (backend real), `src/demo.rs`, `src/server_view.rs` (painel do servidor), `ui/` (HTML/CSS/JS), `modelos.toml` (papéis) | `backend::Backend`, `commands.rs` |
+| `apps/desktop` | App Tauri 2: `src/real/` (backend real), `src/demo.rs`, `src/server_view.rs` (painel do servidor), `src/server_control.rs` (ações no servidor: pipe de administração, tarefas, Claude Desktop), `src/tray.rs` (ícone e janela da bandeja), `ui/` (HTML/CSS/JS; `bandeja.*` é a janela da bandeja), `modelos.toml` (papéis) | `backend::Backend`, `commands.rs`, `server_control::ServerControl` |
 | `apps/spike-acp` | CLI de teste e testes de ponta a ponta dos motores | `tests/{engines_mock,session,mcp_bridge,claude_user}.rs` |
 
 As decisões e a arquitetura estão em `docs/ARQUITETURA.md`. Os resultados ficam em `docs/RESULTADOS-SPIKE-0{1,2}.md` e `docs/RESULTADOS-FASE-2.md`.

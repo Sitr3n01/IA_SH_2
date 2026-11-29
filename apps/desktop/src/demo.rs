@@ -623,6 +623,17 @@ impl Backend for DemoBackend {
         })
     }
 
+    async fn server_action(
+        &self,
+        _action: crate::server_control::ServerAction,
+    ) -> Result<(), String> {
+        Err("A demonstração não controla o servidor.".into())
+    }
+
+    async fn server_claude(&self) -> Result<crate::server_control::ClaudeView, String> {
+        Ok(crate::server_control::ClaudeView::default())
+    }
+
     async fn permission_answer(&self, _answer: PermissionAnswer) -> Result<(), String> {
         Ok(())
     }

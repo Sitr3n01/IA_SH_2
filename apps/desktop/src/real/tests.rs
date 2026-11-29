@@ -31,6 +31,37 @@ impl CredentialSource for FakeKey {
 }
 
 /// Gate falso: livre, ocupado por outro app ou servidor fora do ar.
+/// O controle do servidor nos testes: registra o pedido e nunca toca a instalação real.
+#[derive(Default)]
+pub(super) struct RecordingControl {
+    pub(super) actions: Mutex<Vec<crate::server_control::ServerAction>>,
+    pub(super) urls: Mutex<Vec<String>>,
+    pub(super) fail: Option<String>,
+    pub(super) claude: crate::server_control::ClaudeView,
+    pub(super) claude_reads: AtomicUsize,
+}
+
+#[async_trait]
+impl crate::server_control::ServerControl for RecordingControl {
+    async fn run(
+        &self,
+        control_url: &str,
+        action: &crate::server_control::ServerAction,
+    ) -> Result<(), String> {
+        self.actions.lock().unwrap().push(action.clone());
+        self.urls.lock().unwrap().push(control_url.to_owned());
+        match &self.fail {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    async fn claude(&self, _control_url: &str) -> crate::server_control::ClaudeView {
+        self.claude_reads.fetch_add(1, Ordering::SeqCst);
+        self.claude.clone()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FakeGate {
     busy: Mutex<Option<String>>,
@@ -204,6 +235,8 @@ pub(super) fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
             memory_timeout: Duration::from_millis(400),
             permission_timeout: Duration::from_secs(60),
             agent_stall_timeout: Duration::from_secs(90),
+            // nunca a instalação real: ela carregaria modelos na GPU
+            server_control: Some(Arc::new(RecordingControl::default())),
         },
         pipe,
     )

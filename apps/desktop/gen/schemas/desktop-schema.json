@@ -321,6 +321,18 @@
           "markdownDescription": "Enables the project_save command without any pre-configured scope."
         },
         {
+          "description": "Enables the server_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-server-action",
+          "markdownDescription": "Enables the server_action command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the server_claude command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-server-claude",
+          "markdownDescription": "Enables the server_claude command without any pre-configured scope."
+        },
+        {
           "description": "Enables the server_detail command without any pre-configured scope.",
           "type": "string",
           "const": "allow-server-detail",
@@ -343,6 +355,18 @@
           "type": "string",
           "const": "allow-settings-save",
           "markdownDescription": "Enables the settings_save command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the tray_hide command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-tray-hide",
+          "markdownDescription": "Enables the tray_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the tray_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-tray-open",
+          "markdownDescription": "Enables the tray_open command without any pre-configured scope."
         },
         {
           "description": "Enables the window_theme command without any pre-configured scope.",
@@ -501,6 +525,18 @@
           "markdownDescription": "Denies the project_save command without any pre-configured scope."
         },
         {
+          "description": "Denies the server_action command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-server-action",
+          "markdownDescription": "Denies the server_action command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the server_claude command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-server-claude",
+          "markdownDescription": "Denies the server_claude command without any pre-configured scope."
+        },
+        {
           "description": "Denies the server_detail command without any pre-configured scope.",
           "type": "string",
           "const": "deny-server-detail",
@@ -523,6 +559,18 @@
           "type": "string",
           "const": "deny-settings-save",
           "markdownDescription": "Denies the settings_save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the tray_hide command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-tray-hide",
+          "markdownDescription": "Denies the tray_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the tray_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-tray-open",
+          "markdownDescription": "Denies the tray_open command without any pre-configured scope."
         },
         {
           "description": "Denies the window_theme command without any pre-configured scope.",

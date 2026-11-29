@@ -239,6 +239,42 @@ pub async fn server_detail(
     backend.server_detail().await
 }
 
+/// Uma ação no servidor local (carregar, trocar, descarregar, iniciar, encerrar, Claude Desktop).
+/// Volta quando a ação termina.
+#[tauri::command]
+pub async fn server_action(
+    backend: State<'_, SharedBackend>,
+    action: crate::server_control::ServerAction,
+) -> Result<(), String> {
+    backend.server_action(action).await
+}
+
+/// O Claude Desktop como a bandeja do servidor o vê.
+#[tauri::command]
+pub async fn server_claude(
+    backend: State<'_, SharedBackend>,
+) -> Result<crate::server_control::ClaudeView, String> {
+    backend.server_claude().await
+}
+
+/// Da bandeja: mostra a janela principal e, com `route` (por exemplo `servidor`), abre essa tela.
+#[tauri::command]
+pub fn tray_open(app: tauri::AppHandle, route: Option<String>) -> Result<(), String> {
+    let route = route.filter(|r| crate::tray::valid_route(r));
+    crate::tray::open_main(&app, route.as_deref());
+    Ok(())
+}
+
+/// Da bandeja: fecha a janela flutuante (Esc).
+#[tauri::command]
+pub fn tray_hide(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window(crate::tray::LABEL) {
+        window.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Avisos de inicialização, entregues uma vez.
 #[tauri::command]
 pub async fn notices_take(backend: State<'_, SharedBackend>) -> Result<Vec<String>, String> {

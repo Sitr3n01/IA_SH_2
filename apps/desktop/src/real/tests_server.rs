@@ -170,3 +170,114 @@ async fn an_agent_turn_reports_window_speed_and_context_from_the_edge() {
         "a mesma requisição só conta uma vez: {metrics:?}"
     );
 }
+
+/// As ações do servidor chegam ao controle (aqui, o falso dos testes) com o plano de controle
+/// das configurações; as que tiram o modelo de alguém esperam o app soltar a vaga.
+#[tokio::test]
+async fn server_actions_reach_the_control_and_wait_for_the_app() {
+    use std::sync::Arc;
+
+    use app_core::arbiter::Mode;
+
+    use super::tests::{RecordingControl, harness_with};
+    use crate::server_control::{ClaudeView, ServerAction};
+
+    let control = Arc::new(RecordingControl {
+        claude: ClaudeView {
+            known: true,
+            available: true,
+            gateway_ok: false,
+            detail: Some("Gateway Claude indisponível".into()),
+        },
+        ..RecordingControl::default()
+    });
+    let shared = Arc::clone(&control);
+    let h = harness_with(Scenario::Text, None, move |deps| {
+        deps.server_control = Some(shared);
+    })
+    .await;
+
+    // 1. Com o app livre, a ação vai para o controle com o plano de controle configurado.
+    h.backend
+        .server_action(ServerAction::Load {
+            model: "mock-agent".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        control.actions.lock().unwrap().as_slice(),
+        &[ServerAction::Load {
+            model: "mock-agent".into()
+        }]
+    );
+    let url = control.urls.lock().unwrap()[0].clone();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+
+    // 2. Com o app segurando a vaga, carregar e encerrar esperam; abrir o Claude não.
+    let arbiter = &h.backend.inner().arbiter;
+    let lease = arbiter
+        .acquire(arbiter.enqueue(Mode::Chat, "teste"))
+        .await
+        .unwrap();
+    for action in [
+        ServerAction::Switch { model: "x".into() },
+        ServerAction::Unload { model: "x".into() },
+        ServerAction::Stop,
+    ] {
+        let error = h.backend.server_action(action).await.unwrap_err();
+        assert!(error.contains("Espere a resposta do app"), "{error}");
+    }
+    h.backend
+        .server_action(ServerAction::ClaudeOfficial)
+        .await
+        .unwrap();
+    drop(lease);
+    assert_eq!(
+        control.actions.lock().unwrap().len(),
+        2,
+        "só o Claude passou"
+    );
+
+    // 3. O retrato do Claude sai da bandeja uma vez e fica guardado.
+    let first = h.backend.server_claude().await.unwrap();
+    let second = h.backend.server_claude().await.unwrap();
+    assert_eq!(first, second);
+    assert!(first.available && !first.gateway_ok);
+    assert_eq!(
+        control
+            .claude_reads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
+/// O erro do controle chega à interface como veio, e a vez de agir é solta depois dele.
+#[tokio::test]
+async fn a_failed_server_action_reports_and_frees_the_turn() {
+    use std::sync::Arc;
+
+    use super::tests::{RecordingControl, harness_with};
+    use crate::server_control::ServerAction;
+
+    let control = Arc::new(RecordingControl {
+        fail: Some("O modelo não cabe com as margens de segurança atuais.".into()),
+        ..RecordingControl::default()
+    });
+    let shared = Arc::clone(&control);
+    let h = harness_with(Scenario::Text, None, move |deps| {
+        deps.server_control = Some(shared);
+    })
+    .await;
+    for _ in 0..2 {
+        let error = h
+            .backend
+            .server_action(ServerAction::Load { model: "m".into() })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            "O modelo não cabe com as margens de segurança atuais."
+        );
+    }
+    assert_eq!(control.actions.lock().unwrap().len(), 2);
+}

@@ -35,7 +35,10 @@
  *       models: [{ id, name, active, starting, available, reason, loadedTier|null,
  *                  capacity: { requiredVramGiB, deviceVramGiB, reserveVramGiB, requiredPhysicalGiB, physicalHeadroomGiB, reservePhysicalGiB,
  *                              reclaimablePhysicalGiB, requiredCommitGiB, commitHeadroomGiB, reserveCommitGiB, reclaimableCommitGiB, reclaimable } }],
- *       advisories: [{ title, detail }] }
+ *       advisories: [{ title, detail }],
+ *       health: { environment: "canary"|"final"|null, ready, upstreamReady, capacityOk, capacityReason|null }|null (null desligado) }
+ *   ServerAction (as ações da bandeja do servidor): { kind: "load"|"switch"|"unload", model } | { kind: "start"|"stop"|"claudeOfficial"|"claudeLocal" }
+ *   ClaudeView (o Claude Desktop visto pela bandeja): { known (a bandeja respondeu), available, gatewayOk, detail|null }
  *   ServerDetail (página completa): { view: ServerView, snapshot: o JSON do monitor como veio (/api/snapshot)|null,
  *       status: o status do edge (sem o monitor)|null, inference: { live, recent }|null (sem o monitor),
  *       endpoints: { openai, anthropic, control, monitor } }
@@ -127,6 +130,7 @@
   };
   const demoServerModels = [...demoModels.map(m => [m.id, m.name]), ["qwen-3.6-35b", "Qwen 3.6 35B-A3B"]];
   let demoActive = null, demoLive = null, demoLast = null;
+  let demoOnline = true, demoBootUntil = 0; // as ações do painel desligam e religam o servidor de mentira
   function demoServerSnapshot() {
     const wobble = (value, spread) => value + (Math.random() - 0.5) * spread;
     const held = demoActive ? demoCaps[demoActive] : null;
@@ -154,12 +158,12 @@
       model: demoLive.model, outputTokens: demoLive.pieces, maxOutputTokens: 8192,
       tokensPerSecond: demoLive.firstAt && performance.now() - demoLive.firstAt > 300 ? demoLive.pieces / ((performance.now() - demoLive.firstAt) / 1000) : null
     } : null;
-    return {
+    const view = {
       online: true, monitor: true,
       phase: !demoLive ? "idle" : demoLive.loading ? "loading" : demoLive.firstAt ? "generating" : "prompt",
       activeModel: demoActive, loadedTier: demoActive ? demoLoaded[demoActive] || null : null, publicModel: "gemma-12b-qat",
-      loadProgress: demoLive && demoLive.loading ? Math.min(0.97, (performance.now() - demoLive.startedAt) / 1400) : null,
-      queue: { active: demoLive ? 1 : 0, queued: 0, client: demoLive ? "ia-sh-2" : null },
+      loadProgress: demoLive && demoLive.loading ? Math.min(0.97, (performance.now() - demoLive.startedAt) / (demoLive.duration || 1400)) : null,
+      queue: { active: demoLive ? 1 : 0, queued: 0, client: demoLive ? (demoLive.loading && demoLive.duration ? "painel" : "ia-sh-2") : null },
       live, lastRequest: demoLast,
       hardware: {
         gpuName: "AMD Radeon RX 9070 XT", gpuUtil: Math.max(0, wobble(generating ? 95 : 5, 6)),
@@ -171,8 +175,44 @@
         gpuTempC: wobble(generating ? 71 : 52, 2), powerW: wobble(generating ? 236 : 34, 8), diskBytesPerSecond: Math.max(0, wobble(180000, 120000))
       },
       models,
-      advisories: [{ title: "Gravação de tela usando a GPU", detail: "Um programa está no motor de vídeo da placa (Instant Replay). Ele divide a GPU com o modelo." }]
+      advisories: [{ title: "Gravação de tela usando a GPU", detail: "Um programa está no motor de vídeo da placa (Instant Replay). Ele divide a GPU com o modelo." }],
+      health: { environment: "canary", ready: true, upstreamReady: true, capacityOk: true, capacityReason: null }
     };
+    // desligado (ou subindo): o monitor ainda mede a máquina, mas o edge não responde
+    if (!demoOnline || performance.now() < demoBootUntil) {
+      return { ...view, online: false, phase: "offline", activeModel: null, loadedTier: null, publicModel: null, loadProgress: null,
+        queue: { active: 0, queued: 0, client: null }, live: null, lastRequest: null, models: [], advisories: [], health: null };
+    }
+    return view;
+  }
+
+  /* As ações do painel do servidor, de mentira: carregar demora, e o que não cabe é recusado como o edge recusaria. */
+  async function demoServerAction(action) {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const offline = () => !demoOnline || performance.now() < demoBootUntil;
+    switch (action && action.kind) {
+      case "load": case "switch": {
+        if (offline()) throw "O servidor local não está disponível.";
+        if (demoLive) throw "Há uma inferência ativa ou na fila. Tente de novo quando a fila esvaziar.";
+        const model = demoServerSnapshot().models.find(m => m.id === action.model);
+        if (!model) throw "O modelo não está autorizado neste ambiente.";
+        if (!model.available) throw "O modelo não cabe com as margens de segurança atuais.";
+        demoActive = null;
+        demoLive = { model: action.model, loading: true, startedAt: performance.now(), duration: 3200, firstAt: null, pieces: 0 };
+        await sleep(3200);
+        const known = demoModels.find(m => m.id === action.model);
+        if (!demoLoaded[action.model] && known && known.profile) demoLoaded[action.model] = known.profile.autoCeiling || known.profile.tiers[0].name;
+        demoActive = action.model; demoLive = null;
+        return;
+      }
+      case "unload":
+        if (offline()) throw "O servidor local não está disponível.";
+        await sleep(700); demoActive = null; return;
+      case "stop": await sleep(900); demoOnline = false; demoActive = null; demoLive = null; return;
+      case "start": await sleep(500); demoOnline = true; demoBootUntil = performance.now() + 2500; return;
+      case "claudeOfficial": case "claudeLocal": await sleep(800); return;
+      default: throw "Ação do servidor desconhecida.";
+    }
   }
 
   /* Snapshot de monitor de demonstração para a página completa, coerente com demoServerSnapshot. */
@@ -529,6 +569,16 @@
     serverSnapshot: async () => inTauri ? call("server_snapshot") : demoServerSnapshot(),
     /** A página completa do servidor (ServerDetail). */
     serverDetail: async () => inTauri ? call("server_detail") : demoServerDetail(),
+    /** Uma ação no servidor (ServerAction); resolve quando ela termina e rejeita com o motivo. */
+    serverAction: action => inTauri ? call("server_action", { action }) : demoServerAction(action),
+    /** O Claude Desktop como a bandeja do servidor o vê (ClaudeView). */
+    serverClaude: async () => inTauri ? call("server_claude") : { known: true, available: true, gatewayOk: true, detail: null },
+    /** Da bandeja do Windows: mostra a janela principal e, com `route` (como "servidor"), abre essa tela. */
+    trayOpen: route => inTauri ? call("tray_open", { route: route || null }) : Promise.resolve(),
+    /** Da bandeja do Windows: fecha a janela flutuante. */
+    trayHide: () => inTauri ? call("tray_hide") : Promise.resolve(),
+    /** Escuta um evento que o app manda a esta janela (só no Tauri). */
+    on: (name, handler) => inTauri && window.__TAURI__.event ? window.__TAURI__.event.listen(name, event => handler(event.payload)) : Promise.resolve(() => {}),
     /** Pinta a barra de título do Windows no tema (`dark`). Fora do Tauri não faz nada. */
     windowTheme: dark => inTauri ? call("window_theme", { dark }) : Promise.resolve(),
     /** Avisos de inicialização (cada um sai uma vez). */

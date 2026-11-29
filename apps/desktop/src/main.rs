@@ -9,8 +9,10 @@ mod backend;
 mod commands;
 mod demo;
 mod real;
+mod server_control;
 mod server_view;
 mod title_bar;
+mod tray;
 
 use std::sync::Arc;
 
@@ -44,7 +46,16 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = title_bar::paint(&window, false);
             }
+            // o ícone na bandeja do Windows e a janela da central do servidor (oculta)
+            tray::install(app)?;
             Ok(())
+        })
+        // A janela da bandeja fica viva (oculta): fechar a principal ainda encerra o app.
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::settings_get,
@@ -76,7 +87,11 @@ fn main() {
             commands::model_prefs_reset,
             commands::server_snapshot,
             commands::server_detail,
+            commands::server_action,
+            commands::server_claude,
             commands::window_theme,
+            commands::tray_open,
+            commands::tray_hide,
         ])
         .build(tauri::generate_context!())
         .expect("falha ao iniciar o IA_SH_2")

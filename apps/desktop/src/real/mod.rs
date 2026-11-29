@@ -62,6 +62,7 @@ use crate::backend::{
     ModelInfo, PermissionAnswer, PermissionDecision, Prefs, PrefsSaved, PrefsView, ProfileFact,
     ProfileView, ProjectDraft, ProjectNote, Reloading, RunMode, SendShortcut, Settings,
 };
+use crate::server_control::{ClaudeView, InstalledControl, ServerAction, ServerControl};
 
 /// Se o lease demorar mais que isto, a fila é anunciada mesmo sem fila na frente
 /// (outro app está usando o servidor).
@@ -108,6 +109,9 @@ pub struct Deps {
     /// Sem nenhum progresso do agente (texto, raciocínio ou ferramenta) por este tempo, o turno
     /// é cancelado com um erro. Esperar a resposta do usuário não conta.
     pub agent_stall_timeout: Duration,
+    /// Quem executa as ações do servidor. `None` usa a instalação real; os testes passam um
+    /// falso, porque a real carregaria modelos na GPU.
+    pub server_control: Option<Arc<dyn ServerControl>>,
 }
 
 impl Deps {
@@ -136,6 +140,7 @@ impl Deps {
             memory_timeout: DEFAULT_DECIDE_TIMEOUT,
             permission_timeout: Duration::from_secs(120),
             agent_stall_timeout: agent::DEFAULT_STALL_TIMEOUT,
+            server_control: None,
             data_dir,
         })
     }
@@ -212,6 +217,12 @@ pub(crate) struct Inner {
     engines_home: PathBuf,
     agents: tokio::sync::Mutex<agent::AgentStore>,
     session_counter: AtomicU64,
+    /// As ações do servidor (carregar, trocar, iniciar, Claude Desktop).
+    control: Arc<dyn ServerControl>,
+    /// Uma ação do servidor por vez, como na bandeja.
+    server_busy: AtomicBool,
+    /// O Claude Desktop visto pela bandeja (o retrato sai de um processo: guardado por um tempo).
+    claude_cache: Mutex<Option<(Instant, ClaudeView)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -450,6 +461,11 @@ impl RealBackend {
             engines_home: deps.data_dir.join("engines"),
             agents: tokio::sync::Mutex::new(agent::AgentStore::default()),
             session_counter: AtomicU64::new(1),
+            control: deps
+                .server_control
+                .unwrap_or_else(|| Arc::new(InstalledControl)),
+            server_busy: AtomicBool::new(false),
+            claude_cache: Mutex::new(None),
         };
         Self {
             inner: Arc::new(inner),
@@ -812,6 +828,14 @@ impl Backend for RealBackend {
 
     async fn server_detail(&self) -> Result<crate::server_view::ServerDetail, String> {
         Ok(self.inner.server_detail().await)
+    }
+
+    async fn server_action(&self, action: ServerAction) -> Result<(), String> {
+        self.inner.server_action(action).await
+    }
+
+    async fn server_claude(&self) -> Result<ClaudeView, String> {
+        Ok(self.inner.server_claude().await)
     }
 
     async fn notices_take(&self) -> Result<Vec<String>, String> {
