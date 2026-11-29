@@ -6,8 +6,13 @@
 /* ---- Disposição: três colunas (barra lateral, conversa, painel do servidor) ----
    Abrir e fechar anima a largura da coluna; nas telas estreitas as barras viram gavetas que
    deslizam. A redução de movimento corta as transições (ahri.css). */
-.app { --nav-col: var(--sidebar-width); --srv-col: 0px; }
+/* clip, não hidden: o painel fechado fica além da borda direita, e um container hidden ainda
+   rola por foco, Ctrl+F ou scrollIntoView, deslocando a barra lateral para fora da tela */
+.app { --nav-col: var(--sidebar-width); --srv-col: 0px; overflow: clip; }
 .app.nav-collapsed { --nav-col: 0px; }
+/* Nas telas estreitas a barra lateral é gaveta (ahri.css) e não ocupa coluna. Fica aqui, depois da
+   base: com a mesma especificidade, uma regra anterior perderia para o .app acima. */
+@media (max-width: 760px) { .app { --nav-col: 0px; } }
 .app.server-open { --srv-col: var(--server-width); }
 .app, .app.nav-collapsed, .app.server-open, .app.nav-collapsed.server-open { grid-template-columns: var(--nav-col) minmax(0, 1fr) var(--srv-col); }
 .app-nav { grid-column: 1; grid-row: 1; }
@@ -17,7 +22,7 @@
   .app { transition: grid-template-columns 300ms var(--ease-out); }
 }
 /* largura fixa: a coluna que anima recorta o painel pela borda da janela (.app tem overflow
-   hidden), então o conteúdo não se espreme nem passa da borda quando aparece a barra de rolagem */
+   clip), então o conteúdo não se espreme nem passa da borda quando aparece a barra de rolagem */
 .server-panel { display: flex; width: var(--server-width); justify-self: start; overflow-x: hidden; visibility: hidden; transition: visibility 0s 300ms; }
 .app.server-open .server-panel { visibility: visible; transition: visibility 0s; }
 .server-scrim { display: none; }
@@ -68,7 +73,9 @@
 /* ---- Avisos ---- */
 .server-panel ul { margin: 0; padding: 0; list-style: none; }
 .server-advice { display: flex; flex-direction: column; gap: 8px; }
-.server-advice li { padding-left: 10px; border-left: 2px solid var(--control-edge); }
+/* marcador em ponto, como as listas da página completa (sem faixa lateral) */
+.server-advice li { position: relative; padding-left: 14px; }
+.server-advice li::before { content: ""; position: absolute; left: 2px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--ink); }
 .server-advice strong { display: block; font-weight: 500; }
 .server-advice span { color: var(--ink-muted); font-size: 12px; line-height: 17px; }
 
@@ -119,12 +126,13 @@
 }
 
 /* ---- Página completa do servidor (menu do usuário → Painel do servidor) ----
-   O mesmo vidro da página de memória; cartões em --canvas-raised; monocromático e sem animação. */
-.server-page { display: flex; flex-direction: column; gap: 18px; max-width: 980px; padding: 24px; margin-top: 16px; border: 1px solid var(--glass-border); border-radius: 24px; background: var(--surface); backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px); font-size: 13px; line-height: 20px; }
+   Página aberta, sem moldura, como Projetos: os cartões ficam direto no fundo, sem cartão dentro
+   de cartão. Cartões em --canvas-raised; monocromático. */
+.server-page { display: flex; flex-direction: column; gap: 18px; max-width: 980px; padding: 28px 4px 56px; font-size: 13px; line-height: 20px; }
 .server-page[hidden] { display: none; }
 .server-page ul { margin: 0; padding: 0; list-style: none; }
-.srv-intro h1 { font-size: 24px; line-height: 30px; letter-spacing: -.6px; }
-.srv-intro p { margin-top: 4px; color: var(--ink-muted); }
+.srv-intro h1 { font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -.6px; }
+.srv-intro p { max-width: 62ch; margin-top: 6px; color: var(--ink-muted); font-size: 14px; line-height: 21px; }
 .srv-panel { display: flex; flex-direction: column; gap: 22px; min-width: 0; container: srv / inline-size; }
 .srv-panel[hidden] { display: none; }
 .srv-panel:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 4px; border-radius: 12px; }
@@ -214,6 +222,6 @@
   .srv-detail { position: static; }
 }
 @media (max-width: 760px) {
-  .server-page { padding: 18px 14px; border-radius: 18px; }
+  .server-page { padding: 18px 0 40px; }
   .srv-phase { font-size: 24px; line-height: 30px; }
 }

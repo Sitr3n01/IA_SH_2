@@ -147,6 +147,32 @@ Pedido pelo dono, depois de ver o app com o backend real.
 
 ![Página de um projeto](evidencias/projeto-pagina.jpg)
 
+## Revisão de ponta a ponta (29/11/2026)
+
+Pedida pelo dono para achar inconsistências. Percorri na prévia todas as telas, os dois temas e as larguras de 1280, 1000, 700 e 375 px, com a CSP do app injetada. Os bugs estão no card A21 do backlog. Refinos:
+- **Topo alinhado:** o cabeçalho tem 64 px, e o título fica na mesma linha (centro a 32 px) que o nome na barra lateral e "Servidor". Os botões do cabeçalho têm o tamanho dos das barras (32 px, raio 8), e o de abrir o painel não pula quando ele abre.
+- **Bordas alinhadas:** mensagens, cartões do agente e compositor têm as mesmas bordas.
+  - A rolagem reserva a calha da barra dos dois lados, e o compositor recua o mesmo tanto (medido em `painel.js`). A conversa não pula 5 px quando a barra aparece.
+  - O modo agente usa a largura de leitura (800 px), como o chat. Antes, os cartões tinham 900 px.
+  - O ícone de copiar alinha com a borda do texto da resposta.
+- **Menu de modelos acima da caixa de texto:** abrindo para cima, ele fica acima do compositor, sem cobri-lo com o botão de enviar aparecendo ao lado. Sem espaço acima, fica junto do seletor.
+- **Sem faixas laterais** (como no acesso à memória):
+  - o pedido de permissão, enquanto espera, ganha borda escura em volta e o halo;
+  - os avisos do painel do servidor viram uma lista com ponto.
+- **Painel do servidor completo sem moldura,** como Projetos: os cartões ficam direto no fundo, sem cartão dentro de cartão. O título e a frase seguem os de Projetos.
+- **Detalhes:**
+  - numa conversa, o seletor de modo (travado) perde a seta;
+  - o submenu Motor mostra só os nomes, e a nota aparece só no motor indisponível;
+  - um sensor sem leitura mostra só "–", sem a unidade.
+
+![Conversa: título, mensagens e compositor alinhados, com o menu acima da caixa de texto](evidencias/revisao-conversa-menu-alinhados.jpg)
+
+![Agente: pedido de permissão na largura de leitura, sem faixa lateral](evidencias/revisao-agente-permissao.jpg)
+
+![Painel do servidor completo, sem moldura](evidencias/revisao-pagina-servidor-aberta.jpg)
+
+![Celular: a conversa ocupa a largura toda](evidencias/revisao-celular-conversa.jpg)
+
 ## Evidências
 
 Versão atual:

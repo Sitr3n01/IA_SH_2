@@ -110,7 +110,8 @@
   function tile(name, value, unit, sub, series) {
     return el("div", { class: "srv-card srv-tile" },
       el("p", { class: "srv-tile__name", text: name }),
-      el("p", { class: "srv-big" }, value, unit ? el("span", { class: "srv-unit", text: " " + unit }) : null),
+      // sem leitura, só o traço: "– tok/s" parece um número
+      el("p", { class: "srv-big" }, value, unit && value !== "–" ? el("span", { class: "srv-unit", text: " " + unit }) : null),
       sub ? el("p", { class: "srv-note", text: sub }) : null, spark(series));
   }
   function tag(verdict) { return el("span", { class: "server-tag", "data-tone": verdict.tone, text: verdict.tag }); }

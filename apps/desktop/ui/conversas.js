@@ -210,6 +210,12 @@
       conversations = [...kept, ...list];
       list.forEach(summary => register(summary));
       if (!editing) render();
+      // Aberto já no endereço de uma conversa (a janela recarregou): a rota só existe agora. Sem isso,
+      // a tela fica no início e clicar nessa conversa não faz nada, porque o endereço não muda.
+      const wanted = location.hash.slice(1);
+      if (wanted.startsWith("c-") && wanted !== activeRoute) {
+        if (routes[wanted]) show(wanted); else history.replaceState(null, "", "#" + activeRoute);
+      }
     }).catch(() => {});
   };
 

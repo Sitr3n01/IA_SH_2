@@ -48,7 +48,7 @@ body { isolation: isolate; }
 /* Barra lateral: recolhe e abre deslizando (a coluna anima em servidor.css); o conteúdo mantém a
    largura e é recortado, sem se espremer. Nas telas estreitas, é uma gaveta. */
 /* largura fixa, presa à direita da coluna: ao recolher, a coluna encolhe e a barra sai pela borda
-   esquerda da janela (recortada pelo overflow hidden de .app), sem espremer nem rolar de lado */
+   esquerda da janela (recortada pelo overflow clip de .app), sem espremer nem rolar de lado */
 .app-nav { width: var(--sidebar-width); justify-self: end; overflow-x: hidden; }
 .app.nav-collapsed .app-nav { display: flex; visibility: hidden; }
 @media (prefers-reduced-motion: no-preference) {
@@ -77,7 +77,11 @@ body { isolation: isolate; }
 .sidebar-icon-button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; color: var(--ink-muted); background: transparent; }
 .app-nav .sidebar-icon-button .pg-icon { width: 14px; height: 14px; stroke-width: 1.5; }
 .sidebar-icon-button:hover { color: var(--ink); background: var(--accent-soft); }
-.app-top { min-height: 70px; padding: 14px 30px; }
+/* 64 px: o título fica na mesma linha (centro a 32 px) que o nome na barra lateral e "Servidor"; os
+   botões têm o tamanho dos das barras, para o de abrir o painel não pular quando ele abre */
+.app-top { min-height: 64px; padding: 12px 30px; }
+.app-top .pg-icon-btn { width: 32px; height: 32px; border-radius: 8px; }
+.app-top .pg-icon-btn .pg-icon { width: 18px; height: 18px; }
 .top-titles { gap: 10px; text-shadow: 0 1px 10px var(--surface-strong); }
 #page-title { font-size: 13px; font-weight: 500; }
 .top-context { font-size: 11px; }
@@ -85,7 +89,9 @@ body { isolation: isolate; }
 .ahri-theme-button .theme-sun { display: none; }
 [data-theme='dark'] .theme-moon { display: none; }
 [data-theme='dark'] .theme-sun { display: block; }
-.app-scroll { padding: 8px 30px 0; }
+/* a calha da barra de rolagem fica reservada dos dois lados: a conversa não pula 5 px quando a
+   barra aparece e continua centrada com o compositor, que fica fora da rolagem */
+.app-scroll { padding: 8px 30px 0; scrollbar-gutter: stable both-edges; }
 .home { justify-content: center; width: 100%; max-width: var(--composer-max); min-height: 100%; padding: 0 0 7vh; gap: 0; }
 .home .pg-composer { min-height: 0; }
 .ahri-composer { width: 100%; max-width: var(--composer-max); padding: 0; gap: 4px; background: transparent; border: 0; border-radius: 0; box-shadow: none; container: composer / inline-size; }
@@ -95,6 +101,9 @@ body { isolation: isolate; }
 .model-trigger { min-width: 0; min-height: 32px; padding: 4px 10px; font-size: 12px; color: var(--ink-muted); border: 1px solid transparent; border-radius: 0; background: transparent; box-shadow: none; }
 .model-trigger:hover,.model-trigger[aria-expanded='true'] { color: var(--ink); background: transparent; border-color: transparent; box-shadow: none; }
 .model-trigger :is(.model-name,.mode-name,.engine-name) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Numa conversa o modo é fixo: sem a seta, o seletor não promete um menu que não abre. */
+.model-trigger:disabled { cursor: default; }
+.model-trigger:disabled > .pg-icon { display: none; }
 .ahri-dock { position: relative; padding: 8px 10px; border: 1px solid var(--glass-border); border-top-color: var(--glass-shine); border-radius: 20px; background: var(--surface); backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px); box-shadow: var(--elev-2), inset 0 1px 0 var(--glass-shine); transition: background .3s,border-color .3s,box-shadow .3s; }
 .app:not(.settled) .home .ahri-dock { animation: ahri-dock-enter .7s var(--ease-out) .1s both; }
 .ahri-dock:focus-within { border-color: var(--control-edge); box-shadow: var(--elev-2), var(--focus-glow), inset 0 1px 0 var(--glass-shine); }
@@ -116,14 +125,19 @@ body { isolation: isolate; }
 .pg-thread { gap: 32px; }
 .pg-msg { position: relative; gap: 16px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; font-size: 15px; line-height: 1.7; animation: ahri-message-enter .45s cubic-bezier(.2,.8,.2,1) both; }
 .pg-msg--user { background: var(--user-surface); color: var(--ink); border-radius: 18px; max-width: 80%; width: fit-content; margin-left: auto; padding: 12px 18px; }
-.message-actions { gap: 8px; margin-top: 4px; }
+/* -6 px: o ícone (16 px num botão de 28) alinha com a borda do texto da resposta */
+.message-actions { gap: 8px; margin-top: 4px; margin-left: -6px; }
 .message-actions .pg-icon-btn { width: 28px; height: 28px; border-radius: 6px; }
-.conversation-footer { padding: 8px 30px 0; }
+/* o compositor fica fora da rolagem: recua a mesma calha (medida em painel.js) para as bordas baterem */
+.conversation-footer { padding: 8px calc(30px + var(--scroll-gutter, 0px)) 0; }
 .conversation-footer .pg-composer { max-width: var(--reading-width); }
 .conversation-footer .pg-composer__input { min-height: 36px; max-height: 180px; }
 .answer-list { gap: 12px; padding: 0; border: 0; }
 .pg-tool,.pg-ask { background: var(--surface); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border: 1px solid var(--glass-border); box-shadow: var(--shadow-subtle); }
-.pg-ask { border-left: 2px solid var(--control-edge); }
+/* Sem faixa lateral (como o acesso à memória): enquanto espera o dono, borda escura em volta e halo. */
+.pg-ask:has(#permission-state[data-state='waiting']) { border-color: var(--ink); box-shadow: var(--elev-1), var(--focus-glow); }
+/* O agente usa a largura de leitura: cartões, mensagens e compositor com as mesmas bordas. */
+.agent.content-column { max-width: var(--reading-width); }
 .pg-ask__what { background: var(--canvas-raised); border-radius: 10px; }
 .agent { gap: 22px; }
 .agent-heading,.agent-note { background: var(--surface); padding: 8px 14px; border-radius: 12px; backdrop-filter: blur(15px); }
@@ -179,7 +193,6 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
   .app.nav-open .app-nav { transform: none; visibility: visible; }
   .nav-scrim { display: block; position: fixed; inset: 0; z-index: 11; border: 0; background: rgba(0,0,0,.2); opacity: 0; pointer-events: none; }
   .app.nav-open .nav-scrim { opacity: 1; pointer-events: auto; }
-  .app, .app.nav-collapsed, .app.server-open, .app.nav-collapsed.server-open { --nav-col: 0px; }
   .app-top { min-height: 62px; padding: 12px 16px; gap: 8px; }
   .top-context,.top-divider { display: none; }
   .app-scroll { padding: 4px 14px 0; }
@@ -196,7 +209,7 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
   .preview-label-short { display: inline; }
   .pg-thread { gap: 28px; }
   .pg-msg--user { max-width: 90%; padding: 10px 14px; }
-  .conversation-footer { padding: 8px 14px 0; }
+  .conversation-footer { padding: 8px calc(14px + var(--scroll-gutter, 0px)) 0; }
   .memory { padding: 20px 16px; }
 }
 

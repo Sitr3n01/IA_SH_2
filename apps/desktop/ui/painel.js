@@ -32,6 +32,8 @@ function toast(message) {
 function motionAllowed() {
   return app.dataset.reduceMotion !== "true" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
+/** A transição mais recente: só ela tira a marca `data-vt` ao terminar. */
+let transitionToken = 0;
 /**
  * Aplica `update` dentro de uma transição de visualização (`kind`: "route" ou "theme"), quando o
  * movimento está liberado e a janela está à vista; senão, aplica direto. O CSS (ahri.css) decide
@@ -40,9 +42,13 @@ function motionAllowed() {
 function withTransition(kind, update) {
   const root = document.documentElement;
   if (!document.startViewTransition || !motionAllowed() || document.visibilityState !== "visible") { update(); return; }
+  const token = ++transitionToken;
   root.dataset.vt = kind;
   const transition = document.startViewTransition(update);
-  transition.finished.finally(() => { if (root.dataset.vt === kind) delete root.dataset.vt; });
+  // trocar de tela de novo antes do fim pula esta transição: não é erro
+  transition.ready.catch(() => {});
+  // só a última transição limpa a marca; a pulada não a tira da que está rodando
+  transition.finished.finally(() => { if (token === transitionToken) delete root.dataset.vt; });
 }
 function closeNavigation() {
   app.classList.remove("nav-open");
@@ -170,7 +176,11 @@ function positionMenu(menu, trigger) {
   const anchor = trigger.getBoundingClientRect();
   const bounds = menu.getBoundingClientRect();
   const below = anchor.bottom + 8;
-  let top = below + bounds.height <= innerHeight - 16 ? below : Math.max(16, anchor.top - bounds.height - 8);
+  // Os seletores ficam embaixo da caixa de texto: abrindo para cima, o menu sobe acima dela (sem
+  // cobri-la com o botão de enviar aparecendo ao lado). Sem espaço acima, fica junto do seletor.
+  const dock = trigger.closest(".composer-controls") && trigger.closest(".ahri-composer").querySelector(".ahri-dock");
+  const ceiling = dock && dock.getBoundingClientRect().top - bounds.height - 8 >= 16 ? dock.getBoundingClientRect().top : anchor.top;
+  let top = below + bounds.height <= innerHeight - 16 ? below : Math.max(16, ceiling - bounds.height - 8);
   let left = menu.dataset.align === "end" ? anchor.right - bounds.width : anchor.left;
   if (["effort-menu", "context-menu", "engine-menu", "appearance-menu"].includes(menu.id)) {
     const parent = trigger.closest(".composer-menu").getBoundingClientRect();
@@ -285,6 +295,15 @@ document.querySelectorAll("[data-account-route]").forEach(button => button.addEv
 document.querySelectorAll("[data-theme-back]").forEach(el => el.addEventListener("click", () => closeComposerMenu("#appearance-menu")));
 document.querySelector("#scroll-area").addEventListener("scroll", closeComposerMenus);
 window.addEventListener("resize", closeComposerMenus);
+/** A conversa reserva a calha da barra de rolagem dos dois lados (ahri.css); o compositor, que fica
+ *  fora da rolagem, recua o mesmo tanto. A largura da calha depende do sistema, por isso é medida. */
+function measureScrollGutter() {
+  const area = document.querySelector("#scroll-area");
+  const side = Math.max(0, (area.offsetWidth - area.clientWidth) / 2);
+  document.documentElement.style.setProperty("--scroll-gutter", side + "px");
+}
+measureScrollGutter();
+window.addEventListener("resize", measureScrollGutter);
 document.querySelectorAll("[data-new]").forEach(el => el.addEventListener("click", () => {
   homeInput.value = ""; setMode("Chat"); focusHomeOnShow = true; navigate("inicio");
 }));
@@ -331,8 +350,13 @@ function syncEnvironment() {
   document.querySelectorAll('[popovertarget="engine-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Motor: " + engine));
   document.querySelectorAll("[data-engine-option]").forEach(option => {
     const source = [...engineSelect.options].find(item => item.value === option.dataset.engineOption);
+    const off = !source || source.disabled;
     option.setAttribute("aria-checked", String(Boolean(source && source.selected)));
-    option.setAttribute("aria-disabled", String(!source || source.disabled));
+    option.setAttribute("aria-disabled", String(off));
+    // só o motor que não dá para usar ganha uma linha de nota; os outros ficam só com o nome
+    const note = option.querySelector("small");
+    if (off && !note) { const small = document.createElement("small"); small.textContent = "Indisponível"; option.firstElementChild.append(small); }
+    else if (!off && note) note.remove();
   });
   document.querySelectorAll(".model-name").forEach(el => { el.textContent = model; });
   document.querySelectorAll('[popovertarget="model-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Escolher modelo: " + model));

@@ -97,4 +97,7 @@ cargo run -p desktop                # o app; com IA_SH_DEMO=1 usa o backend de d
 - Edition 2024. Identificadores em inglês. Comentários de documentação, mensagens ao usuário e erros em português do Brasil, curtos e diretos.
 - Nada de recurso especulativo: API pública pequena, com doc comments.
 - Todo teste novo de motor usa o `mock-llm`, e todo teste de memória usa um nome de pipe único.
+- Interface e CSP (`tauri.conf.json`: `script-src 'self'; style-src 'self'`):
+  - texto entra por `textContent`;
+  - estilo dinâmico só pelo CSSOM (`node.style.width`, `style.cssText`, `setProperty`). `setAttribute("style")`, atributos `on*` e HTML montado em string são barrados no app, mas funcionam na prévia, que não tem CSP. Para pegar isso na prévia, injete a mesma CSP numa `<meta http-equiv>` e escute `securitypolicyviolation`.
 - Ao terminar uma tarefa, atualize o card em `docs/PROXIMOS-PASSOS.md` (estado e o que ficou) e, se mudar comportamento, o `docs/RESULTADOS-*.md` correspondente.

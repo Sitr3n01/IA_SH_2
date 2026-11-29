@@ -413,6 +413,16 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - a barra de título só foi conferida na compilação; falta ver no Windows 11;
   - as conversas ainda não se ligam a um projeto (continua como no A7).
 
+## A21. Revisão de ponta a ponta da interface
+- **Estado:** feito em 29/11 na prévia, com a CSP do app injetada (a mesma do `tauri.conf.json`) e sem nenhuma violação depois das correções; falta o dono conferir no app.
+- **Bugs corrigidos:**
+  - **as barras de recursos ficavam vazias no app real.** O `el()` do `servidor.js` punha `style` com `setAttribute`, que a CSP (`style-src 'self'`) barra. Na prévia, sem CSP, elas apareciam. Agora a largura vai pelo CSSOM (`node.style.cssText`);
+  - **telas abaixo de 760 px:** a coluna da barra lateral continuava com 260 px vazios, e no celular a conversa ficava com 115 px. A regra estreita do `ahri.css` perdia para o `.app { --nav-col }` do `servidor.css`, que vem depois. Ela foi para o `servidor.css`, depois da base;
+  - **recarregar a janela numa conversa** abria o início, e clicar nessa conversa não fazia nada, porque o endereço não mudava. O `conversas.js` mostra a conversa quando a lista chega, ou limpa o endereço se ela não existe mais;
+  - **a grade `.app` rolava de lado** (por foco, Ctrl+F ou `scrollIntoView`), porque o painel fechado fica além da borda. Agora é `overflow: clip`;
+  - **trocar de tela depressa** deixava um `AbortError` sem tratamento no console, e a transição pulada tirava a marca `data-vt` da que ainda rodava. Agora o `withTransition` ignora o pulo, e só a transição mais recente limpa a marca.
+- **Refinos visuais:** estão no `design/ahri/README.md` (seção "Revisão de ponta a ponta").
+
 ---
 
 ## Decisões que esperam o dono

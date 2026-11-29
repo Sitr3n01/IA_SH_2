@@ -32,6 +32,8 @@ const serverPanel = (function () {
       if (value == null) continue;
       if (key === "class") node.className = value;
       else if (key === "text") node.textContent = value;
+      // Pelo CSSOM: a CSP do app (style-src 'self') barra o atributo style posto com setAttribute.
+      else if (key === "style") node.style.cssText = value;
       else node.setAttribute(key, value);
     }
     node.append(...children.filter(child => child != null));
