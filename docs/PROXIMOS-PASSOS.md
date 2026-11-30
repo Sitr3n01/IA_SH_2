@@ -329,7 +329,13 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A15. Primeira rodada com modelo real (precisa da GPU)
-- **Estado:** bloqueado até o "start" do dono.
+- **Estado:** preparado em 30/11; bloqueado até o "start" do dono.
+- **Preparo (30/11):**
+  - o roteiro está em [`ROTEIRO-TESTES-LLM.md`](ROTEIRO-TESTES-LLM.md): o que falta antes, o checklist da noite, a ordem das rodadas e quando parar;
+  - o teste ao vivo `apps/desktop/src/real/tests_live.rs` faz o roteiro abaixo pelo backend real e grava `RESUMO.md` e `resultados.jsonl` em `target/ao-vivo/<data>`. Ele é `#[ignore]` e só começa com `IA_SH_LIVE=1`;
+  - travas: dados temporários; nunca o `~/.claude` real; a interface do teste só libera o arquivo combinado e as ferramentas da memória; o controle do servidor é o falso; ele recusa o servidor ocupado;
+  - provado sem servidor: as travas (4 testes) e a saída antes de qualquer conexão sem a variável;
+  - **ainda não rodou contra o servidor real.** Com o servidor atual (`dfa7668`) ele cobre chat, agentes, permissões, memória e cancelamento; os degraus dependem do deploy do `feat/context-tiers-edge`.
 - **Pré-requisitos:**
   - o servidor com o branch `feat/edge-gate-fifo` em produção (veja o backlog do servidor);
   - o edge ocioso;

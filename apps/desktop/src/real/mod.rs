@@ -27,6 +27,8 @@ mod tests;
 #[cfg(test)]
 mod tests_conversations;
 #[cfg(test)]
+mod tests_live;
+#[cfg(test)]
 mod tests_memory;
 #[cfg(test)]
 mod tests_profiles;

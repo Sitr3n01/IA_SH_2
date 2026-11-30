@@ -17,6 +17,7 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
 ## Regras que não se negociam
 1. **GPU e servidor real só com o OK explícito do dono.** Não chame `127.0.0.1:18090/18091` nem o monitor em `18095`, não carregue modelos e não inicie `llama-server`. Os testes usam o `crates/mock-llm`. O dono revisa cada modelo antes de qualquer teste com GPU.
    - A bandeja do app tem botões que carregam modelos e iniciam ou encerram o servidor: são ações do dono, nunca de um agente. Nos testes, `Deps.server_control` é sempre o falso (`RecordingControl`); não rode o `InstalledControl`, o pipe `cia-local-ai-admin-*`, as tarefas agendadas nem o `cia-tray.exe`.
+   - O teste ao vivo (`apps/desktop/src/real/tests_live.rs`) fala com o servidor real e usa a GPU. Ele é `#[ignore]` e só começa com `IA_SH_LIVE=1`. Nunca defina essa variável: quem roda é o dono, seguindo `docs/ROTEIRO-TESTES-LLM.md`.
 2. **Git:** commit, push, criação de branch e merge só quando o dono pedir. Nunca reescreva histórico.
 3. **Downloads:** pacotes de build do crates.io são permitidos. Modelos, binários, adaptadores novos e instaladores pedem OK (diga o nome, a origem e o tamanho).
 4. **Segredos:**

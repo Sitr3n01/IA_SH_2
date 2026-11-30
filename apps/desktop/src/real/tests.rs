@@ -163,7 +163,7 @@ pub(super) struct Harness {
     pub(super) pipe: String,
 }
 
-fn tools_dir() -> PathBuf {
+pub(super) fn tools_dir() -> PathBuf {
     std::env::var_os("IA_SH_TOOLS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tools"))
