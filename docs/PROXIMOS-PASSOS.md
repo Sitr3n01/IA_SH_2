@@ -2,6 +2,62 @@
 
 Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e os comandos. O que já existe está em [`RESULTADOS-FASE-2.md`](RESULTADOS-FASE-2.md). O backlog do servidor e da campanha com GPU fica em `C:\IA\IA_local_server\docs\plans\PROXIMOS-PASSOS-20261128.md`.
 
+## Estado em 04/12
+- **Plano de migração e lançamento:** [`PLANO-MIGRACAO-LANCAMENTO.md`](PLANO-MIGRACAO-LANCAMENTO.md).
+  - O pedido: o IA_SH_2 como frente do IA Local, com o servidor novo, antes de testar os modelos.
+  - O plano traz o que falta, os fluxos, a ordem em fases e as decisões. Os cards novos entram aqui quando o dono aprovar o plano.
+  - **Aprovado em 04/12, para o PC do dono** (não é para publicar).
+  - **Fase 0, no mesmo dia:**
+    - os commits do app;
+    - o bundle de backup em `C:\IA\backup\git\`;
+    - o mapeamento do servidor: um PR só integra tudo e espera o OK de push.
+- **Decisões do dono (03 e 04/12):**
+  - **Ficam:** os Gemma 12B (QAT público, Uncensored e Coding-Monkey) e o gpt-oss-20b.
+  - **Saem:**
+    - os Qwen 3.6 e 3.8 (agent, deep, HauhauCS, Swift-1.5 e byteshape);
+    - o Inkling 2 Mini;
+    - o Gemma 26B A4B agentic.
+  - **Entra:** o **Qwen 4 35B-A3B** (Unsloth UD-IQ3_XXS e UD-IQ1_M). O dono quer testar contexto longo: 512k e, como experimental, 1M.
+- **Feito em 04/12, sem GPU:**
+  - **Arquivos apagados:** 111,8 GB em `C:\IA\models`. A origem de cada um (repositório, revisão e SHA-256) ficou em `C:\IA\models\REMOVIDOS-20261203.json`, para baixar de novo se preciso.
+  - **Baixados e conferidos pelo SHA-256 do LFS:** `C:\IA\models\Qwen4-35B-A3B-GGUF` (`PROVENANCE.json`, revisão `a1d33fca`).
+    - O IQ1_M usa por hard link a mesma tabela de n-gramas do IQ3_XXS (11,5 GB), que é idêntica no Hugging Face.
+    - O runtime oficial **b12973 ROCm 10.0** está em `C:\IA\runtimes\llama.cpp\b12973-rocm-10.0`. O primeiro release com o Qwen 4 é o b12969, e o b10549 de produção não o carrega.
+  - **App:** `modelos.toml` sem as regras dos modelos que saíram e com `qwen4` → ambos. Os testes de `roles.rs` e `tests.rs` acompanham, e o agente padrão do teste ao vivo passou ao Gemma 4 12B QAT. `app-core` (papéis) 6/6 e `desktop` 145 aprovados.
+  - **Kit do teste de contexto longo:** `C:\IA\tmp\qwen4-contexto` (veja `COMO-RODAR.md`).
+    - Grupos: fumaça, longo (256k, 512k e 1M), divisão a 128k e qualidade.
+    - Tem vigia de transbordo e passou no teste simulado. **Espera o "start" do dono para usar a GPU.**
+- **Consequências, até o próximo deploy:**
+  - O canary instalado (`dfa7668`) ainda lista o Qwen 3.8 agent e deep, o Qwen 3.6 e o HauhauCS. Os arquivos sumiram, então carregá-los falha; o Gemma 4 12B QAT segue normal.
+  - **O deploy da Fase B (`C:\IA\Deploy-Canary-20261203.ps1`) não serve mais:**
+    - o manifest do `e4d19f6` inclui os modelos apagados;
+    - tirá-los pede um commit novo no servidor e um script de deploy refeito.
+
+    Isso fica no backlog do servidor, em "Decisões do dono em 04/12".
+  - O roster do Eigent aponta para o HauhauCS.
+- **Para o Qwen 4 entrar no edge:**
+  - **Runtime:** a entrada do b12973 no manifest.
+  - **Esforço:** o `reasoning_effort` tem de ir no topo da requisição. Só dentro do `chat_template_kwargs`, o llama.cpp responde 500 ("Conflicting thinking settings"), e o schema hoje só tem `chat_template_kwargs`.
+  - **Carga:** campos para `--lazy-mode on` e `--load-mode mmap`.
+  - **Degraus:** com os recursos medidos pelo kit.
+
+## Estado em 03/12
+- **Decisões do dono (03/12):**
+  - hoje à noite, a Fase A do roteiro (o teste ao vivo contra o servidor instalado), com os modelos padrão;
+  - no próximo deploy, o atalho do ping do Claude Desktop fica ligado e os 6 modelos novos entram no canary (sem cópia de arquivo, com as capacidades desligadas);
+  - S9 com commit local no servidor (`e4d19f6`);
+  - as conversas se ligam aos projetos (A23), fechar a janela deixa o app na bandeja (A22) e uma sessão de agente parada por 15 min é fechada (A10).
+- **Rótulo do app no edge:** resolvido. O app e os motores mandam `X-CIA-Client: ia-sh`, que é o `clientCentralApp` do edge.
+- **Servidor instalado:** continua o `dfa7668` (27/11), sem os degraus. Já há 5 modelos com `function_calling` no canary: Gemma 4 12B QAT, Qwen 3.8 agent, Qwen 3.8 deep, Qwen 3.6 e HauhauCS.
+- **Disco C::** 35 GiB livres (97% usado).
+- **Noite de 03/12 (GPU, com o OK do dono):**
+  - **Fase A do app:** feita; o relatório está em [`RESULTADOS-FASE-3.md`](RESULTADOS-FASE-3.md).
+  - **Primeira noite da G1 do servidor:** feita; o relatório está em `IA_SH_2\docs\RESULTADOS-G1-20261203.md` (dados brutos em `C:\IA\tmp\g1-20261203\`).
+  - **O que muda para o app:**
+    - o `qwen38-27b-agent-128k`, agente padrão do roteiro, não cabe na convivência em nenhum degrau;
+    - o Gemma 4 12B QAT público cabe até 128k, acerta todas as suítes de ferramentas e passou nos passos de agente pelo app;
+    - a escolha do agente padrão é do dono (A16).
+
 ## Estado em 28/11
 - **Testes (fim do dia 28/11):** `cargo test --workspace` passa com 286 testes, 0 falhas. Fica 1 ignorado (o teste de escrita do Hermes), e os 2 testes do Hermes são pulados porque ele está desativado. Clippy e fmt estão limpos. Os cards A1–A8, A11, A13 e A14 foram fechados contra o `mock-llm`.
 - **GPU e servidor real:** nada rodou com GPU. Uma única vez, por engano, uma instância do app consultou a lista de modelos e o status do servidor real, por uns 25 s, sem inferência. Veja a nota no A10.
@@ -194,7 +250,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Barra lateral:** "Recentes" lista as conversas reais, e "Projetos" vem da memória. "Fixados" e as conversas de exemplo saíram, e o rodapé de prévia só aparece fora do Tauri.
   - **Teste de separação:** um teste confere que o texto das conversas não aparece no `memoria.db`.
 - **Ficou:**
-  - a conversa não se liga a um projeto;
+  - ~~a conversa não se liga a um projeto~~ (feito em 03/12, card A23);
   - não há busca nem fixar;
   - ao reabrir uma conversa de agente, aparece só o texto, sem ferramentas e permissões do passado;
   - o `session/load` do ACP não foi verificado.
@@ -268,7 +324,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - A tabela e a recomendação estão em `docs/RESULTADOS-FASE-2.md`: não mexer no WebView2 agora.
 - **Falta:**
   - Medir com conversa longa e com sessão de agente aberta. As duas precisam de interação na janela, e o acesso de tela foi negado ao executável empacotado e bloqueado por uma janela fixada por cima.
-  - Decidir depois se vale encerrar sessões de agente ociosas.
+  - ~~Decidir se vale encerrar sessões de agente ociosas.~~ Decidido e feito em 03/12: uma sessão parada por 15 min é fechada (`Deps::agent_idle_timeout`, `agent::DEFAULT_IDLE_TIMEOUT`). A próxima mensagem abre outra, com o histórico guardado reinjetado no primeiro prompt. Testes: `an_idle_agent_session_is_closed_and_the_next_turn_gets_the_history` e `a_session_used_again_before_the_idle_timeout_stays_open`.
   - O script de medição está em `scripts/medir-ram.ps1`.
 - **Nota (28/11):** numa tentativa de trazer a janela de teste para a frente, uma segunda instância do app abriu sem as pastas temporárias. Por uns 25 s, ela consultou a lista de modelos e o status do servidor real, sem inferência, e criou um `conversas.db` vazio em `%APPDATA%\IA_SH_2`. Para testes, o app só abre pelo terminal, com pastas temporárias.
 - **Contexto original:**
@@ -329,7 +385,12 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Autorização:** não.
 
 ## A15. Primeira rodada com modelo real (precisa da GPU)
-- **Estado:** preparado em 30/11; bloqueado até o "start" do dono.
+- **Estado:** Fase A feita em 03/12, de madrugada, com o "start" do dono. O relatório está em [`RESULTADOS-FASE-3.md`](RESULTADOS-FASE-3.md).
+  - **Chat (Gemma 12B):** 3/3.
+  - **Agente com o Gemma 12B:** OpenCode 4/5, Claude 5/5 e Codex 4/5, depois de duas correções no app (a chave do Claude como Bearer e a busca na web do Codex desligada). Os inconclusivos são do modelo.
+  - **O Qwen 3.8 agent 128k não coube** no modo de convivência: 2,1 GiB na memória compartilhada. O vigia parou o teste. Repetir na Fase B, num degrau menor.
+  - **Falta:** a Fase B, depois do deploy do `feat/context-tiers-edge`.
+- **Preparo (30/11):** feito antes da primeira rodada; o detalhe segue abaixo.
 - **Preparo (30/11):**
   - o roteiro está em [`ROTEIRO-TESTES-LLM.md`](ROTEIRO-TESTES-LLM.md): o que falta antes, o checklist da noite, a ordem das rodadas e quando parar;
   - o teste ao vivo `apps/desktop/src/real/tests_live.rs` faz o roteiro abaixo pelo backend real e grava `RESUMO.md` e `resultados.jsonl` em `target/ao-vivo/<data>`. Ele é `#[ignore]` e só começa com `IA_SH_LIVE=1`;
@@ -342,7 +403,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - o Eigent e o Claude Local fechados.
 - **Roteiro:**
   1. Chat com o modelo público (Gemma 4 12B QAT).
-  2. Modo agente com o OpenCode e um modelo de agente que já tenha `function_calling` (hoje `qwen38-27b-agent-128k`), numa pasta de teste descartável.
+  2. Modo agente com o OpenCode e um modelo de agente que já tenha `function_calling` (desde 04/12, o Gemma 4 12B QAT; o Qwen 3.8 saiu), numa pasta de teste descartável.
   3. Repetir com o Claude e o Codex.
   4. Concessão de memória liberada e negada.
   5. Cancelar no meio.
@@ -353,11 +414,18 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 ## A16. Papéis dos modelos (chat, agente, ambos)
 - **Estado:** contínuo.
 - **Onde:** `apps/desktop/modelos.toml`. Uma cópia em `%APPDATA%\IA_SH_2\modelos.toml` substitui a embutida. Vale a primeira regra que casar com o nome do modelo, e um modelo sem regra só aparece no chat.
+- **Para o dono decidir (03/12):**
+  - **Agente padrão:** os Qwen 3.8 de 27B só rodam no modo dedicado. O Gemma 4 12B QAT cabe na convivência e passou nos testes de agente.
+  - **Candidatos:** o Coding-Monkey perde a instrução a partir de 48k, e o gpt-oss decodifica a 31 t/s. Os números estão no `RESULTADOS-G1-20261203.md` da G1.
 - **Classificação do dono (28/11):**
   - **Ambos:** gpt-oss-20b, Swift-1.5 Qwen3.8, Qwen 3.8 byteshape, Qwen 3.6, Qwen 3.8.
   - **Agente:** gemma-4-26B-A4B-agentic, Coding-Monkey.
   - **Só chat:** Gemma Uncensored, HauhauCS, Grug, Inkling. O Inkling ainda não foi avaliado para agente.
   - **Mudança de 29/11:** o Gemma 4 12B QAT passou a "ambos", por causa do degrau 1M experimental no chat e no agente. A regra do gpt-oss passou a casar com o id `gptoss-...`.
+  - **Mudança de 04/12:**
+    - saíram as regras dos Qwen 3.6 e 3.8, do Swift, do byteshape, do Gemma 26B e do Inkling, porque os modelos foram apagados;
+    - entrou `qwen4` → ambos;
+    - a regra `hauhaucs` → só chat ficou, como proteção para variantes futuras.
 - **Ao mudar:** quando a campanha com GPU aprovar ou reprovar um modelo, atualize a regra e os testes de `crates/app-core/src/roles.rs`.
 
 ## A17. Perfis por modelo: contexto adaptável e ajustes de chat e agente
@@ -449,10 +517,44 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Ficou:**
   - conferir no Windows 11: a posição junto do ícone, o fechar ao perder o foco, o menu, e uma ação de verdade (só com o OK do dono, porque carrega modelo na GPU);
   - a redução de movimento das configurações do app não chega à janela da bandeja (só a do sistema);
-  - o app continua fechando junto com a janela principal. Ficar só na bandeja ao fechar é uma decisão do dono.
+  - ~~o app continua fechando junto com a janela principal~~. Feito em 03/12, por decisão do dono: fechar pelo X ou Alt+F4 só esconde a janela, e "Sair", no menu do ícone, encerra. Entrou o `tauri-plugin-single-instance` (crates.io): abrir o app de novo mostra a janela escondida, em vez de criar uma segunda instância com o mesmo banco e o mesmo pipe da memória. Falta conferir no Windows 11, no próximo build.
+
+## A24. O que a primeira rodada real deixou
+- **Estado:** aberto (03/12). Detalhes em [`RESULTADOS-FASE-3.md`](RESULTADOS-FASE-3.md), seção "Achados".
+- **Itens:**
+  1. **Erro devolvido como texto:** um erro do edge que o Codex devolve como mensagem aparece como resposta concluída. O app devia mostrá-lo como erro.
+  2. ~~**Mensagem da proteção de 90 s**~~ (feito em 03/12): agora ela diz que nem o motor nem o servidor avançaram e cita as duas causas. A proteção também passou a contar como progresso o que a telemetria do edge mostra avançando (tokens gerados ou leitura do prompt na mesma requisição), porque o Claude pensava mais de 90 s em silêncio e era cancelado vivo.
+  3. **Metadados do modelo no Codex:** dar ao Codex um catálogo na casa isolada, como o `codex-model-catalog.json` que o servidor gera. Hoje toda resposta começa com "Model metadata … not found", e o Gemma chama o `apply_patch` pelo shell.
+  5. **Pedidos 400 de 0 ms na rota Anthropic:** durante os passos do Claude, o edge recusou algumas chamadas auxiliares do CLI sem parar o turno. Capturar o corpo (`IA_SH_ACP_TRACE=1` ou o falso) e ver o que o edge recusa.
+  4. **Peso do prompt de sistema do Claude:** a telemetria mostrou 1,3 a 1,9 mil tokens, o que deve ser a primeira chamada auxiliar. Conferir com `--dump-requests`.
+- **Arquivos:** `apps/desktop/src/real/{agent.rs,sink.rs}` e `crates/engines/src/launch.rs`.
+- **Autorização:** não, para o código. Conferir contra o servidor real pede o OK do dono.
+
+## A25. Caber modelos maiores: o lado do app
+- **Estado:** proposto em 03/12 e esperando o dono. A proposta está em [`PROPOSTA-MODELOS-MAIORES.md`](PROPOSTA-MODELOS-MAIORES.md); o lado do servidor é o card S12 do backlog do servidor.
+- **O que cabe ao app:**
+  - mostrar em que modo o modelo está (convivência ou dedicado) e, quando o edge recusar por falta de VRAM, o motivo e o que fechar. O painel do servidor já mostra o veredito "cabe / não cabe" do monitor;
+  - escolher o agente padrão entre os que cabem na convivência: hoje, o Gemma 4 12B QAT (decisão do dono, A16).
+- **Antes:**
+  - o teste rápido da aceleração de hardware (item 2 da proposta);
+  - a varredura da divisão para a RAM (item 3), que pede o OK do dono para a GPU.
+- **Autorização:** sim, para a GPU.
+
+## A23. Conversas nos projetos
+- **Estado:** feito em 03/12, contra o `mock-llm` e na prévia do navegador. Decisão do dono; registrado em `design/ahri/README.md`.
+- **Banco:** o `conversas.db` passou ao esquema 2, com a coluna `project_id` (o id do projeto no `memoria.db`). Um banco v1 migra sozinho e mantém as conversas. Sem chave estrangeira, porque são dois bancos: apagar o projeto chama `unlink_project`. `ConversationStore` ganhou `list_by_project`, `set_project` e `unlink_project`.
+- **Backend:** `ChatRequest.project_id` vale só na primeira mensagem, e o projeto precisa existir. `conversation_list` ganhou o filtro `projectId`, e o comando novo `conversation_move` (com a permissão `allow-conversation-move`) põe ou tira a conversa de um projeto. `project_delete` deixa as conversas sem projeto. O demo segue o mesmo contrato.
+- **Segurança:** o projeto não entra no prompt. Um agente só lê a memória, inclusive a descrição do projeto, com a concessão do dono. O teste confere que a descrição não chega ao modelo.
+- **Interface:** a seção "Conversas" na página do projeto, "Nova conversa" no projeto (o início abre com "Nova conversa em <projeto>") e "Mover para projeto" no menu da conversa.
+- **Testes:** `cargo test -p app-core conversations` (15, com a migração do v1) e `a_conversation_belongs_to_a_project_moves_and_outlives_it` no `desktop`.
+- **Ficou:** conferir no app Tauri. "Recentes" mostra todas as conversas, inclusive as dos projetos, e não diz qual é de qual projeto.
 
 ## Decisões que esperam o dono
 1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.
-2. O atalho do ping de saúde do Claude Desktop no servidor (ADR 0026, no branch `feat/edge-gate-fifo`): manter ligado ou desligar.
-3. O "start" para a GPU: A15 e a campanha de qualificação dos 5 modelos novos (backlog do servidor).
+2. ~~O atalho do ping de saúde do Claude Desktop~~: fica ligado (dono, 03/12).
+3. O "start" para a GPU: a Fase A do A15 foi liberada em 03/12. Falta o da campanha de qualificação dos modelos novos (backlog do servidor).
 4. Instalador (A2): só o script, ou MSI com `tauri-cli`.
+5. ~~Aplicar o deploy da Fase B~~: o script de 03/12 não serve mais desde a remoção dos modelos (04/12). Um deploy novo sai da fase 1 do plano de migração.
+6. A proposta de modelos maiores (A25): o teste rápido, a noite de varredura e o monitor na placa-mãe.
+7. O agente padrão: o Qwen 4 ou o Gemma 4 12B QAT, pelos números da fase 3 do plano de migração.
+8. As 10 decisões da seção 8 de [`PLANO-MIGRACAO-LANCAMENTO.md`](PLANO-MIGRACAO-LANCAMENTO.md).

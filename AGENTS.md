@@ -2,7 +2,7 @@
 
 Leia este arquivo antes de mexer no repositório. O backlog com as tarefas abertas está em [`docs/PROXIMOS-PASSOS.md`](docs/PROXIMOS-PASSOS.md).
 
-**Chegando agora?** Comece por [`docs/PASSAGEM-20261129.md`](docs/PASSAGEM-20261129.md). Ele tem o estado exato dos dois repositórios, as decisões do dono, o que foi feito, os próximos passos e as armadilhas conhecidas.
+**Chegando agora?** Comece por [`docs/PASSAGEM-20261203.md`](docs/PASSAGEM-20261203.md), com o estado exato dos dois repositórios, as decisões do dono, o que foi feito, os próximos passos e as armadilhas conhecidas. Para o contexto geral (máquina, histórico, regras), a anterior é [`docs/PASSAGEM-20261129.md`](docs/PASSAGEM-20261129.md).
 
 ## O que é
 IA_SH_2 é um app desktop pessoal em Rust (Windows 11, Tauri 2) que centraliza o uso de modelos locais:
@@ -41,9 +41,10 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
      - cabeçalho só com o título;
      - seletores sem cápsula; o motor é o submenu "Motor" do menu de modelos (decisão do dono, 29/11);
      - barra lateral (Novo, Projetos, Recentes) com o rodapé compacto; ela recolhe e abre deslizando (decisão do dono, 29/11);
+     - a página de cada projeto lista as conversas dele; a conversa nasce no projeto ("Nova conversa" na página dele) ou é movida pelo menu dela; o projeto não entra no prompt (decisão do dono, 03/12);
      - a memória fica só nas configurações (Personalização → Sobre você; Memória → acesso, memórias salvas e histórico), sem página própria;
      - painel "Servidor" à direita, que abre e fecha deslizando, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada). O painel e a página completa só leem;
-     - o IA_SH_2 na bandeja do Windows (decisão do dono, 29/11): um ícone abre uma janela pequena perto do relógio com a central do servidor, como a bandeja do servidor (`cia-tray`), no design do app. Ela carrega, troca e descarrega modelos, inicia e encerra o servidor e abre o Claude Desktop (`ui/bandeja.*`, `src/tray.rs`, `src/server_control.rs`). Clique direito: abrir o app, o painel do servidor e sair. Fechar a janela principal encerra o app;
+     - o IA_SH_2 na bandeja do Windows (decisão do dono, 29/11): um ícone abre uma janela pequena perto do relógio com a central do servidor, como a bandeja do servidor (`cia-tray`), no design do app. Ela carrega, troca e descarrega modelos, inicia e encerra o servidor e abre o Claude Desktop (`ui/bandeja.*`, `src/tray.rs`, `src/server_control.rs`). Clique direito: abrir o app, o painel do servidor e sair. Fechar a janela principal só a esconde: o app fica na bandeja, e "Sair" encerra; abrir de novo traz a janela (instância única; decisão do dono, 03/12);
      - menu do usuário só com Perfil, Painel do servidor (a página completa, só de leitura) e Todas as configurações;
      - configurações só com Conta (o apelido), Preferências, Personalização, Memória e Modelos e agentes; compositor sem o botão + (decisão do dono, 29/11);
      - nada de placeholder "Em breve" fora do roadmap: um recurso entra na interface quando tiver backend e card no backlog;

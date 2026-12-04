@@ -5,10 +5,10 @@ Este roteiro junta o que precisa acontecer para testar o app e os modelos novos 
 ## 1. O que precisa estar pronto antes (sem GPU)
 | Item | Onde | Estado em 30/11 |
 |---|---|---|
-| **S9:** os scripts de qualificação mandam `X-CIA-Sampling: v=1, apply=none` e um degrau fixo | servidor, branch `feat/qualify-fixed-shaping` (de `feat/context-tiers-edge`) | feito em 30/11 na worktree `.claude/worktrees/qualify-fixed-shaping`, sem commit |
-| **Decisão:** o atalho do ping de saúde do Claude Desktop (ADR 0026), manter ou desligar | dono | aberta |
-| **Decisão:** quais dos 6 modelos novos entram no release (somam ~62 GB; os outros ficam com `deployments: []`) | dono | aberta |
-| **Deploy do edge com os perfis** (`feat/context-tiers-edge`): o script de prévia, revisado por commit e hashes, como os `C:\IA\Deploy-Canary-*.ps1` | o agente prepara, o dono roda o APLICAR elevado | depende das duas decisões |
+| **S9:** os scripts de qualificação mandam `X-CIA-Sampling: v=1, apply=none` e um degrau fixo | servidor, branch `feat/qualify-fixed-shaping` (de `feat/context-tiers-edge`) | feito; commit local `e4d19f6` em 03/12 |
+| **Decisão:** o atalho do ping de saúde do Claude Desktop (ADR 0026), manter ou desligar | dono | fica ligado (03/12) |
+| **Decisão:** quais dos 6 modelos novos entram no canary | dono | os 6 (03/12). No canary o edge usa os arquivos de `C:\IA\models`, sem cópia; os ~62 GB só pesam num release Final |
+| **Deploy do edge com os perfis** (de `e4d19f6`, que contém o `feat/context-tiers-edge`): o script de prévia, revisado por commit e hashes, como os `C:\IA\Deploy-Canary-*.ps1` | o agente prepara, o dono roda o APLICAR elevado | a preparar depois da Fase A (compilar os binários Go pesa na CPU e distorceria as medições) |
 | A ponte da memória compilada (`cargo build -p central-mcp`) e os adaptadores em `.tools` | IA_SH_2 | o dono confere antes da rodada |
 
 **Duas fases.** O servidor instalado hoje (`dfa7668`, de 27/11) não tem os degraus nem a amostragem por modo, e o app funciona com ele no comportamento antigo:
@@ -25,17 +25,20 @@ O `servidor.json` de cada rodada diz qual servidor foi testado: versão, commit 
 5. Nenhum reboot pendente.
 
 ## 3. As rodadas, em ordem
-1. **Rodada 1, o app (Fase A ou B):** o teste ao vivo, abaixo, com o modelo público no chat e o `qwen38-27b-agent-128k` no agente (o único com `function_calling` ligado hoje), nos três motores. A estimativa é de 30 a 60 minutos, conforme as cargas de modelo.
+1. **Rodada 1, o app (Fase A ou B):** o teste ao vivo, abaixo, com o modelo público no chat e o Gemma 4 12B QAT no agente (desde 04/12; antes era o `qwen38-27b-agent-128k`, que saiu do roster), nos três motores. No canary instalado, `function_calling` também está ligado no Gemma 4 12B QAT, no Qwen 3.8 deep, no Qwen 3.6 e no HauhauCS (este, só chat no app). A estimativa é de 30 a 60 minutos, conforme as cargas de modelo.
+   - **Feita em 03/12** (`RESULTADOS-FASE-3.md`). O `qwen38-27b-agent-128k` não coube na convivência: 2,1 GiB na memória compartilhada. A G1 da mesma noite mostrou que nenhum Qwen 3.8 de 27B cabe na convivência, nem a 32k. Para testá-lo como agente, só no modo dedicado: feche os programas que usam VRAM, até ~2 GiB em repouso. A alternativa é rodar a rodada de agente com o Gemma 4 12B QAT (`IA_SH_LIVE_AGENT_MODEL`).
 2. **Rodada 2, os perfis (só na Fase B):**
    - repetir o teste ao vivo e conferir no `RESUMO.md` o degrau e o evento de cada passo;
    - o `chat-longo` (~120 mil caracteres) passa do menor degrau e deve mostrar `grow` ou `retry-grow`;
    - os demais itens do A17 (medir cada degrau, o 1M experimental, a amostragem em `/upstream/<chave>/slots`) seguem a G1 do servidor.
 3. **Rodada 3, a qualificação dos modelos novos (G1):** pelo kit do servidor, 2 ou 3 modelos por noite, na ordem do backlog do servidor:
    - gpt-oss-20b;
-   - Swift-1.5 e byteshape (contra o Qwen 3.8 atual);
-   - Gemma 26B agentic;
    - Gemma Uncensored;
    - Coding-Monkey.
+
+   A primeira noite (03/12) cobriu os três, a 32k. Em 04/12 saíram do roster o Swift-1.5, o byteshape e o Gemma 26B.
+   - **Qwen 4 35B-A3B (desde 04/12):** contexto longo (256k, 512k e 1M experimental), divisão dos experts e suítes, pelo kit `C:\IA\tmp\qwen4-contexto` (`COMO-RODAR.md`).
+   - Para entrar no edge, ele precisa do runtime b12973 no manifest e do esforço no topo da requisição (veja o backlog do servidor).
 
    Cada capacidade só vira `true` depois do contrato dela (`docs/MODEL_PROMOTION.md` do servidor).
 4. **Depois de cada modelo aprovado para agente:** o teste ao vivo de novo, com `IA_SH_LIVE_AGENT_MODEL=<id>`, e a regra do modelo em `apps/desktop/modelos.toml` (A16).
@@ -55,7 +58,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\IA\tmp\ram-otimizacao-202
 - **Permissões:** a "interface" do teste só libera duas coisas: a escrita do arquivo combinado em cada passo e as ferramentas da ponte da memória, que só leem. Qualquer outro pedido do agente é negado e fica registrado: comando, leitura, endereço ou outro arquivo.
 - **Servidor:** o teste não carrega, troca nem encerra nada; o controle do servidor é o falso. Ele usa o modelo que o servidor carregar.
 
-**Como rodar:**
+**Como rodar:** para a noite não depender de compilar (e para mudanças no código durante a rodada não entrarem no meio), dá para copiar o binário do teste e a ponte para uma pasta própria e rodar a cópia. Ela acha a ponte ao lado dela e grava em `target/ao-vivo/<data>`, como o `cargo test`. Foi assim em 03/12:
+```powershell
+cd C:\Users\Sitr3n\Documents\Github\IA_SH_2\target\ao-vivo-bin; $env:IA_SH_LIVE = "1"; .\desktop-ao-vivo.exe the_app_against_the_real_server --ignored --nocapture; Remove-Item Env:IA_SH_LIVE
+```
+Ou pelo cargo:
 ```powershell
 cargo build -p central-mcp
 ```
@@ -68,7 +75,7 @@ $env:IA_SH_LIVE = "1"; cargo test -p desktop the_app_against_the_real_server -- 
 |---|---|---|
 | `IA_SH_LIVE` | (desligado) | `1` libera o teste |
 | `IA_SH_LIVE_CHAT_MODEL` | o modelo público do servidor | modelo do chat |
-| `IA_SH_LIVE_AGENT_MODEL` | `qwen38-27b-agent-128k` | modelo do agente |
+| `IA_SH_LIVE_AGENT_MODEL` | `gemma4-12b-qat-ud-q4xl-256k` | modelo do agente |
 | `IA_SH_LIVE_ENGINES` | `opencode,claude,codex` | motores, separados por vírgula |
 | `IA_SH_LIVE_STEPS` | todos | um subconjunto dos passos abaixo |
 | `IA_SH_LIVE_STEP_TIMEOUT` | `900` | prazo de cada passo, em segundos |
