@@ -53,6 +53,7 @@ fn summary(c: Conversation) -> ConversationSummary {
         mode: mode_from_core(c.mode),
         engine: c.engine,
         model: c.model,
+        project_id: c.project_id,
         created_at: c.created_at,
         updated_at: c.updated_at,
     }
@@ -138,6 +139,10 @@ impl Inner {
                 .unwrap_or_else(|| self.env.settings().engine)
         });
         let model = Some(req.model.trim().to_owned()).filter(|m| !m.is_empty());
+        let project_id = req.project_id;
+        if let Some(project) = project_id {
+            self.project_check(project).await?;
+        }
         let (id, mode, text) = (req.conversation_id.clone(), req.mode, req.text.clone());
         lock(&self.deleted).remove(&id);
         self.with_conversations(move |store| {
@@ -160,6 +165,7 @@ impl Inner {
                             mode: mode_to_core(mode),
                             engine,
                             model,
+                            project_id,
                         })
                         .map_err(db_error)?;
                     Vec::new()
@@ -200,14 +206,53 @@ impl Inner {
     pub(super) async fn conversation_summaries(
         &self,
         limit: Option<usize>,
+        project_id: Option<i64>,
     ) -> Result<Vec<ConversationSummary>, String> {
         if self.conversations.is_none() {
             return Ok(Vec::new());
         }
         let limit = conversation_limit(limit);
         self.with_conversations(move |store| {
-            let all = store.list_recent(limit).map_err(db_error)?;
+            let all = match project_id {
+                Some(project) => store.list_by_project(project, limit),
+                None => store.list_recent(limit),
+            }
+            .map_err(db_error)?;
             Ok(all.into_iter().map(summary).collect())
+        })
+        .await
+    }
+
+    /// Põe a conversa num projeto (que precisa existir na memória) ou a tira dele.
+    pub(super) async fn conversation_relocate(
+        &self,
+        id: String,
+        project_id: Option<i64>,
+    ) -> Result<ConversationSummary, String> {
+        self.conversation_store()?;
+        if let Some(project) = project_id {
+            self.project_check(project).await?;
+        }
+        self.with_conversations(move |store| {
+            store
+                .set_project(&id, project_id)
+                .map(summary)
+                .map_err(|_| GONE.to_owned())
+        })
+        .await
+    }
+
+    /// O projeto foi apagado: as conversas dele ficam sem projeto. Sem o banco, não há o que
+    /// desligar.
+    pub(super) async fn conversations_leave_project(&self, project_id: i64) -> Result<(), String> {
+        if self.conversations.is_none() {
+            return Ok(());
+        }
+        self.with_conversations(move |store| {
+            store
+                .unlink_project(project_id)
+                .map(|_| ())
+                .map_err(db_error)
         })
         .await
     }

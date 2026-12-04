@@ -324,6 +324,7 @@ pub(super) fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
         engine: (mode == RunMode::Agent).then(|| "opencode".into()),
         effort: Effort::Medium,
         text: text.into(),
+        project_id: None,
         history: Vec::new(),
     }
 }

@@ -150,13 +150,25 @@ pub async fn audit_recent(
     backend.audit_recent(limit).await
 }
 
-/// Lista as conversas guardadas, da mais recente para a mais antiga.
+/// Lista as conversas guardadas, da mais recente para a mais antiga (só as de um projeto, com
+/// `projectId`).
 #[tauri::command]
 pub async fn conversation_list(
     backend: State<'_, SharedBackend>,
     limit: Option<usize>,
+    project_id: Option<i64>,
 ) -> Result<Vec<ConversationSummary>, String> {
-    backend.conversation_list(limit).await
+    backend.conversation_list(limit, project_id).await
+}
+
+/// Põe uma conversa num projeto, ou a tira (`projectId` nulo), e devolve como ficou.
+#[tauri::command]
+pub async fn conversation_move(
+    backend: State<'_, SharedBackend>,
+    id: String,
+    project_id: Option<i64>,
+) -> Result<ConversationSummary, String> {
+    backend.conversation_move(id, project_id).await
 }
 
 /// Lê uma conversa com as mensagens.

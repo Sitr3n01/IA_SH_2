@@ -1,8 +1,10 @@
 "use strict";
 /*
  * Projetos, no jeito dos assistentes conhecidos: uma página com os projetos em cartões e uma
- * página por projeto, com as memórias dele e, ao lado, "Sobre o projeto" (nome e descrição, o
- * que um agente lê) e a exclusão. Também desenha a lista de projetos da barra lateral.
+ * página por projeto, com as conversas e as memórias dele e, ao lado, "Sobre o projeto" (nome e
+ * descrição, o que um agente lê) e a exclusão. Também desenha a lista de projetos da barra lateral.
+ * "Nova conversa" no projeto abre o início com o projeto marcado (window.ProjectHome): a conversa
+ * nasce nele. O projeto não entra no prompt; um agente só lê a memória com a concessão do dono.
  * Cada projeto é a rota "p-<id>" (vista "projeto"). Os dados vêm do MemoryKit (memoria.js).
  * Todo texto entra no DOM por textContent.
  */
@@ -164,6 +166,55 @@
   deleteButton.addEventListener("click", () => { deleting = true; const project = current(); if (project) renderDanger(project); });
   detail.querySelector("#prj-note-new").addEventListener("click", () => composer.open(null));
 
+  /* ---- Conversas do projeto ---- */
+  const convList = detail.querySelector("#prj-convs");
+  const convState = detail.querySelector("#prj-convs-state");
+  let convFor = null;   // projeto cuja lista está na tela
+  let convToken = 0;    // só a resposta mais recente desenha
+  function loadConversations(project) {
+    const token = ++convToken;
+    if (convFor !== project.id) { convList.replaceChildren(); K.setState(convState, "Carregando…"); }
+    convFor = project.id;
+    Api.conversationList(100, project.id).then(list => {
+      if (token === convToken) renderConversations(list);
+    }).catch(problem => {
+      if (token === convToken) K.setState(convState, K.message(problem), () => loadConversations(project));
+    });
+  }
+  function renderConversations(list) {
+    convList.replaceChildren();
+    if (!list.length) {
+      K.setState(convState, "Nenhuma conversa neste projeto ainda. Comece uma aqui ou mova uma conversa pelo menu dela, na barra lateral.");
+      return;
+    }
+    K.setState(convState, "");
+    list.forEach(c => convList.append(h("li", null, h("a", { class: "prj-conv", href: "#c-" + c.id, "data-chat-route": "c-" + c.id },
+      c.mode === "agent" && icon("#i-agent"),
+      h("span", { class: "prj-conv__title", text: c.title }),
+      h("time", { class: "prj-conv__when", datetime: new Date(c.updatedAt).toISOString(), title: "Última mensagem em " + K.formatTime(c.updatedAt), text: K.whenText(c.updatedAt) })))));
+  }
+  // as conversas mudaram (envio terminou, conversa movida, renomeada ou apagada)
+  document.addEventListener("ia:conversations", () => { const project = current(); if (project) loadConversations(project); });
+
+  /* Nova conversa no projeto: o início abre com o projeto marcado, e a conversa nasce nele. */
+  let homeProject = null;
+  window.ProjectHome = { current: () => homeProject };
+  function markHome() {
+    if (activeRoute === "inicio" && homeProject) document.querySelector("#page-title").textContent = `Nova conversa em ${homeProject.name}`;
+  }
+  detail.querySelector("#prj-chat-new").addEventListener("click", () => {
+    const project = current();
+    if (!project) return;
+    document.querySelector("[data-new]").click();   // limpa o início, volta ao Chat e leva para lá
+    homeProject = { id: project.id, name: project.name };
+    markHome();
+  });
+  // "Novo" (e Ctrl+K) é uma conversa sem projeto: limpa antes de o início abrir
+  document.addEventListener("click", event => { if (event.target.closest && event.target.closest("[data-new]")) homeProject = null; }, true);
+  document.addEventListener("ia:route", event => {
+    if (event.detail.route === "inicio") markHome(); else homeProject = null;
+  });
+
   /* ---- Ligações ---- */
   function renderAll() {
     registerRoutes();
@@ -172,7 +223,7 @@
     if (current()) renderDetail();
   }
   K.onChange(renderAll);
-  document.addEventListener("ia:route", () => { if (current()) renderDetail(); });
+  document.addEventListener("ia:route", () => { const project = current(); if (project) { renderDetail(); loadConversations(project); } });
   // a lista da barra lateral aparece desde a abertura do app
   K.loadSection("projects").then(() => K.loadSection("memories")).then(renderAll);
 })();

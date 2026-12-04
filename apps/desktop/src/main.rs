@@ -77,6 +77,7 @@ fn main() {
             commands::profile_delete,
             commands::audit_recent,
             commands::conversation_list,
+            commands::conversation_move,
             commands::conversation_get,
             commands::conversation_rename,
             commands::conversation_delete,

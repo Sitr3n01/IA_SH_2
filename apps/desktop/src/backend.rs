@@ -527,6 +527,8 @@ pub struct ConversationSummary {
     pub engine: Option<String>,
     /// Id do modelo com que a conversa começou.
     pub model: Option<String>,
+    /// Projeto (da memória) a que a conversa pertence.
+    pub project_id: Option<i64>,
     /// Criação.
     pub created_at: i64,
     /// Última mensagem.
@@ -572,6 +574,11 @@ pub struct ChatRequest {
     pub effort: Effort,
     /// Texto do usuário.
     pub text: String,
+    /// Projeto em que a conversa nasce. Só vale na primeira mensagem; depois, a conversa muda de
+    /// projeto por `conversation_move`. O projeto não entra no prompt: um agente só lê a memória
+    /// com a concessão do dono.
+    #[serde(default)]
+    pub project_id: Option<i64>,
     /// Obsoleto: o backend real monta o histórico pelo banco das conversas e ignora este campo.
     /// Fica só para a interface antiga não quebrar.
     #[serde(default)]
@@ -1092,7 +1099,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn project_list(&self) -> Result<Vec<ProjectNote>, String>;
     /// Cria (sem `id`) ou edita (com `id`) um projeto e devolve como ficou.
     async fn project_save(&self, draft: ProjectDraft) -> Result<ProjectNote, String>;
-    /// Apaga um projeto; as memórias dele ficam sem projeto (sem erro se ele já não existe).
+    /// Apaga um projeto; as memórias e as conversas dele ficam sem projeto (sem erro se ele já
+    /// não existe).
     async fn project_delete(&self, id: i64) -> Result<(), String>;
     /// O perfil, ordenado pela chave.
     async fn profile_get(&self) -> Result<Vec<ProfileFact>, String>;
@@ -1103,12 +1111,20 @@ pub trait Backend: Send + Sync + 'static {
     /// As leituras mais recentes da auditoria (só leitura), da mais nova para a mais antiga.
     /// `limit` vazio vale 50; o máximo é 200.
     async fn audit_recent(&self, limit: Option<usize>) -> Result<Vec<AuditItem>, String>;
-    /// As conversas guardadas, da mais recente para a mais antiga. `limit` vazio vale 50; o
-    /// máximo é 200.
+    /// As conversas guardadas, da mais recente para a mais antiga; com `project_id`, só as
+    /// daquele projeto. `limit` vazio vale 50; o máximo é 200.
     async fn conversation_list(
         &self,
         limit: Option<usize>,
+        project_id: Option<i64>,
     ) -> Result<Vec<ConversationSummary>, String>;
+    /// Põe a conversa num projeto, ou a tira dele (`None`), e devolve como ficou. Erro se a
+    /// conversa ou o projeto não existem.
+    async fn conversation_move(
+        &self,
+        id: String,
+        project_id: Option<i64>,
+    ) -> Result<ConversationSummary, String>;
     /// Uma conversa com as mensagens. Erro se ela não existe.
     async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String>;
     /// Troca o título e devolve como ficou. Erro se ela não existe.

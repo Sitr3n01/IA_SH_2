@@ -8,6 +8,10 @@
 //! `Send + Sync` (uma conexão atrás de um `Mutex`) e fica atrás de um `Arc`.
 //!
 //! Só texto: eventos de ferramenta, permissões e raciocínio não são guardados.
+//!
+//! Uma conversa pode pertencer a um projeto (`project_id`, o id do projeto no `memoria.db`). Os
+//! dois bancos são separados, então não há chave estrangeira: quem apaga o projeto chama
+//! [`ConversationStore::unlink_project`].
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -19,7 +23,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// Tamanho máximo do id da conversa, em bytes.
 pub const MAX_ID_LEN: usize = 128;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATION_V1: &str = "
 CREATE TABLE conversations (
@@ -40,6 +44,12 @@ CREATE TABLE messages (
     created_at      INTEGER NOT NULL,
     PRIMARY KEY (conversation_id, seq)
 );
+";
+
+/// v2 (03/12): a conversa pode pertencer a um projeto da memória.
+const MIGRATION_V2: &str = "
+ALTER TABLE conversations ADD COLUMN project_id INTEGER;
+CREATE INDEX conversations_project ON conversations (project_id, updated_at DESC);
 ";
 
 /// Modo em que a conversa acontece.
@@ -99,6 +109,8 @@ pub struct NewConversation {
     /// Id do motor (modo agente).
     pub engine: Option<String>,
     pub model: Option<String>,
+    /// Projeto da memória a que a conversa pertence.
+    pub project_id: Option<i64>,
 }
 
 /// Uma conversa, sem as mensagens. Os tempos são em milissegundos Unix.
@@ -109,6 +121,7 @@ pub struct Conversation {
     pub mode: ConversationMode,
     pub engine: Option<String>,
     pub model: Option<String>,
+    pub project_id: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -162,6 +175,7 @@ fn row_to_conversation(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Conversatio
             model: row.get(4)?,
             created_at: row.get(5)?,
             updated_at: row.get(6)?,
+            project_id: row.get(7)?,
         },
         mode,
     ))
@@ -173,7 +187,8 @@ fn finish(parts: (Conversation, String)) -> Result<Conversation> {
     Ok(c)
 }
 
-const CONVERSATION_COLS: &str = "id, title, mode, engine, model, created_at, updated_at";
+const CONVERSATION_COLS: &str =
+    "id, title, mode, engine, model, created_at, updated_at, project_id";
 
 impl ConversationStore {
     /// Caminho padrão: `%APPDATA%\IA_SH_2\conversas.db`, ao lado do `settings.toml`.
@@ -207,9 +222,15 @@ impl ConversationStore {
         }
         if version < 1 {
             conn.execute_batch(&format!(
-                "BEGIN; {MIGRATION_V1} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                "BEGIN; {MIGRATION_V1} PRAGMA user_version = 1; COMMIT;"
             ))
             .context("Falha ao criar o esquema das conversas.")?;
+        }
+        if version < 2 {
+            conn.execute_batch(&format!(
+                "BEGIN; {MIGRATION_V2} PRAGMA user_version = 2; COMMIT;"
+            ))
+            .context("Falha ao atualizar o esquema das conversas (projetos).")?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -226,15 +247,17 @@ impl ConversationStore {
         let now = now_ms();
         let conn = self.lock();
         conn.execute(
-            "INSERT INTO conversations (id, title, mode, engine, model, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+            "INSERT INTO conversations
+                (id, title, mode, engine, model, created_at, updated_at, project_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
             params![
                 new.id,
                 new.title,
                 new.mode.as_str(),
                 new.engine,
                 new.model,
-                now
+                now,
+                new.project_id
             ],
         )
         .map_err(|e| match e {
@@ -251,6 +274,7 @@ impl ConversationStore {
             mode: new.mode,
             engine: new.engine.clone(),
             model: new.model.clone(),
+            project_id: new.project_id,
             created_at: now,
             updated_at: now,
         })
@@ -368,6 +392,44 @@ impl ConversationStore {
             .execute("DELETE FROM conversations WHERE id = ?1", [id])?;
         Ok(n > 0)
     }
+
+    /// As conversas de um projeto, mais recentes primeiro, até `limit`.
+    pub fn list_by_project(&self, project_id: i64, limit: usize) -> Result<Vec<Conversation>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {CONVERSATION_COLS} FROM conversations WHERE project_id = ?1
+             ORDER BY updated_at DESC, rowid DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![project_id, limit as i64], row_to_conversation)?;
+        rows.map(|r| finish(r?)).collect()
+    }
+
+    /// Põe a conversa num projeto, ou a tira (`None`). Não mexe no `updated_at`. Erro se a
+    /// conversa não existe; quem chama confere se o projeto existe.
+    pub fn set_project(&self, id: &str, project_id: Option<i64>) -> Result<Conversation> {
+        let conn = self.lock();
+        let n = conn.execute(
+            "UPDATE conversations SET project_id = ?2 WHERE id = ?1",
+            params![id, project_id],
+        )?;
+        if n == 0 {
+            bail!("A conversa {id} não existe.");
+        }
+        let parts = conn.query_row(
+            &format!("SELECT {CONVERSATION_COLS} FROM conversations WHERE id = ?1"),
+            [id],
+            row_to_conversation,
+        )?;
+        finish(parts)
+    }
+
+    /// Tira do projeto todas as conversas dele (o projeto foi apagado). Devolve quantas eram.
+    pub fn unlink_project(&self, project_id: i64) -> Result<usize> {
+        Ok(self.lock().execute(
+            "UPDATE conversations SET project_id = NULL WHERE project_id = ?1",
+            [project_id],
+        )?)
+    }
 }
 
 #[cfg(test)]
@@ -381,6 +443,7 @@ mod tests {
             mode: ConversationMode::Chat,
             engine: None,
             model: Some("m1".into()),
+            project_id: None,
         }
     }
 
@@ -539,6 +602,87 @@ mod tests {
         }
         let p = ConversationStore::default_path().unwrap();
         assert!(p.ends_with(Path::new("IA_SH_2").join("conversas.db")));
+    }
+
+    #[test]
+    fn a_v1_database_is_migrated_and_keeps_its_conversations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversas.db");
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch(&format!(
+                "BEGIN; {MIGRATION_V1} PRAGMA user_version = 1; COMMIT;
+                 INSERT INTO conversations VALUES ('velha', 'De antes', 'chat', NULL, 'm1', 1, 2);
+                 INSERT INTO messages VALUES ('velha', 1, 'user', 'oi', 1);"
+            ))
+            .unwrap();
+        }
+        let store = ConversationStore::open(&path).unwrap();
+        let got = store.get("velha").unwrap().unwrap();
+        assert_eq!(got.conversation.title, "De antes");
+        assert_eq!(got.conversation.project_id, None);
+        assert_eq!(got.messages.len(), 1);
+        let version: i64 = store
+            .lock()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // abrir de novo não tenta migrar outra vez
+        drop(store);
+        let store = ConversationStore::open(&path).unwrap();
+        store.set_project("velha", Some(7)).unwrap();
+        assert_eq!(store.list_by_project(7, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversas.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 99;")
+            .unwrap();
+        let err = ConversationStore::open(&path).err().unwrap();
+        assert!(err.to_string().contains("mais nova"), "{err}");
+    }
+
+    #[test]
+    fn conversations_belong_to_a_project_and_can_move() {
+        let (_d, _p, store) = open_tmp();
+        let mut in_project = new_conv("a");
+        in_project.project_id = Some(3);
+        assert_eq!(store.create(&in_project).unwrap().project_id, Some(3));
+        store.create(&new_conv("b")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let mut other = new_conv("c");
+        other.project_id = Some(3);
+        store.create(&other).unwrap();
+
+        let ids = |list: Vec<Conversation>| list.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.list_by_project(3, 10).unwrap()), ["c", "a"]);
+        assert_eq!(store.list_by_project(3, 1).unwrap().len(), 1);
+        assert!(store.list_by_project(4, 10).unwrap().is_empty());
+        // a lista geral continua com todas
+        assert_eq!(store.list_recent(10).unwrap().len(), 3);
+
+        let before = store.get("b").unwrap().unwrap().conversation.updated_at;
+        let moved = store.set_project("b", Some(3)).unwrap();
+        assert_eq!(moved.project_id, Some(3));
+        assert_eq!(
+            moved.updated_at, before,
+            "mover não conta como mensagem nova"
+        );
+        assert_eq!(store.set_project("a", None).unwrap().project_id, None);
+        assert_eq!(ids(store.list_by_project(3, 10).unwrap()), ["c", "b"]);
+        assert!(store.set_project("nada", Some(3)).is_err());
+
+        assert_eq!(store.unlink_project(3).unwrap(), 2);
+        assert!(store.list_by_project(3, 10).unwrap().is_empty());
+        assert_eq!(
+            store.get("c").unwrap().unwrap().conversation.project_id,
+            None
+        );
+        assert_eq!(store.unlink_project(3).unwrap(), 0);
     }
 
     #[test]

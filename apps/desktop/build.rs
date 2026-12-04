@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "profile_delete",
     "audit_recent",
     "conversation_list",
+    "conversation_move",
     "conversation_get",
     "conversation_rename",
     "conversation_delete",

@@ -169,6 +169,23 @@ impl Inner {
         .await
     }
 
+    /// Erro "Este projeto não existe mais." se o projeto não está na memória.
+    pub(super) async fn project_check(&self, id: i64) -> Result<(), String> {
+        self.with_store(move |s| {
+            let found = s
+                .list_projects()
+                .map_err(db_error)?
+                .iter()
+                .any(|p| p.id == id);
+            if found {
+                Ok(())
+            } else {
+                Err(PROJECT_GONE.to_owned())
+            }
+        })
+        .await
+    }
+
     pub(super) async fn project_remove(&self, id: i64) -> Result<(), String> {
         self.with_store(move |s| s.delete_project(id).map(|_| ()).map_err(db_error))
             .await

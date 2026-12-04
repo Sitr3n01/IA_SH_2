@@ -295,6 +295,7 @@ fn demo_conversations() -> Vec<DemoConversation> {
                 mode,
                 engine: (mode == RunMode::Agent).then(|| "opencode".into()),
                 model: Some("qwen-3.8".into()),
+                project_id: None,
                 created_at: at,
                 updated_at: at,
             },
@@ -418,6 +419,7 @@ impl DemoBackend {
                             mode: req.mode,
                             engine: req.engine.clone(),
                             model: Some(req.model.clone()),
+                            project_id: req.project_id,
                             created_at: now,
                             updated_at: now,
                         },
@@ -744,6 +746,12 @@ impl Backend for DemoBackend {
         for note in mem.memories.iter_mut().filter(|m| m.project_id == Some(id)) {
             note.project_id = None;
         }
+        drop(mem);
+        for c in self.conversations()?.iter_mut() {
+            if c.summary.project_id == Some(id) {
+                c.summary.project_id = None;
+            }
+        }
         Ok(())
     }
 
@@ -778,13 +786,34 @@ impl Backend for DemoBackend {
     async fn conversation_list(
         &self,
         limit: Option<usize>,
+        project_id: Option<i64>,
     ) -> Result<Vec<ConversationSummary>, String> {
         Ok(self
             .conversations()?
             .iter()
+            .filter(|c| project_id.is_none() || c.summary.project_id == project_id)
             .take(conversation_limit(limit))
             .map(|c| c.summary.clone())
             .collect())
+    }
+
+    async fn conversation_move(
+        &self,
+        id: String,
+        project_id: Option<i64>,
+    ) -> Result<ConversationSummary, String> {
+        if let Some(project) = project_id
+            && !self.memory()?.projects.iter().any(|p| p.id == project)
+        {
+            return Err(gone("Este projeto"));
+        }
+        let mut all = self.conversations()?;
+        let found = all
+            .iter_mut()
+            .find(|c| c.summary.id == id)
+            .ok_or_else(|| gone("Esta conversa"))?;
+        found.summary.project_id = project_id;
+        Ok(found.summary.clone())
     }
 
     async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String> {
@@ -830,6 +859,7 @@ mod tests {
             engine: None,
             effort: Effort::Low,
             text: text.into(),
+            project_id: None,
             history: Vec::new(),
         }
     }

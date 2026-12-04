@@ -791,6 +791,7 @@ impl Live {
             engine: engine.map(|k| k.id().into()),
             effort: Effort::Medium,
             text,
+            project_id: None,
             history: Vec::new(),
         }
     }

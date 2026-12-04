@@ -776,7 +776,8 @@ impl Backend for RealBackend {
     }
 
     async fn project_delete(&self, id: i64) -> Result<(), String> {
-        self.inner.project_remove(id).await
+        self.inner.project_remove(id).await?;
+        self.inner.conversations_leave_project(id).await
     }
 
     async fn profile_get(&self) -> Result<Vec<ProfileFact>, String> {
@@ -798,8 +799,17 @@ impl Backend for RealBackend {
     async fn conversation_list(
         &self,
         limit: Option<usize>,
+        project_id: Option<i64>,
     ) -> Result<Vec<ConversationSummary>, String> {
-        self.inner.conversation_summaries(limit).await
+        self.inner.conversation_summaries(limit, project_id).await
+    }
+
+    async fn conversation_move(
+        &self,
+        id: String,
+        project_id: Option<i64>,
+    ) -> Result<ConversationSummary, String> {
+        self.inner.conversation_relocate(id, project_id).await
     }
 
     async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String> {

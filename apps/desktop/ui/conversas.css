@@ -16,6 +16,7 @@
 .conv-confirm { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--nav-row-radius); background: var(--canvas-raised); }
 .conv-confirm__text { flex: 1 1 100%; color: var(--ink); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .conv-confirm .pg-btn { min-height: 30px; padding: 2px 12px; font-size: 13px; }
+.conv-move__select { flex: 1 1 100%; min-height: 32px; padding: 4px 8px; font-size: 13px; }
 
 /* O modo é o da conversa: o botão fica visível, mas parado. */
 .pg-chip:disabled { opacity: .55; }

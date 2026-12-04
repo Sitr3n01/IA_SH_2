@@ -142,12 +142,19 @@
         <a class="prj-back" href="#projetos"><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg>Projetos</a>
         <header class="prj-detail-head"><svg class="pg-icon prj-detail-icon" aria-hidden="true"><use href="#i-folder"/></svg><div><h1 id="prj-name">Projeto</h1><p id="prj-meta"></p></div></header>
         <div class="prj-layout">
+          <div class="prj-main">
+          <section class="mem-section prj-convs" aria-labelledby="prj-convs-title">
+            <div class="mem-section__head mem-section__head--row"><h2 id="prj-convs-title">Conversas</h2><button type="button" class="pg-btn pg-btn--filled" id="prj-chat-new"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Nova conversa</button></div>
+            <p class="mem-state" id="prj-convs-state" role="status" hidden></p>
+            <ul class="prj-convs__list" id="prj-convs" aria-label="Conversas do projeto"></ul>
+          </section>
           <section class="mem-section prj-notes" aria-labelledby="prj-notes-title">
             <div class="mem-section__head mem-section__head--row"><h2 id="prj-notes-title">Memórias do projeto</h2><button type="button" class="pg-btn pg-btn--filled" id="prj-note-new"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Nova memória</button></div>
             <div id="prj-composer-slot"></div>
             <p class="mem-state" id="prj-notes-state" role="status" hidden></p>
             <ul class="mem-notes" id="prj-notes" aria-label="Memórias do projeto"></ul>
           </section>
+          </div>
           <aside class="prj-side" aria-label="Detalhes do projeto">
             <form class="mem-card prj-about" id="prj-about" novalidate>
               <h2>Sobre o projeto</h2>
@@ -159,7 +166,7 @@
             </form>
             <section class="mem-card prj-danger" aria-labelledby="prj-danger-title">
               <h2 id="prj-danger-title">Apagar projeto</h2>
-              <p class="mem-hint">As memórias dele continuam salvas, sem projeto.</p>
+              <p class="mem-hint">As memórias e as conversas dele continuam salvas, sem projeto.</p>
               <div class="mem-actions" id="prj-danger-actions"><button type="button" class="pg-btn" id="prj-delete"><svg class="pg-icon" aria-hidden="true"><use href="#i-trash"/></svg>Apagar projeto</button></div>
             </section>
           </aside>
@@ -242,6 +249,7 @@
 </div>
 <div id="conversation-menu" class="composer-menu" popover="auto" role="menu" aria-label="Ações da conversa">
   <button type="button" class="composer-menu__option" role="menuitem" data-conversation-action="rename" tabindex="-1"><span>Renomear</span></button>
+  <button type="button" class="composer-menu__option" role="menuitem" data-conversation-action="move" tabindex="-1"><span>Mover para projeto</span></button>
   <button type="button" class="composer-menu__option" role="menuitem" data-conversation-action="delete" tabindex="-1"><span>Apagar</span></button>
 </div>
 <div id="mode-menu" class="composer-menu" popover="auto" role="menu" aria-label="Modo da conversa">

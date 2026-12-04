@@ -93,7 +93,7 @@ async fn a_long_first_message_becomes_a_short_title() {
     script(1, 0, &h.mock);
     let long = format!("{} fim", "palavra ".repeat(30));
     send(&h.backend, req("r1", "conv-long", RunMode::Chat, &long)).await;
-    let list = h.backend.conversation_list(None).await.unwrap();
+    let list = h.backend.conversation_list(None, None).await.unwrap();
     let title = &list[0].title;
     assert!(title.ends_with('…'), "{title}");
     assert_eq!(title.chars().count(), limits::TITLE_FROM_TEXT + 1);
@@ -116,14 +116,17 @@ async fn a_reopened_backend_lists_and_returns_the_conversation() {
     .await;
 
     let again = reopen(&h).await;
-    let list = again.conversation_list(None).await.unwrap();
+    let list = again.conversation_list(None, None).await.unwrap();
     let ids: Vec<_> = list.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["conv-b", "conv-a"], "a mais recente primeiro");
     let got = again.conversation_get("conv-a".into()).await.unwrap();
     assert_eq!(got.messages.len(), 2);
     assert_eq!(got.messages[0].content, "PERGUNTA_UNICA_9921");
     assert_eq!(got.messages[1].content, "t0 t1 ");
-    assert_eq!(again.conversation_list(Some(1)).await.unwrap().len(), 1);
+    assert_eq!(
+        again.conversation_list(Some(1), None).await.unwrap().len(),
+        1
+    );
 
     // o histórico mora só no conversas.db: o memoria.db nunca o recebe
     let data = h.dir.path().join("data");
@@ -313,7 +316,7 @@ async fn delete_removes_the_conversation_and_is_idempotent() {
         .await
         .unwrap();
     assert!(h.backend.conversation_get("conv-a".into()).await.is_err());
-    let list = h.backend.conversation_list(None).await.unwrap();
+    let list = h.backend.conversation_list(None, None).await.unwrap();
     assert_eq!(
         list.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
         ["conv-b"]
@@ -338,7 +341,13 @@ async fn invalid_ids_and_blank_text_are_refused() {
     assert!(events.error().is_some());
     let blank = send(&h.backend, req("r3", "conv-a", RunMode::Chat, "   ")).await;
     assert!(blank.error().is_some());
-    assert!(h.backend.conversation_list(None).await.unwrap().is_empty());
+    assert!(
+        h.backend
+            .conversation_list(None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // ---- Agente (OpenCode, quando instalado) ----------------------------------------------------
@@ -391,7 +400,13 @@ async fn an_agent_turn_is_saved_and_deleting_closes_its_session() {
             .await
             .is_err()
     );
-    assert!(h.backend.conversation_list(None).await.unwrap().is_empty());
+    assert!(
+        h.backend
+            .conversation_list(None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     h.backend.shutdown().await;
 }
 
@@ -461,4 +476,103 @@ async fn an_old_agent_conversation_gets_its_context_once_in_the_new_session() {
     let got = again.conversation_get("conv-agent".into()).await.unwrap();
     assert_eq!(got.messages.len(), 6);
     again.shutdown().await;
+}
+
+// ---- Projetos --------------------------------------------------------------------------------
+
+/// Uma conversa nasce num projeto, aparece só na lista dele, muda de projeto e fica sem projeto
+/// quando ele é apagado. Nada do projeto entra no que o modelo recebe.
+#[tokio::test]
+async fn a_conversation_belongs_to_a_project_moves_and_outlives_it() {
+    let h = harness(Scenario::Text, None).await;
+    let b = &h.backend;
+    let project = |name: &str| crate::backend::ProjectDraft {
+        id: None,
+        name: name.into(),
+        summary: "descrição secreta do projeto".into(),
+    };
+    let horta = b.project_save(project("Horta")).await.unwrap();
+    let casa = b.project_save(project("Casa")).await.unwrap();
+
+    script(2, 0, &h.mock);
+    let in_horta = ChatRequest {
+        project_id: Some(horta.id),
+        ..req("r1", "conv-horta", RunMode::Chat, "regar quando?")
+    };
+    assert_eq!(send(b, in_horta).await.done(), Some(DoneReason::Completed));
+    script(2, 0, &h.mock);
+    send(b, req("r2", "conv-solta", RunMode::Chat, "outra coisa")).await;
+    // o projeto não vai ao modelo: um agente só lê a memória com a concessão do dono
+    assert!(
+        !last_chat_messages(&h)
+            .iter()
+            .any(|(_, text)| text.contains("secreta")),
+        "o projeto vazou para o modelo"
+    );
+
+    let ids = |list: Vec<crate::backend::ConversationSummary>| {
+        list.into_iter().map(|c| c.id).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(b.conversation_list(None, Some(horta.id)).await.unwrap()),
+        ["conv-horta"]
+    );
+    assert!(
+        b.conversation_list(None, Some(casa.id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(b.conversation_list(None, None).await.unwrap().len(), 2);
+    let got = b.conversation_get("conv-horta".into()).await.unwrap();
+    assert_eq!(got.conversation.project_id, Some(horta.id));
+
+    // mover para outro projeto, tirar do projeto, e os erros
+    let moved = b
+        .conversation_move("conv-solta".into(), Some(casa.id))
+        .await
+        .unwrap();
+    assert_eq!(moved.project_id, Some(casa.id));
+    assert_eq!(
+        ids(b.conversation_list(None, Some(casa.id)).await.unwrap()),
+        ["conv-solta"]
+    );
+    assert_eq!(
+        b.conversation_move("conv-solta".into(), None)
+            .await
+            .unwrap()
+            .project_id,
+        None
+    );
+    let err = b
+        .conversation_move("conv-solta".into(), Some(9999))
+        .await
+        .unwrap_err();
+    assert!(err.contains("projeto"), "{err}");
+    assert!(
+        b.conversation_move("nada".into(), Some(casa.id))
+            .await
+            .is_err()
+    );
+
+    // uma conversa nova num projeto que não existe não começa
+    let ghost = ChatRequest {
+        project_id: Some(9999),
+        ..req("r3", "conv-fantasma", RunMode::Chat, "oi")
+    };
+    let events = send(b, ghost).await;
+    assert!(events.error().is_some_and(|e| e.contains("projeto")));
+    assert!(b.conversation_get("conv-fantasma".into()).await.is_err());
+
+    // apagar o projeto deixa a conversa sem projeto, com as mensagens
+    b.project_delete(horta.id).await.unwrap();
+    let got = b.conversation_get("conv-horta".into()).await.unwrap();
+    assert_eq!(got.conversation.project_id, None);
+    assert_eq!(got.messages.len(), 2);
+    assert!(
+        b.conversation_list(None, Some(horta.id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

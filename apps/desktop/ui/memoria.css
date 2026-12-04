@@ -150,6 +150,15 @@
 .prj-detail-head p { margin-top: 2px; color: var(--ink-muted); font-size: 13px; }
 .prj-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
 .prj-side { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 12px; }
+/* As conversas do projeto, acima das memórias: linhas no jeito da barra lateral. */
+.prj-main { display: flex; flex-direction: column; gap: 28px; min-width: 0; }
+.prj-convs__list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.prj-conv { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 10px 12px; border-radius: 8px; color: var(--ink); font-size: 14px; line-height: 20px; text-decoration: none; }
+.prj-conv:hover { background: var(--accent-soft); }
+.prj-conv:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.prj-conv .pg-icon { flex: none; width: 16px; height: 16px; }
+.prj-conv__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prj-conv__when { flex: none; color: var(--ink-faint); font-size: 12px; }
 .prj-danger .mem-actions { justify-content: flex-start; }
 .prj-danger .pg-btn { gap: 6px; }
 

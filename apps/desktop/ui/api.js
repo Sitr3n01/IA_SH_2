@@ -9,10 +9,10 @@
  * Contrato (JSON em camelCase, espelhando src/backend.rs):
  *   Settings    { nickname, fullName, sendShortcut: "enter"|"ctrl-enter", reduceMotion, model (chat), agentModel, engine, effort, agentWorkdir, claudeLoadUserConfig }
  *   ModelInfo   { id, name, description, agentCapable, role: "chat"|"agent"|"both" }
- *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, history }
+ *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, projectId|null (só na 1ª mensagem), history }
  *               (o backend monta o histórico pelo banco das conversas e ignora `history`; mande [])
  *   Conversas guardadas (conversas.db; só texto, nunca na memória pessoal):
- *   ConversationSummary { id, title, mode: "chat"|"agent", engine|null, model|null, createdAt, updatedAt (ms Unix) }
+ *   ConversationSummary { id, title, mode: "chat"|"agent", engine|null, model|null, projectId|null, createdAt, updatedAt (ms Unix) }
  *   ConversationDetail  { conversation: ConversationSummary, messages: [{ role: "user"|"assistant", content, createdAt }] }
  *   ChatEvent   { type: "queued", position } | { type: "started" } | { type: "delta", text } | { type: "reasoning", text }
  *             | { type: "usage", promptTokens, completionTokens } | { type: "notice", message }
@@ -323,15 +323,15 @@
   }
   const hoursAgo = n => Date.now() - n * 3600000;
   const demoConversations = [
-    { id: "demo-interface", title: "Pensar a interface do projeto", mode: "chat", engine: null, model: "qwen-3.8", createdAt: hoursAgo(1), updatedAt: hoursAgo(1),
+    { id: "demo-interface", title: "Pensar a interface do projeto", mode: "chat", engine: null, model: "qwen-3.8", projectId: 1, createdAt: hoursAgo(1), updatedAt: hoursAgo(1),
       messages: [
         { role: "user", content: "Como podemos deixar a interface do projeto mais tranquila de usar?" },
         { role: "assistant", content: "Podemos trazer a atmosfera do Ahri para este espaço e manter a conversa no centro da experiência." }] },
-    { id: "demo-referencias", title: "Organizar minhas referências", mode: "chat", engine: null, model: "qwen-3.8", createdAt: hoursAgo(2), updatedAt: hoursAgo(2),
+    { id: "demo-referencias", title: "Organizar minhas referências", mode: "chat", engine: null, model: "qwen-3.8", projectId: null, createdAt: hoursAgo(2), updatedAt: hoursAgo(2),
       messages: [
         { role: "user", content: "Me ajude a organizar minhas referências." },
         { role: "assistant", content: "Podemos reunir suas referências por assunto e registrar a ideia central de cada uma." }] },
-    { id: "demo-motores", title: "Comparar os motores de agente", mode: "agent", engine: "opencode", model: "qwen-3.8", createdAt: hoursAgo(3), updatedAt: hoursAgo(3),
+    { id: "demo-motores", title: "Comparar os motores de agente", mode: "agent", engine: "opencode", model: "qwen-3.8", projectId: null, createdAt: hoursAgo(3), updatedAt: hoursAgo(3),
       messages: [
         { role: "user", content: "Compare os motores de agente deste projeto." },
         { role: "assistant", content: "Vou conferir a organização do projeto e comparar a clareza das propostas e o controle sobre as ações." }] }
@@ -342,7 +342,7 @@
     if (!conversation) {
       const now = Date.now();
       conversation = { id: req.conversationId, title: titleFromText(content), mode: req.mode, engine: req.engine || null,
-        model: req.model || null, createdAt: now, updatedAt: now, messages: [] };
+        model: req.model || null, projectId: req.projectId == null ? null : Number(req.projectId), createdAt: now, updatedAt: now, messages: [] };
       demoConversations.unshift(conversation);
     }
     conversation.messages.push({ role, content, createdAt: Date.now() });
@@ -535,9 +535,18 @@
     },
     /** Identificador de uma conversa nova (a interface o gera; o backend cria a conversa no primeiro envio). */
     newConversationId: () => (crypto.randomUUID && crypto.randomUUID()) || "conv-" + Date.now() + "-" + Math.random().toString(16).slice(2),
-    /** As conversas guardadas, da mais recente para a mais antiga (até `limit`, padrão 50). */
-    conversationList: async limit => inTauri ? call("conversation_list", { limit: limit || null })
-      : demoConversations.slice(0, limit || 50).map(summaryOf),
+    /** As conversas guardadas, da mais recente para a mais antiga (até `limit`, padrão 50); com `projectId`, só as do projeto. */
+    conversationList: async (limit, projectId) => inTauri ? call("conversation_list", { limit: limit || null, projectId: projectId == null ? null : projectId })
+      : demoConversations.filter(c => projectId == null || c.projectId === projectId).slice(0, limit || 50).map(summaryOf),
+    /** Põe a conversa num projeto (ou a tira, com null) e devolve como ficou. */
+    conversationMove: async (id, projectId) => {
+      if (inTauri) return call("conversation_move", { id, projectId: projectId == null ? null : projectId });
+      const found = demoConversations.find(c => c.id === id);
+      if (!found) throw "Esta conversa não existe mais.";
+      if (projectId != null && !demoMemory.projects.some(p => p.id === projectId)) throw "Este projeto não existe mais.";
+      found.projectId = projectId == null ? null : projectId;
+      return summaryOf(found);
+    },
     /** Uma conversa com as mensagens. Rejeita se ela não existe. */
     conversationGet: async id => {
       if (inTauri) return call("conversation_get", { id });
@@ -598,10 +607,11 @@
     projectList: async () => inTauri ? call("project_list") : copy(demoMemory.projects),
     /** Cria (sem id) ou edita (com id) um projeto. */
     projectSave: draft => inTauri ? call("project_save", { draft }) : demoProjectSave(draft),
-    /** Apaga um projeto; as memórias dele ficam sem projeto. */
+    /** Apaga um projeto; as memórias e as conversas dele ficam sem projeto. */
     projectDelete: id => inTauri ? call("project_delete", { id }) : demoMemoryOp(() => {
       demoMemory.projects = demoMemory.projects.filter(p => p.id !== id);
       demoMemory.memories.forEach(m => { if (m.projectId === id) m.projectId = null; });
+      demoConversations.forEach(c => { if (c.projectId === id) c.projectId = null; });
     }),
     /** Perfil, ordenado pela chave. */
     profileGet: async () => inTauri ? call("profile_get") : copy(demoMemory.profile).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),

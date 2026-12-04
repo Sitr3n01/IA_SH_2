@@ -1,7 +1,8 @@
 "use strict";
 /*
- * Conversas guardadas: "Recentes" na barra lateral, abrir uma conversa, renomear, apagar e o
- * envio que cria uma conversa nova. Os projetos ficam em projetos.js.
+ * Conversas guardadas: "Recentes" na barra lateral, abrir uma conversa, renomear, mover para um
+ * projeto, apagar e o envio que cria uma conversa nova. Os projetos ficam em projetos.js, que
+ * escuta o evento "ia:conversations" para atualizar a lista do projeto aberto.
  * O histórico mora no backend (conversas.db, só texto). Aqui só se lista, se abre e se mostra.
  * Todo texto entra no DOM por textContent (a CSP não deixa HTML montado por texto, atributo
  * style nem handler inline).
@@ -13,7 +14,9 @@
   const LIST_LIMIT = 100;
   let conversations = [];   // ConversationSummary (as otimistas levam pending: true)
   let menuTarget = null;    // id da conversa do menu aberto
-  let editing = null;       // { id, kind: "rename" | "delete", busy } enquanto uma linha está em edição
+  let editing = null;       // { id, kind: "rename" | "move" | "delete", busy } enquanto uma linha está em edição
+  const changed = () => document.dispatchEvent(new CustomEvent("ia:conversations"));
+  const projects = () => (window.MemoryKit && window.MemoryKit.state.data.projects) || [];
 
   function h(tag, attrs, ...children) {
     const el = document.createElement(tag);
@@ -80,10 +83,14 @@
   /** Envio dos compositores: no início cria uma conversa nova; numa conversa, continua a dela. */
   window.sendFromComposer = function sendFromComposer(text) {
     let route = activeRoute;
+    let projectId = null;
     if (route === "inicio") {
       const now = Date.now();
+      // aberto por "Nova conversa" num projeto: a conversa nasce nele
+      const project = window.ProjectHome && window.ProjectHome.current();
+      projectId = project ? project.id : null;
       const summary = { id: Api.newConversationId(), title: titleFromText(text), mode: mode === "Agente" ? "agent" : "chat",
-        engine: null, model: null, createdAt: now, updatedAt: now, pending: true };
+        engine: null, model: null, projectId, createdAt: now, updatedAt: now, pending: true };
       route = register(summary, { loaded: true });
       threadCache.set(route, []);
       conversations.unshift(summary); render();
@@ -98,7 +105,7 @@
     if (mountedRoute === route) placeNodes(info.view, [user, reply]);
     else threadCache.set(route, [...(threadCache.get(route) || []), user, reply]);
     navigate(route);
-    startRun({ mode: info.mode, route, conversationId: info.conversationId, text, target: reply.querySelector("p") });
+    startRun({ mode: info.mode, route, conversationId: info.conversationId, text, target: reply.querySelector("p"), projectId });
     return true;
   };
 
@@ -109,7 +116,10 @@
     markCurrentRoute();
   }
   function row(conversation) {
-    if (editing && editing.id === conversation.id) return editing.kind === "rename" ? renameRow(conversation) : confirmRow(conversation);
+    if (editing && editing.id === conversation.id) {
+      if (editing.kind === "rename") return renameRow(conversation);
+      return editing.kind === "move" ? moveRow(conversation) : confirmRow(conversation);
+    }
     const route = routeOf(conversation.id);
     const link = h("a", { class: "pg-nav__item", href: "#" + route, "data-chat-route": route, title: conversation.title },
       conversation.mode === "agent" && icon("#i-agent"), h("span", { class: "pg-nav__text", text: conversation.title }));
@@ -128,6 +138,8 @@
     if (menu.matches(":popover-open") && menuInvokers.get(menu.id) === trigger) { menu.hidePopover(); trigger.focus(); return; }
     menuTarget = id;
     menuInvokers.set(menu.id, trigger);
+    // sem projetos, não há para onde mover
+    menu.querySelector('[data-conversation-action="move"]').hidden = !projects().length;
     menu.dataset.align = "end";
     if (!menu.matches(":popover-open")) menu.showPopover({ source: trigger });
     positionMenu(menu, trigger);
@@ -143,6 +155,7 @@
     editing = { id, kind: button.dataset.conversationAction, busy: false };
     render();
     if (editing.kind === "rename") { const input = recent.querySelector(".conv-rename__input"); input.focus(); input.select(); }
+    else if (editing.kind === "move") recent.querySelector(".conv-move__select").focus();
     else focusRow(id, "[data-conversation-cancel]");
   }));
   function stopEditing(id, focusSelector) {
@@ -174,7 +187,36 @@
       const route = routeOf(conversation.id);
       if (routes[route]) register(conversation);
       stopEditing(conversation.id, "a");
+      changed();
     }).catch(error => { if (editing) editing.busy = false; failure(error); });
+  }
+
+  /* Mover para um projeto (ou tirar dele), na própria linha */
+  function moveRow(conversation) {
+    const select = h("select", { class: "settings-input conv-move__select", "aria-label": "Projeto da conversa" },
+      h("option", { value: "", text: "Sem projeto" }),
+      projects().map(p => h("option", { value: String(p.id), text: p.name })));
+    select.value = conversation.projectId == null ? "" : String(conversation.projectId);
+    const cancel = h("button", { type: "button", class: "pg-btn", "data-conversation-cancel": true, text: "Cancelar" });
+    const confirm = h("button", { type: "submit", class: "pg-btn pg-btn--filled", text: "Mover" });
+    const form = h("form", { class: "conv-confirm conv-move", "data-conversation": conversation.id, "aria-label": "Mover a conversa para um projeto", novalidate: true },
+      select, cancel, confirm);
+    form.addEventListener("submit", event => { event.preventDefault(); commitMove(conversation, select.value, confirm); });
+    cancel.addEventListener("click", () => stopEditing(conversation.id, "a"));
+    form.addEventListener("keydown", event => { if (event.key === "Escape") { event.stopPropagation(); stopEditing(conversation.id, "a"); } });
+    return form;
+  }
+  function commitMove(conversation, value, button) {
+    const projectId = value === "" ? null : Number(value);
+    if (projectId === (conversation.projectId == null ? null : conversation.projectId)) { stopEditing(conversation.id, "a"); return; }
+    editing.busy = true; button.disabled = true;
+    Api.conversationMove(conversation.id, projectId).then(saved => {
+      conversation.projectId = saved.projectId;
+      stopEditing(conversation.id, "a");
+      const project = projects().find(p => p.id === saved.projectId);
+      toast(project ? `Conversa movida para ${project.name}.` : "Conversa tirada do projeto.");
+      changed();
+    }).catch(error => { if (editing) editing.busy = false; button.disabled = false; failure(error); });
   }
 
   /* Apagar, com confirmação na própria linha */
@@ -199,6 +241,7 @@
       forgetThread(route);
       render();
       toast("Conversa apagada.");
+      changed();
     }).catch(error => { button.disabled = false; failure(error); });
   }
 
@@ -210,6 +253,7 @@
       conversations = [...kept, ...list];
       list.forEach(summary => register(summary));
       if (!editing) render();
+      changed();
       // Aberto já no endereço de uma conversa (a janela recarregou): a rota só existe agora. Sem isso,
       // a tela fica no início e clicar nessa conversa não faz nada, porque o endereço não muda.
       const wanted = location.hash.slice(1);

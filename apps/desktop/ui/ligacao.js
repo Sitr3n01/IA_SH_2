@@ -138,7 +138,8 @@ function stopRun() { if (activeRun) Api.chatCancel(activeRun.id).catch(failure);
 document.querySelectorAll(".pg-composer__stop").forEach(button => button.addEventListener("click", stopRun));
 
 /* O histórico das conversas fica no backend (conversas.db): a interface só manda a mensagem nova. */
-function startRun({ mode, route, conversationId, text, target }) {
+/* projectId: o projeto em que a conversa nasce (só na primeira mensagem). */
+function startRun({ mode, route, conversationId, text, target, projectId = null }) {
   const model = selectedModel();
   const run = { id: Api.newRunId(), target, fresh: true, mode, route, conversationId, text, answer: "", reasoning: null };
   if (!model) {
@@ -152,7 +153,7 @@ function startRun({ mode, route, conversationId, text, target }) {
     document.querySelector("#permission-section").hidden = true;
   }
   const req = {
-    runId: run.id, mode, conversationId, text, effort, model: model.id,
+    runId: run.id, mode, conversationId, text, effort, model: model.id, projectId,
     engine: mode === "agent" ? (engineIds[document.querySelector("#engine-select").value] || "opencode") : null,
     history: []
   };

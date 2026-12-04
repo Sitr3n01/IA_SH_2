@@ -208,6 +208,20 @@ Pedido do dono: a bandeja do servidor (`cia-tray`) redesenhada no jeito do app, 
 
 ![Bandeja no tema escuro](evidencias/bandeja-escuro.jpg)
 
+## Refino: conversas nos projetos e fechar para a bandeja (03/12/2026)
+
+Decisões do dono em 03/12.
+- **Conversas nos projetos:** a página do projeto ganhou a seção "Conversas", acima das memórias, com as conversas dele em linhas no jeito da barra lateral (o ícone de agente só nas de agente, e o "hoje", "ontem" ou a data à direita).
+  - **Nova conversa** no projeto abre o início com o título "Nova conversa em <projeto>", e a conversa nasce nele. "Novo" (e Ctrl+K) continua sendo uma conversa sem projeto.
+  - **Mover para projeto**, no menu da conversa na barra lateral, troca a linha por uma escolha de projeto (ou "Sem projeto"), com Cancelar e Mover, como o renomear e o apagar. Sem projetos, o item some.
+  - **Apagar o projeto** deixa as conversas dele sem projeto, como as memórias. "Recentes" continua com todas as conversas.
+  - **O projeto não entra no prompt:** um agente só lê a memória (inclusive a descrição do projeto) com a concessão do dono.
+- **Fechar a janela** pelo X ou Alt+F4 só a esconde: o app fica na bandeja, com as conversas e as sessões de agente. "Sair", no clique direito do ícone, encerra. Abrir o app de novo traz a janela de volta, em vez de criar uma segunda instância.
+
+![Página do projeto com as conversas dele](evidencias/projetos-conversas.jpg)
+
+![Mover uma conversa para um projeto, na própria linha](evidencias/conversa-mover-projeto.png)
+
 ## Evidências
 
 Versão atual:
