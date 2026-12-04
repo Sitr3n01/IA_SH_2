@@ -48,8 +48,9 @@ const STEPS: [&str; 8] = [
     "memoria-negar",
     "agente-cancelar",
 ];
-/// O modelo de agente que já tem `function_calling` no manifest.
-const AGENT_MODEL: &str = "qwen38-27b-agent-128k";
+/// O modelo de agente que já tem `function_calling` no manifest. O Qwen 3.8 saiu em 03/12;
+/// o Gemma 4 12B QAT passou nos passos de agente da Fase A.
+const AGENT_MODEL: &str = "gemma4-12b-qat-ud-q4xl-256k";
 /// O que o agente procura na memória (falso: só existe no banco temporário do teste).
 const SECRET: &str = "BOLO-7Q4-LIMAO";
 /// A agulha do chat longo, no começo do texto.

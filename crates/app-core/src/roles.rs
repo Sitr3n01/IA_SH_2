@@ -203,8 +203,11 @@ mod tests {
             ("gpt-oss-20b", Role::Both),
             ("gemma4-12b-qat-256k", Role::Both),
             ("gemma4-12b-coding-monkey-q4km", Role::Agent),
-            ("gemma4-26b-a4b-128k", Role::Agent),
-            ("qwen36-35b-a3b-huge-256k", Role::Both),
+            ("qwen4-35b-a3b-iq3xxs-512k", Role::Both),
+            ("qwen4-35b-a3b-iq1m-512k", Role::Both),
+            // os modelos que saíram em 03/12 ficam sem regra: só chat
+            ("gemma4-26b-a4b-128k", Role::Chat),
+            ("qwen36-35b-a3b-huge-256k", Role::Chat),
             ("grug-12b", Role::Chat),
             ("modelo-novo-sem-regra", Role::Chat),
         ] {
@@ -217,7 +220,8 @@ mod tests {
         let c = shipped();
         for id in [
             "gptoss-20b-uncensored-128k",
-            "qwen36-35b-hauhaucs-aggressive",
+            "qwen4-35b-hauhaucs-aggressive",
+            "qwen4-35b-a3b-uncensored",
             "gemma4-12b-qat-uncensored",
             "gemma4-12b-coding-monkey-uncensored",
         ] {
@@ -227,7 +231,7 @@ mod tests {
         for broad in [
             "gptoss",
             "gpt-oss",
-            "qwen36",
+            "qwen4",
             "coding-monkey",
             "gemma4-12b-qat",
         ] {

@@ -6,12 +6,13 @@
 #
 # Para mudar, copie este arquivo para %APPDATA%\IA_SH_2\modelos.toml e edite lá: se a cópia
 # existir, ela substitui este arquivo por inteiro.
-# Classificação do dono em 2026-11-28.
+# Classificação do dono em 2026-11-28; em 2026-12-03 saíram os Qwen 3.x, o Inkling e o Gemma 26B,
+# e entrou o Qwen 4 35B-A3B.
 
 [[rule]]
 pattern = "hauhaucs"
 role = "chat"
-note = "sem censura: só chat"
+note = "sem censura: só chat (proteção para variantes futuras)"
 
 [[rule]]
 pattern = "uncensored"
@@ -28,32 +29,9 @@ pattern = "gpt-oss"
 role = "both"
 
 [[rule]]
-pattern = "swift"
+pattern = "qwen4"
 role = "both"
-
-[[rule]]
-pattern = "byteshape"
-role = "both"
-
-[[rule]]
-pattern = "qwen36"
-role = "both"
-
-[[rule]]
-pattern = "qwen38-27b-deep"
-role = "both"
-
-[[rule]]
-pattern = "qwen38-27b-agent"
-role = "both"
-
-[[rule]]
-pattern = "gemma-4-26b"
-role = "agent"
-
-[[rule]]
-pattern = "gemma4-26b"
-role = "agent"
+note = "Qwen 4 35B-A3B (UD-IQ3_XXS e UD-IQ1_M), em qualificação"
 
 [[rule]]
 pattern = "coding-monkey"
@@ -67,8 +45,3 @@ role = "chat"
 [[rule]]
 pattern = "gemma4-12b-qat"
 role = "both"
-
-[[rule]]
-pattern = "inkling"
-role = "chat"
-note = "pendente de avaliação; o dono pode editar"

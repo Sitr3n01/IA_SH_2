@@ -498,10 +498,10 @@ async fn a_broken_user_catalog_warns_and_falls_back_to_the_shipped_one() {
     );
     // o catálogo que acompanha o app classifica pelos ids do dono
     let roles = &again.inner().roles;
-    assert!(roles.role_of("qwen36-35b").allows_agent());
-    assert!(!roles.role_of("qwen36-hauhaucs").allows_agent());
+    assert!(roles.role_of("qwen4-35b").allows_agent());
+    assert!(!roles.role_of("qwen4-hauhaucs").allows_agent());
     assert!(!roles.role_of("id-desconhecido").allows_agent());
-    assert!(!roles.role_of("gemma4-26b-x").allows_chat());
+    assert!(!roles.role_of("gemma4-12b-coding-monkey-x").allows_chat());
 }
 
 #[tokio::test]
