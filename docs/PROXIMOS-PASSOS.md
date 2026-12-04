@@ -593,13 +593,26 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
     - `clippy` e `fmt` limpos;
     - a prévia conferida com a CSP do app, sem violações, com as capturas no `design/ahri/README.md`.
   - **Instável sob carga, de antes:** o `an_idle_agent_session_is_closed_and_the_next_turn_gets_the_history` falhou uma vez com a suíte inteira e passou sozinho e na rodada seguinte. O prazo de 600 ms pode vencer antes da conferência.
+  - **Depois do commit da fase 2 (04/12, com subagentes; commits locais):**
+    - **Instalação (3.2-9 e 3.2-10):** `scripts/atualizar.ps1` instala em `%LOCALAPPDATA%\Programs\IA_SH_2`, guarda a anterior e volta (`-Voltar`); `-Ferramentas` leva os adaptadores para `%APPDATA%\IA_SH_2\tools`. O instalador NSIS está preparado (`scripts/instalador.ps1`) e espera o OK para baixar o `tauri-cli` e o NSIS. Versão 1.0.0-rc.1, `CHANGELOG.md`, `docs/INSTALACAO.md` e `docs/GUIA.md`.
+    - **Catálogo de modelos do Codex (A24.3):** o engines grava o catálogo na casa isolada, e o aviso "Model metadata … not found" sumiu.
+    - **Qwen 4 no app (3.2-12), contra o mock:**
+      - testes com o bloco `cia` que o edge publica (`tests_qwen4.rs`);
+      - três correções na interface: o anel segue o degrau escolhido, o rótulo "1M" e "Desligado" no esforço.
+    - **"Não cabe agora" no agente:**
+      - o Codex (a linha `unexpected status`) e o Claude (`API Error: 400`) viram a recusa com "Tentar com";
+      - no OpenCode, que não mostra o erro, só a parada de 90 s confirmada pelo status do edge (`tests_refusal.rs`).
+    - **Noite da fase 3 pronta:** `docs/NOITE-FASE3.md` e `scripts/noite-fase3.ps1`, que só roda com `-Iniciar`. O `tests_live.rs` ganhou os passos `chat-recusa` e `agente-projeto`.
 - **Ficou:**
-  - **Catálogo de modelos do Codex (A24.3):** vai para a fase 3, porque precisa do Codex e de um modelo reais.
+  - **Confirmar com o servidor real, na noite da fase 3:**
+    - o Qwen 4 com o raciocínio qualificado (hoje o manifest o publica desligado);
+    - o texto real das recusas no Claude e no OpenCode;
+    - o pedido de título que o Codex manda com um modelo dele (`gpt-5.6-luna`): conferir que o edge só o recusa, sem efeito colateral.
+  - **`apply_patch` como ferramenta no Codex:** o Codex 0.172 só o manda como ferramenta `custom` (freeform), que o edge recusa. Isso pede o edge aceitar ou traduzir esse tipo (backlog do servidor).
   - **Leitura com progresso exato** ("120 mil de 470 mil"): pede o edge expor o andamento da leitura do prompt (card S13 do servidor).
-  - **"Não cabe agora" no agente:** os motores falam com o edge direto, e a recusa chega como o erro do motor. Só o chat oferece "Tentar com".
   - **Conferir no Windows real** (ação do dono): o seletor de pastas, a chave `Run`, a bandeja antiga desabilitada e o servidor subindo junto.
-  - **Instalador:** o `tauri-cli` pede o OK do dono para o download.
-  - **Versão 1.0.0** e a **conferência no app Tauri real**.
+  - **Instalador NSIS:** pede o OK do dono para baixar o `tauri-cli` (crates.io) e o NSIS.
+  - **Versão 1.0.0** (sai do rc depois da fase 3) e a **conferência no app Tauri real**.
 - **Autorização:** não, para o código. O download do `tauri-cli` e o teste no app real pedem o OK do dono. Abrir o app real agora sobe o servidor (opção padrão), por isso um agente não o abre.
 
 ## Decisões que esperam o dono

@@ -291,6 +291,15 @@ Decisões do dono em 04/12, aprovadas numa prévia antes de entrar no app. Elas 
 
 !["Não cabe agora" na resposta](evidencias/nao-cabe-agora.jpg)
 
+## Refino: o Qwen 4 nos menus e no anel (04/12/2026)
+
+- **Contexto:** o automático diz até onde sobe ("Automático (até 512k)"), e o 1M aparece como experimental. Os rótulos de mil k viram "M" no menu, no anel, na bandeja e no botão da recusa ("Tentar com 1M").
+- **Anel de contexto:** segue o degrau escolhido. Com o 1M escolhido, a janela é de 1M, e não mais o teto automático. Uma escolha nova descarta a janela medida na rodada anterior.
+- **Esforço com o raciocínio desligado:** o menu mostra "Desligado", sem nível marcado. Escolher um nível liga o raciocínio de novo.
+- Conferido na prévia, sem erro no console.
+
+![Degraus do Qwen 4 no menu de contexto](evidencias/qwen4-degraus-de-contexto.jpg)
+
 ## Evidências
 
 Versão atual:

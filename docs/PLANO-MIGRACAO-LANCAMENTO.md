@@ -122,11 +122,13 @@ As marcas dizem o tamanho: **[P]** pequeno, **[M]** médio, **[G]** grande. "GPU
 - **Feitos depois (04/12, decisões 2, 6 e 7):**
   - o 3 (diagnóstico), o 5 e o 7c ("Não cabe agora") e o 7 (início com o Windows e o servidor junto);
   - também, a pedido do dono, os projetos na barra lateral e nas configurações, e o botão da pasta no modo agente.
+- **Feitos com subagentes (04/12, commits locais):** o 9 e o 10 (o `atualizar.ps1` funciona já; o NSIS espera o OK do download), o 12 contra o mock e a recusa no modo agente. A noite da fase 3 ficou pronta em `docs/NOITE-FASE3.md`.
 - **Faltam:**
   - conferir o 3, o 5 e o 7 no Windows real, uma ação do dono;
   - o 2 do 6 (o catálogo do Codex), que vai para a fase 3;
-  - o 8, o 9 e o 10;
-  - o 12, que só se confere com o Qwen 4 no servidor.
+  - o 8;
+  - o NSIS do 9, quando vier o OK para baixar o `tauri-cli` e o NSIS;
+  - o 12 com o Qwen 4 real, na fase 3.
 
 ### 3.3 Validação com GPU (depois das fases 1 e 2, com o "start")
 1. **Fase B do roteiro:** o teste ao vivo do app contra o servidor novo (degraus, subida, amostragem, esforço).
