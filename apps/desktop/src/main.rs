@@ -37,6 +37,11 @@ fn main() {
     let backend = build_backend();
     let on_exit = Arc::clone(&backend);
     tauri::Builder::default()
+        // Precisa ser o primeiro plugin. Abrir o app de novo (menu Iniciar, atalho) mostra a
+        // janela que está na bandeja, em vez de criar uma segunda instância.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::open_main(app, None);
+        }))
         // Só o comando `workdir_pick` usa o plugin; nenhuma permissão `dialog:*` é concedida à UI.
         .plugin(tauri_plugin_dialog::init())
         .manage(backend)
@@ -50,11 +55,21 @@ fn main() {
             tray::install(app)?;
             Ok(())
         })
-        // A janela da bandeja fica viva (oculta): fechar a principal ainda encerra o app.
+        // Fechar a janela principal só a esconde: o app continua na bandeja, com as conversas e
+        // as sessões de agente (decisão do dono, 03/12). "Sair", no menu do ícone, encerra.
         .on_window_event(|window, event| {
             use tauri::Manager;
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                window.app_handle().exit(0);
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // se ela for destruída mesmo assim, não sobra um app sem janela
+                tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
