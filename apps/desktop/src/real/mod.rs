@@ -35,6 +35,10 @@ mod tests_memory;
 #[cfg(test)]
 mod tests_profiles;
 #[cfg(test)]
+mod tests_qwen4;
+#[cfg(test)]
+mod tests_refusal;
+#[cfg(test)]
 mod tests_server;
 
 use std::collections::{HashMap, HashSet};
@@ -88,9 +92,11 @@ pub(crate) enum Finish {
 pub(crate) enum RunError {
     /// A mensagem para o usuário.
     Message(String),
-    /// O edge recusou o modelo por falta de memória agora: o texto dele e o degrau pedido.
+    /// O edge recusou o modelo por falta de memória agora: o texto dele, o modelo e o degrau
+    /// pedido.
     Capacity {
         message: String,
+        model: String,
         tier: Option<String>,
     },
 }
@@ -747,9 +753,7 @@ impl Backend for RealBackend {
         let watch = status::Watch::start(Arc::clone(inner), Arc::clone(&sink), seen);
         let outcome = match req.mode {
             RunMode::Chat => chat::run(inner, &req, &prior, &tapped, &cancel).await,
-            RunMode::Agent => agent::run(inner, &req, &prior, &tapped, &cancel)
-                .await
-                .map_err(RunError::from),
+            RunMode::Agent => agent::run(inner, &req, &prior, &tapped, &cancel, &reply).await,
         };
         watch.stop().await;
         // O Codex devolve um erro do edge como se fosse a resposta: o turno vira erro, a
@@ -793,8 +797,12 @@ impl Backend for RealBackend {
                     refusal: None,
                 },
             ),
-            Err(RunError::Capacity { message, tier }) => {
-                let refusal = inner.refusal(&req.model, tier.as_deref()).await;
+            Err(RunError::Capacity {
+                message,
+                model,
+                tier,
+            }) => {
+                let refusal = inner.refusal(&model, tier.as_deref()).await;
                 emit(
                     &sink,
                     ChatEvent::Error {

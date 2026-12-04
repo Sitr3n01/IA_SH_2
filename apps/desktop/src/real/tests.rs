@@ -1174,6 +1174,8 @@ pub(super) fn model_requests(mock: &MockServer) -> Vec<mock_llm::Recorded> {
                 !r.path.ends_with("count_tokens") && !mock_llm::tools_of(w, &r.body).is_empty()
             })
         })
+        // Com o catálogo de modelos o Codex manda o pedido do título com as ferramentas também.
+        .filter(|r| !r.body.to_string().contains("generate a very short title"))
         .collect()
 }
 

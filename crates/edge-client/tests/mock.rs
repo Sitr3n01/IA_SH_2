@@ -579,3 +579,94 @@ async fn mock_sem_configuracao_nao_muda() {
     assert!(st.models.is_empty() && st.raw.get("models").is_none());
     assert!(st.raw["gate"].get("reloading").is_none());
 }
+
+#[tokio::test]
+async fn o_qwen4_do_mock_chega_ao_cliente_como_o_edge_o_publica() {
+    let s = server().await;
+    s.set_models(vec![MockModel {
+        id: mock_llm::QWEN4_ID.into(),
+        context_length: Some(mock_llm::QWEN4_CEILING_TOKENS),
+    }]);
+    s.set_model_cia(mock_llm::QWEN4_ID, Some(mock_llm::qwen4_cia(true)));
+    s.set_model_capabilities(mock_llm::QWEN4_ID, Some(mock_llm::qwen4_capabilities(true)));
+    let models = client(&s).list_models().await.unwrap();
+    let qwen = &models[0];
+    assert_eq!(qwen.context_length, Some(524_288));
+    assert!(qwen.capabilities.reasoning && !qwen.capabilities.function_calling);
+    let cia = qwen.cia.as_ref().unwrap();
+    assert_eq!(cia.context.auto_ceiling.as_deref(), Some("512k"));
+    let names: Vec<_> = cia.context.tiers.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["32k", "128k", "256k", "512k", "1024k"]);
+    let last = cia.context.tiers.last().unwrap();
+    assert_eq!(
+        (last.tokens, last.experimental, last.admissible),
+        (1_048_576, true, false)
+    );
+    assert_eq!(cia.context.tiers[3].compact_threshold_tokens, 450_560);
+    assert_eq!(cia.reasoning.effort_levels, ["low", "high", "xhigh"]);
+    let agent = cia.modes.agent.as_ref().unwrap();
+    assert_eq!(agent.effort.default.as_deref(), Some("high"));
+    assert_eq!(agent.effort.experimental, ["xhigh"]);
+
+    // sem a qualificação o edge publica o raciocínio desligado e sem níveis
+    s.set_model_cia(mock_llm::QWEN4_ID, Some(mock_llm::qwen4_cia(false)));
+    let models = client(&s).list_models().await.unwrap();
+    let cia = models[0].cia.as_ref().unwrap();
+    assert!(!cia.reasoning.qualified && cia.reasoning.effort_levels.is_empty());
+    assert_eq!(
+        cia.modes.chat.as_ref().unwrap().thinking.as_deref(),
+        Some("off")
+    );
+}
+
+#[tokio::test]
+async fn a_recusa_por_memoria_so_chega_as_rotas_dos_motores_quando_pedido() {
+    let s = server().await;
+    s.set_capacity_refusal(Some(mock_llm::CapacityRefusal {
+        model: "mock-agent".into(),
+        message: "sem VRAM (mock)".into(),
+        fits: Some("32k".into()),
+    }));
+    let http = reqwest::Client::new();
+    let responses = serde_json::json!({ "model": "mock-agent", "input": "oi", "stream": false });
+    let messages = serde_json::json!({ "model": "mock-agent", "max_tokens": 16,
+        "messages": [{ "role": "user", "content": "oi" }] });
+    let post = |path: &'static str, body: &serde_json::Value, context: Option<&'static str>| {
+        let mut request = http.post(format!("{}{path}", s.root_url())).json(body);
+        if let Some(tier) = context {
+            request = request.header("x-cia-context", tier);
+        }
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, response.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+    // o padrão de antes: só o chat recusa
+    assert_eq!(post("/v1/responses", &responses, None).await.0, 200);
+    assert_eq!(post("/v1/messages", &messages, None).await.0, 200);
+
+    s.set_capacity_refusal_all_routes(true);
+    // a rota OpenAI: 503 com o `code`
+    let (status, body) = post("/v1/responses", &responses, None).await;
+    assert_eq!(status, 503);
+    assert_eq!(body["error"]["code"], "insufficient_capacity");
+    assert_eq!(body["error"]["message"], "sem VRAM (mock)");
+    // a Anthropic: 400 sem `code` (o Claude repete um 5xx dez vezes)
+    let (status, body) = post("/v1/messages", &messages, None).await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        body,
+        serde_json::json!({ "type": "error", "error": {
+            "type": "invalid_request_error", "message": "sem VRAM (mock)" } })
+    );
+    // no degrau que cabe, passa
+    assert_eq!(post("/v1/responses", &responses, Some("32k")).await.0, 200);
+    assert_eq!(post("/v1/messages", &messages, Some("32k")).await.0, 200);
+
+    // um prompt de contexto longo (3 MiB) não bate no limite padrão do corpo
+    s.set_capacity_refusal(None);
+    let big = serde_json::json!({ "model": "mock-agent", "stream": false,
+        "messages": [{ "role": "user", "content": "a".repeat(3 * 1024 * 1024) }] });
+    assert_eq!(post("/v1/chat/completions", &big, None).await.0, 200);
+}

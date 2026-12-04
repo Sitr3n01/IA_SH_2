@@ -642,7 +642,12 @@ mod tests {
             assert_eq!(ContextChoice::parse(bad), None, "{bad}");
         }
         assert_eq!(tier_name(131072), "128k");
+        assert_eq!(tier_name(524_288), "512k");
         assert_eq!(tier_name(1_048_576), "1024k");
+        assert_eq!(
+            ContextChoice::parse("1024K"),
+            Some(ContextChoice::Tier("1024k".into()))
+        );
     }
 
     #[test]

@@ -207,6 +207,7 @@ pub(super) async fn run(
                 Some(Err(EdgeError::Capacity { message })) => {
                     return Err(RunError::Capacity {
                         message,
+                        model: req.model.clone(),
                         tier: profile.tier.clone(),
                     });
                 }
@@ -265,6 +266,63 @@ mod tests {
     fn the_budget_is_85_percent_of_the_window_minus_the_output() {
         assert_eq!(prompt_budget(32768, 8192), 20889);
         assert_eq!(prompt_budget(1000, 1024), 0);
+    }
+
+    /// Uma conversa longa: `n` falas de 6 000 caracteres (~2 004 tokens estimados), começando e
+    /// terminando em pontas diferentes (usuário, assistente, usuário…).
+    fn long_history(n: usize) -> Vec<HistoryMessage> {
+        let body = "x".repeat(6000);
+        (0..n)
+            .map(|i| {
+                msg(
+                    if i % 2 == 0 {
+                        HistoryRole::User
+                    } else {
+                        HistoryRole::Assistant
+                    },
+                    &body,
+                )
+            })
+            .collect()
+    }
+
+    /// O Qwen 4: janelas de 512k e 1M (com saída de 16384) cabem em `u32` e cortam o histórico
+    /// pela conta de sempre.
+    #[test]
+    fn the_budget_and_the_cut_hold_for_512k_and_1m_windows() {
+        assert_eq!(prompt_budget(524_288, 16_384), 431_718);
+        assert_eq!(prompt_budget(1_048_576, 16_384), 877_363);
+        assert!(
+            prompt_budget(u32::MAX, 0) > 3_000_000_000,
+            "sem estouro de u32"
+        );
+
+        let history = long_history(600); // ~1,2 milhão de tokens
+        // a mensagem nova custa 5 tokens; cada fala, 2 004
+        let at_512k = fit_history(&history, "agora", Some(prompt_budget(524_288, 16_384)));
+        // 215 falas cabem (índices 385 a 599); a primeira é do assistente e sai
+        assert_eq!(at_512k.len(), 214 + 1);
+        let at_1m = fit_history(&history, "agora", Some(prompt_budget(1_048_576, 16_384)));
+        assert_eq!(at_1m.len(), 436 + 1);
+        for kept in [&at_512k, &at_1m] {
+            assert_eq!(kept.first().unwrap().role, "user");
+            assert_eq!(kept.last().unwrap().content, "agora");
+        }
+        // o 1M mantém o que o 512k já cortou
+        assert!(at_1m.len() > at_512k.len());
+    }
+
+    #[test]
+    fn an_overflow_at_512k_and_1m_trims_in_the_servers_proportion() {
+        let history = long_history(600);
+        let sent = fit_history(&history, "agora", None);
+        for (n_prompt, n_ctx) in [(700_000, 524_288), (1_200_000, 1_048_576)] {
+            let shorter = trim_for_overflow(&history, "agora", &sent, (n_prompt, n_ctx), 16_384);
+            assert!(shorter.len() < sent.len(), "{n_ctx}");
+            assert!(shorter.len() > 1, "{n_ctx}");
+            assert_eq!(shorter.last().unwrap().content, "agora");
+            assert_eq!(shorter.first().unwrap().role, "user");
+        }
     }
 
     #[test]

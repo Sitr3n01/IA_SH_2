@@ -218,7 +218,7 @@ function showRefusal(run, event) {
   const actions = document.createElement("div"); actions.className = "refusal__actions";
   if (event.refusal.fits) {
     const retry = document.createElement("button"); retry.type = "button"; retry.className = "pg-btn pg-btn--filled";
-    retry.textContent = "Tentar com " + event.refusal.fits;
+    retry.textContent = "Tentar com " + tierDisplay(event.refusal.fits);
     retry.addEventListener("click", () => {
       if (activeRun) { toast("Espere a resposta terminar ou toque em Parar."); return; }
       text.remove(); actions.remove(); message.classList.remove("pg-msg--refusal");

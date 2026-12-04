@@ -15,14 +15,29 @@ let profileEditorMode = "chat";
 const modeKey = () => (inAgentMode() ? "agent" : "chat");
 const experimentalOn = () => document.querySelector("#experimental-effort").checked;
 const profileModels = () => (typeof allModels === "undefined" ? [] : allModels).filter(model => model.profile);
-const tierLabel = (profile, name) => ((profile.tiers.find(tier => tier.name === name) || {}).label) || name;
+const tierLabel = (profile, name) => ((profile.tiers.find(tier => tier.name === name) || {}).label) || tierDisplay(name);
+
+/* Rótulo de um degrau fora do perfil (um evento, uma recusa): "1024k" vira "1M"; 512k fica como está. */
+function tierDisplay(name) {
+  const match = /^(\d+)k$/.exec(String(name || ""));
+  const size = match ? Number(match[1]) : 0;
+  return size >= 1024 && size % 1024 === 0 ? size / 1024 + "M" : name;
+}
+
+/* O degrau que vale para o modelo no modo atual: o escolhido ou, no automático, o teto. */
+function activeTier(model) {
+  const { profile } = model;
+  const mine = (prefsByModel.get(model.id) || {})[modeKey()] || {};
+  const named = name => profile.tiers.find(tier => tier.name === name);
+  return (mine.context && mine.context !== "auto" && named(mine.context)) || named(profile.autoCeiling) || profile.tiers[0] || null;
+}
 
 function ensurePrefs(model) {
   if (prefsByModel.has(model.id)) return prefsByModel.get(model.id);
   if (!prefsLoading.has(model.id)) {
     prefsLoading.add(model.id);
     Api.modelPrefsGet(model.id).then(prefs => { prefsByModel.set(model.id, prefs); }).catch(() => {})
-      .finally(() => { prefsLoading.delete(model.id); syncEnvironment(); });
+      .finally(() => { prefsLoading.delete(model.id); syncEnvironment(); document.dispatchEvent(new CustomEvent("ia:prefs", { detail: { saved: false } })); });
   }
   return null;
 }
@@ -33,6 +48,7 @@ function savePref(model, key, patch) {
   const current = (prefsByModel.get(model.id) || {})[key] || {};
   return Api.modelPrefsSave(model.id, key, { ...current, ...patch }).then(result => {
     prefsByModel.set(model.id, result.prefs); warn(result.warnings); syncEnvironment();
+    document.dispatchEvent(new CustomEvent("ia:prefs", { detail: { saved: true } }));
   }).catch(failure);
 }
 
@@ -119,15 +135,17 @@ function renderEffortMenu(model, prefs, key) {
     return;
   }
   const mine = (prefs && prefs[key]) || {};
-  const current = mine.effort || card.effort.default;
+  const on = (mine.thinking || card.thinking) === "on";
+  // com o raciocínio desligado o esforço não vai ao servidor: nenhum nível vale
+  const current = on ? mine.effort || card.effort.default : null;
   const items = effortChoices(card).map(level => menuOption({
     label: effortLabels[level.id] || level.id, checked: current === level.id,
     hint: level.id === card.effort.default ? "Padrão" : effortHints[level.id] || null,
     tag: level.experimental ? "experimental" : null, warning: level.experimental ? experimentalWarning : null,
-    onPick: () => { savePref(model, key, { effort: level.id }); closeComposerMenu("#effort-menu", "#model-effort"); }
+    // escolher um nível com o raciocínio desligado o liga de novo
+    onPick: () => { savePref(model, key, on ? { effort: level.id } : { effort: level.id, thinking: "on" }); closeComposerMenu("#effort-menu", "#model-effort"); }
   }));
   if (profile.thinkingToggle) {
-    const on = (mine.thinking || card.thinking) === "on";
     const toggle = menuOption({
       label: "Raciocínio: " + (on ? "ligado" : "desligado"), checked: false,
       hint: on ? "Toque para desligar." : "Toque para ligar.",
@@ -137,7 +155,7 @@ function renderEffortMenu(model, prefs, key) {
     items.push(toggle);
   }
   list.replaceChildren(...items);
-  setValue(effortLabels[current] || current);
+  setValue(current === null ? "Desligado" : effortLabels[current] || current);
 }
 
 function refreshComposerMenus() {
@@ -221,6 +239,7 @@ function collectPrefs() {
 function showEditorResult(sent, result) {
   prefsByModel.set(editorModel().id, result.prefs);
   fillEditor(); refreshComposerMenus();
+  document.dispatchEvent(new CustomEvent("ia:prefs", { detail: { saved: true } }));
   const got = result.prefs[profileEditorMode] || {};
   samplingKeys.forEach(name => { if (sent[name] != null && got[name] == null) pf(name).setAttribute("aria-invalid", "true"); });
   pf("status").textContent = result.warnings && result.warnings.length ? result.warnings.join(" ") : "Salvo.";
@@ -266,4 +285,3 @@ function noteReloading(reloading) {
   if (next === reloadingTier) return;
   reloadingTier = next; showGrowing();
 }
-function tierDisplay(name) { return name === "1024k" ? "1M" : name; }

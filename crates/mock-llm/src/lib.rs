@@ -189,6 +189,8 @@ pub async fn start(config: MockConfig) -> anyhow::Result<MockServer> {
         .route("/api/v1/inference", get(edge_inference))
         .route("/api/snapshot", get(monitor_snapshot))
         .fallback(unknown)
+        // O padrão do axum (2 MiB) recusa um prompt de contexto longo: 1M tokens passam de 3 MiB.
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(shared);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -265,9 +267,13 @@ async fn models(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<V
             body: Value::Null,
             headers: header_pairs(&headers),
         });
-    let (configured, cias) = {
+    let (configured, cias, capabilities) = {
         let st = shared.control.state();
-        (st.models.clone(), st.model_cia.clone())
+        (
+            st.models.clone(),
+            st.model_cia.clone(),
+            st.model_capabilities.clone(),
+        )
     };
     if let Some(models) = configured {
         let data: Vec<Value> = models
@@ -281,6 +287,9 @@ async fn models(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<V
                 if let Some(cia) = cias.get(&m.id) {
                     entry["cia"] = cia.clone();
                 }
+                if let Some(c) = capabilities.get(&m.id) {
+                    entry["capabilities"] = c.clone();
+                }
                 entry
             })
             .collect();
@@ -290,6 +299,9 @@ async fn models(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<V
                             "type": "model", "display_name": "Mock Agent" });
     if let Some(cia) = cias.get(MODEL_ID) {
         entry["cia"] = cia.clone();
+    }
+    if let Some(c) = capabilities.get(MODEL_ID) {
+        entry["capabilities"] = c.clone();
     }
     Json(json!({ "object": "list", "data": [entry] }))
 }
@@ -363,6 +375,10 @@ struct ControlState {
     token_delay: std::time::Duration,
     rejection: Option<Rejection>,
     capacity_refusal: Option<CapacityRefusal>,
+    /// A recusa por memória vale também nas rotas Responses e Anthropic (os motores do agente).
+    capacity_refusal_all_routes: bool,
+    /// Bloco `capabilities` por id de modelo (aparece em `/v1/models`).
+    model_capabilities: std::collections::HashMap<String, Value>,
     busy: Option<MockBusy>,
     /// Bloco `cia` por id de modelo (aparece em `/v1/models`).
     model_cia: std::collections::HashMap<String, Value>,
@@ -456,6 +472,24 @@ impl MockServer {
         self.control.state().capacity_refusal = refusal;
     }
 
+    /// Estende a recusa por memória de [`set_capacity_refusal`](Self::set_capacity_refusal) às
+    /// rotas dos motores do agente, como o edge faz: `/v1/responses` responde o mesmo 503
+    /// `insufficient_capacity` e `/v1/messages` um 400 `invalid_request_error` sem `code` (o
+    /// Claude mostra o 400 na hora; um 5xx ele repetiria dez vezes). Desligado por padrão: a
+    /// recusa continua só em `/v1/chat/completions`.
+    pub fn set_capacity_refusal_all_routes(&self, on: bool) {
+        self.control.state().capacity_refusal_all_routes = on;
+    }
+
+    /// Define o bloco `capabilities` de um modelo em `/v1/models` (`None` remove).
+    pub fn set_model_capabilities(&self, model_id: &str, capabilities: Option<Value>) {
+        let mut st = self.control.state();
+        match capabilities {
+            Some(c) => st.model_capabilities.insert(model_id.to_owned(), c),
+            None => st.model_capabilities.remove(model_id),
+        };
+    }
+
     /// Define o estado ocupado do `/api/v1/status` (`None` = livre).
     pub fn set_busy(&self, busy: Option<MockBusy>) {
         self.control.state().busy = busy;
@@ -537,14 +571,27 @@ impl MockServer {
 
 /// O 503 da recusa por memória, no formato de erro do edge, salvo quando o pedido já veio no
 /// degrau que cabe.
-fn capacity_check(shared: &Shared, headers: &HeaderMap) -> Option<Response> {
-    let refusal = shared.control.state().capacity_refusal.clone()?;
+fn capacity_check(shared: &Shared, headers: &HeaderMap, wire: Wire) -> Option<Response> {
+    let (refusal, all_routes) = {
+        let st = shared.control.state();
+        (st.capacity_refusal.clone()?, st.capacity_refusal_all_routes)
+    };
+    if wire != Wire::Chat && !all_routes {
+        return None;
+    }
     let asked = headers.get("x-cia-context").and_then(|v| v.to_str().ok());
     if refusal.fits.is_some() && refusal.fits.as_deref() == asked {
         return None;
     }
-    Some(
-        (
+    Some(match wire {
+        // O Claude repete um 5xx dez vezes e mostra só "Solicitação falhou": o edge responde 400.
+        Wire::Anthropic => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "type": "error", "error": {
+                "type": "invalid_request_error", "message": refusal.message } })),
+        )
+            .into_response(),
+        Wire::Chat | Wire::Responses => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
                 json!({ "error": { "message": refusal.message, "type": "invalid_request_error",
@@ -552,7 +599,7 @@ fn capacity_check(shared: &Shared, headers: &HeaderMap) -> Option<Response> {
             ),
         )
             .into_response(),
-    )
+    })
 }
 
 fn rejection_response(r: Rejection) -> Response {
@@ -759,6 +806,73 @@ pub fn example_cia(tiers: &[(&str, u32)]) -> Value {
                        "effort_levels": ["low", "medium", "xhigh"] },
         "modes": { "chat": mode, "agent": mode }
     })
+}
+
+/// Id do Qwen 4 35B-A3B (IQ3_XXS) no manifesto do roster de 04/12.
+pub const QWEN4_ID: &str = "qwen4-35b-a3b-iq3xxs-512k";
+
+/// Janela do degrau de 512k e do experimental de 1024k, do Qwen 4.
+pub const QWEN4_CEILING_TOKENS: u32 = 524_288;
+pub const QWEN4_EXPERIMENTAL_TOKENS: u32 = 1_048_576;
+
+/// O bloco `cia` que o edge do roster de 04/12 publica para o Qwen 4 (`qwen4-35b-a3b-*`),
+/// derivado do manifesto (`config/models.yaml`, perfil de amostragem `qwen4`):
+/// - degraus `32k`, `128k`, `256k`, `512k` e `1024k` (o último experimental e, como ainda não foi
+///   medido, não admissível), com saída máxima de 16384 e a compactação de cada `placement`;
+/// - o teto automático é o `512k`, o maior degrau não experimental;
+/// - esforço `low`, `high` e `xhigh` (experimental), com `high` por padrão no agente e `low` no chat;
+/// - raciocínio e esforço no topo da requisição, moldados pelo edge.
+///
+/// `qualified` é `capabilities.reasoning` do manifesto: enquanto o Qwen 4 não passa nos contratos
+/// de raciocínio ele vale `false`, e o edge publica o raciocínio como desligado e sem níveis.
+pub fn qwen4_cia(qualified: bool) -> Value {
+    let tiers = [
+        ("32k", 32_768u32, 15_360u32, false),
+        ("128k", 131_072, 90_112, false),
+        ("256k", 262_144, 221_184, false),
+        ("512k", 524_288, 450_560, false),
+        ("1024k", 1_048_576, 917_504, true),
+    ];
+    let list: Vec<Value> = tiers
+        .iter()
+        .map(|(name, tokens, compact, experimental)| {
+            // um degrau experimental só é admissível depois de medido, e este ainda é estimado
+            json!({ "name": name, "tokens": tokens, "max_output_tokens": 16384,
+                    "compact_threshold_tokens": compact,
+                    "experimental": experimental, "admissible": !experimental })
+        })
+        .collect();
+    let mode = |default: &str| {
+        json!({
+            "thinking": if qualified { "on" } else { "off" },
+            "effort": { "default": default, "selectable": ["low", "high"],
+                        "experimental": ["xhigh"] },
+            "set": "thinking",
+            "sampling": { "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
+                          "presence_penalty": 0.0, "repeat_penalty": 1.0 },
+            "set_when_thinking_off": "instruct",
+            "sampling_when_thinking_off": { "temperature": 0.7, "top_p": 0.8, "top_k": 20,
+                                            "min_p": 0.0, "presence_penalty": 1.5,
+                                            "repeat_penalty": 1.0 },
+            "max_tokens": 16384
+        })
+    };
+    json!({
+        "v": 1, "weight_class": "light",
+        "context": { "default": "auto", "auto_ceiling": "512k", "tiers": list },
+        "reasoning": {
+            "qualified": qualified, "thinking_toggle": qualified,
+            "effort_levels": if qualified { json!(["low", "high", "xhigh"]) } else { json!([]) }
+        },
+        "modes": { "chat": mode("low"), "agent": mode("high") }
+    })
+}
+
+/// O `capabilities` do Qwen 4 em `/v1/models`: no manifesto de 04/12 só o chat e o streaming
+/// estão ligados; `reasoning` vira `true` quando o raciocínio passa nos contratos.
+pub fn qwen4_capabilities(reasoning: bool) -> Value {
+    json!({ "responses": false, "chat_completions": true, "streaming": true,
+            "function_calling": false, "structured_output": false, "reasoning": reasoning })
 }
 
 /// Estimativa de tokens do prompt: caracteres de `messages`, `system`, `instructions`, `input`
@@ -1234,7 +1348,7 @@ async fn chat(
     if let Some(r) = rejection {
         return rejection_response(r);
     }
-    if let Some(resp) = capacity_check(&shared, &headers) {
+    if let Some(resp) = capacity_check(&shared, &headers, Wire::Chat) {
         return resp;
     }
     if let Some(resp) = overflow_check(&shared, Wire::Chat, &body) {
@@ -1358,6 +1472,9 @@ async fn anthropic(
         Some(Wire::Anthropic),
         &body,
     );
+    if let Some(resp) = capacity_check(&shared, &headers, Wire::Anthropic) {
+        return resp;
+    }
     if let Some(resp) = overflow_check(&shared, Wire::Anthropic, &body) {
         return resp;
     }
@@ -1474,6 +1591,9 @@ async fn responses(
         Some(Wire::Responses),
         &body,
     );
+    if let Some(resp) = capacity_check(&shared, &headers, Wire::Responses) {
+        return resp;
+    }
     if let Some(resp) = overflow_check(&shared, Wire::Responses, &body) {
         return resp;
     }

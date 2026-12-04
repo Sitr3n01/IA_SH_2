@@ -93,7 +93,12 @@
   });
 
   /* ---- Veredicto e recursos (as regras do monitor) ---- */
-  const tierLabel = name => name === "1024k" ? "1M" : name;
+  // "1024k" vira "1M"; os outros degraus (512k) ficam como estão
+  const tierLabel = name => {
+    const match = /^(\d+)k$/.exec(String(name || ""));
+    const size = match ? Number(match[1]) : 0;
+    return size >= 1024 && size % 1024 === 0 ? size / 1024 + "M" : name;
+  };
   const nameOf = id => {
     if (!id) return "–";
     const model = snapshot && snapshot.models.find(m => m.id === id);

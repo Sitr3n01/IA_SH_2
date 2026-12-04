@@ -3,7 +3,7 @@
 //! [`crate::system::System`]; o servidor, do retrato do painel; as chaves, das credenciais do
 //! backend (sem nunca mostrar o valor).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use super::Inner;
@@ -36,13 +36,20 @@ fn item(id: &str, label: &str, ok: bool, detail: String, agent_only: bool) -> Di
 
 /// O comando que instala os adaptadores presos: o script do repositório, quando a pasta
 /// `.tools` mora nele.
+/// Fora do repositório (o app instalado procura em `%APPDATA%\IA_SH_2\tools`), o comando roda na
+/// pasta do repositório e instala onde o app procura.
 fn tools_command(tools_dir: &Path) -> String {
-    let script = tools_dir
+    match tools_dir
         .parent()
         .map(|repo| repo.join(r"scripts\instalar-ferramentas.ps1"))
         .filter(|s| s.is_file())
-        .unwrap_or_else(|| PathBuf::from(r".\scripts\instalar-ferramentas.ps1"));
-    format!("& \"{}\"", script.display())
+    {
+        Some(script) => format!("& \"{}\"", script.display()),
+        None => format!(
+            ".\\scripts\\instalar-ferramentas.ps1 -Destino \"{}\"",
+            tools_dir.display()
+        ),
+    }
 }
 
 pub(super) fn items(input: &Inputs<'_>) -> Vec<DiagnosticItem> {
@@ -185,7 +192,7 @@ pub(super) fn items(input: &Inputs<'_>) -> Vec<DiagnosticItem> {
             format!("Nas versões presas ({}).", versions.join(" e "))
         } else {
             format!(
-                "Faltam ou estão em outra versão na pasta .tools: {}. O comando instala as versões presas, baixando do npm.",
+                "Faltam ou estão em outra versão na pasta .tools: {}. O comando, rodado na pasta do repositório do IA_SH_2, instala as versões presas, baixando do npm.",
                 off.join("; ")
             )
         },
@@ -300,6 +307,8 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::system::Adapter;
 

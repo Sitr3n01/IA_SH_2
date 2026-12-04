@@ -131,7 +131,8 @@ const serverPanel = (function () {
       }
     }
   }
-  const tierLabel = name => name === "1024k" ? "1M" : name;
+  // "1024k" vira "1M" (tierDisplay vem do perfis.js, carregado antes)
+  const tierLabel = name => tierDisplay(name);
 
   /* ---- Desenho ---- */
   function bar(name, value, fillPart, addPart, note) {
@@ -299,8 +300,9 @@ const serverPanel = (function () {
     const model = typeof selectedModel === "function" && selectedModel();
     const profile = model && model.profile;
     if (!profile || !profile.tiers || !profile.tiers.length) return null;
-    const tier = profile.tiers.find(t => t.name === profile.autoCeiling) || profile.tiers[0];
-    return tier.tokens;
+    // o degrau escolhido para o modelo (o 1M, por exemplo) ou, no automático, o teto
+    const tier = activeTier(model);
+    return tier ? tier.tokens : null;
   }
   function renderMetrics() {
     const m = currentMetrics();
@@ -324,6 +326,11 @@ const serverPanel = (function () {
     });
   }
   document.addEventListener("ia:route", renderMetrics);
+  // escolher outro contexto muda a janela da próxima rodada: a medida da anterior não vale mais
+  document.addEventListener("ia:prefs", event => {
+    if (event.detail && event.detail.saved) metricsByConversation.forEach(m => { delete m.window; });
+    renderMetrics();
+  });
 
   /** Chamado por ligacao.js a cada ChatEvent: guarda a janela, os tokens e a velocidade da conversa. */
   function noteRunMetrics(run, event) {

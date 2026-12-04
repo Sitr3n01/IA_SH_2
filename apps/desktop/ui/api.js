@@ -60,16 +60,17 @@
   /* Perfis de demonstração, no formato do backend (docs/CONTRATO-PERFIS.md). */
   const tier = (name, label, tokens, extra) => ({ name, label, tokens, experimental: false, admissible: true, ...extra });
   const sampling = (t, topP, topK, minP, pres, rep) => ({ temperature: t, topP, topK, minP, presencePenalty: pres, repeatPenalty: rep });
+  // O Qwen 4 é o bloco `cia` que o edge do roster de 04/12 publica, com o raciocínio já qualificado
+  // (hoje o manifesto o publica desligado): teto automático de 512k, 1M experimental e ainda
+  // não medido, esforço low/high e xhigh (experimental), saída de 16384.
+  const qwen4Mode = (effort) => ({ thinking: "on", effort: { default: effort, selectable: ["low", "high"], experimental: ["xhigh"] },
+    sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: sampling(0.7, 0.8, 20, 0.0, 1.5, 1.0), maxTokens: 16384 });
   const demoModels = [
     { id: "qwen-4-35b", name: "Qwen 4 35B", description: "Modelo local de agente, com contexto longo", agentCapable: true, role: "both",
-      profile: { fixed: false, autoCeiling: "256k", reasoningQualified: true, thinkingToggle: true,
+      profile: { fixed: false, autoCeiling: "512k", reasoningQualified: true, thinkingToggle: true,
         tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072), tier("256k", "256k", 262144),
-          tier("512k", "512k", 524288, { admissible: false }), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
-        modes: {
-          chat: { thinking: "on", effort: { default: "low", selectable: ["low", "high"], experimental: ["xhigh"] },
-            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7, topP: 0.8, presencePenalty: 1.5 }, maxTokens: 16384 },
-          agent: { thinking: "on", effort: { default: "high", selectable: ["low", "high"], experimental: ["xhigh"] },
-            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7, topP: 0.8, presencePenalty: 1.5 }, maxTokens: 16384 } } } },
+          tier("512k", "512k", 524288), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
+        modes: { chat: qwen4Mode("low"), agent: qwen4Mode("high") } } },
     { id: "gpt-oss-20b", name: "gpt-oss 20B", description: "Modelo local com raciocínio ajustável", agentCapable: true, role: "both",
       profile: { fixed: false, autoCeiling: "128k", reasoningQualified: true, thinkingToggle: false,
         tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072)],
@@ -394,8 +395,8 @@
     if (found && found.id === "qwen-4-35b" && /\b1M\b/.test(req.text) && !req.context) {
       onEvent({ type: "status", phase: "none", seconds: 0 }); await sleep(500);
       onEvent({ type: "error", refusal: { model: found.id, fits: "512k" },
-        message: "Não há VRAM livre para o modelo qwen-4-35b no contexto de 1024k agora: ele precisa de 11,6 GiB e há 8,3 GiB livres. "
-          + "A placa entrega 12,7 GiB antes de passar para a memória compartilhada, e o resto da máquina já ocupa 4,4 GiB. Faltam 3,3 GiB. "
+        message: "Não há VRAM livre para o modelo qwen-4-35b no contexto de 1024k agora: ele precisa de 12,2 GiB e há 8,3 GiB livres. "
+          + "A placa entrega 12,7 GiB antes de passar para a memória compartilhada, e o resto da máquina já ocupa 4,4 GiB. Faltam 3,9 GiB. "
           + "Feche programas que usam a GPU, como o navegador, jogos ou papel de parede animado, ou escolha um contexto menor ou outro modelo." });
       demoLive = null;
       return;

@@ -1,7 +1,7 @@
 //! Modo agente: uma `AgentSession` ACP por conversa, permissões e memória pela interface.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::arbiter::Mode;
@@ -20,7 +20,7 @@ use tokio::time::Instant;
 
 use super::pending::Pending;
 use super::sink::{ActiveSink, emit, next_id};
-use super::{Finish, Inner, lock};
+use super::{Finish, Inner, RunError, lock};
 use crate::backend::{
     ChatEvent, ChatRequest, EventSink, HistoryMessage, HistoryRole, PermissionDecision,
     PermissionRequest, ToolEvent, ToolStatus,
@@ -560,7 +560,8 @@ pub(super) async fn run(
     prior: &[HistoryMessage],
     sink: &EventSink,
     cancel: &Notify,
-) -> Result<Finish, String> {
+    reply: &Mutex<String>,
+) -> Result<Finish, RunError> {
     let settings = inner.env.settings();
     // a pasta do projeto da conversa, quando ele tem uma; senão, a das configurações
     let workdir = match inner.project_folder_of(req).await {
@@ -569,7 +570,8 @@ pub(super) async fn run(
                 return Err(format!(
                     "A pasta de trabalho do projeto não existe mais: {}. Escolha outra na página do projeto.",
                     folder.display()
-                ));
+                )
+                .into());
             }
             folder
         }
@@ -583,7 +585,8 @@ pub(super) async fn run(
                 return Err(format!(
                     "A pasta de trabalho do agente não existe: {}.",
                     folder.display()
-                ));
+                )
+                .into());
             }
             folder
         }
@@ -609,7 +612,8 @@ pub(super) async fn run(
     if !inner.roles.role_of(&model).allows_agent() {
         return Err(format!(
             "O modelo \"{model}\" não está liberado para o modo agente; escolha outro."
-        ));
+        )
+        .into());
     }
     inner.ensure_online().await?;
 
@@ -641,6 +645,8 @@ pub(super) async fn run(
             .and_then(|m| m.context_length)
             .unwrap_or(DEFAULT_CONTEXT)
     };
+    // o degrau que esta rodada pediu: é o que uma recusa por memória diz que não coube
+    let asked = profile.tier.clone();
     let target = Target {
         kind,
         model: &model,
@@ -673,7 +679,7 @@ pub(super) async fn run(
     let _ = tokio::time::timeout(METRICS_LAST_READ, watcher).await;
     inner.active.clear();
     drop(lease);
-    result
+    reconcile(inner, &model, asked.as_deref(), reply, result).await
 }
 
 /// Lê a telemetria do edge a cada [`METRICS_INTERVAL`] até `stop`, e uma última vez depois dele
@@ -945,21 +951,196 @@ async fn turn(
 /// e o turno terminaria como concluído (achado 3 da rodada real de 03/12). Devolve a mensagem
 /// para o usuário. Qualquer outro texto, inclusive um JSON com mais campos, é resposta.
 pub(super) fn engine_error_reply(text: &str) -> Option<String> {
+    edge_failure(text).map(|failure| {
+        format!(
+            "O servidor local recusou o pedido do motor: {}",
+            failure.message
+        )
+    })
+}
+
+/// Um erro do edge que o motor deixou ver no lugar da resposta, ou dentro do erro do turno.
+#[derive(Debug, PartialEq)]
+pub(super) struct EdgeFailure {
+    /// O texto do servidor, sem o invólucro do motor.
+    pub message: String,
+    /// O `code` do envelope, quando o motor repassa o corpo (`insufficient_capacity`).
+    pub code: Option<String>,
+    /// O status HTTP, quando o motor o mostra.
+    pub status: Option<u16>,
+}
+
+/// Reconhece, num texto inteiro, o erro do edge como cada motor o mostra:
+/// - o Codex devolve o envelope (`{"error":{…}}`), com o aviso de metadados antes ou não, ou a
+///   linha `unexpected status 503 Service Unavailable: <mensagem>, url: <endereço>`;
+/// - o Claude mostra `API Error: 400 <mensagem>` (a rota Anthropic do edge não traz `code`).
+///
+/// Um JSON com mais campos, ou qualquer outro texto, é resposta.
+pub(super) fn edge_failure(text: &str) -> Option<EdgeFailure> {
     let mut rest = text.trim();
     if rest.starts_with("Warning: Model metadata for") {
         rest = rest
             .split_once("\n\n")
             .map_or("", |(_, after)| after.trim());
     }
-    let value: serde_json::Value = serde_json::from_str(rest).ok()?;
+    parse_envelope(rest)
+        .or_else(|| parse_status_line(rest))
+        .or_else(|| parse_api_error(rest))
+}
+
+/// O envelope de erro do edge: o da rota OpenAI (`{"error":{…}}`) ou o da Anthropic
+/// (`{"type":"error","error":{…}}`).
+fn parse_envelope(text: &str) -> Option<EdgeFailure> {
+    let value: Value = serde_json::from_str(text.trim()).ok()?;
     let envelope = value.as_object()?;
-    if envelope.len() != 1 {
+    let anthropic = envelope.get("type").and_then(Value::as_str) == Some("error");
+    if envelope.len() != if anthropic { 2 } else { 1 } {
         return None;
     }
     let error = envelope.get("error")?.as_object()?;
     error.get("type")?.as_str()?;
     let message = error.get("message")?.as_str()?.trim();
-    (!message.is_empty()).then(|| format!("O servidor local recusou o pedido do motor: {message}"))
+    (!message.is_empty()).then(|| EdgeFailure {
+        message: message.to_owned(),
+        code: error.get("code").and_then(Value::as_str).map(str::to_owned),
+        status: None,
+    })
+}
+
+/// Os dígitos do começo de `text` como status HTTP, e o que vem depois deles.
+fn leading_status(text: &str) -> Option<(u16, &str)> {
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    Some((text[..digits].parse().ok()?, &text[digits..]))
+}
+
+/// A linha de erro do Codex: o corpo da resposta (a mensagem, ou o envelope inteiro) e o endereço.
+fn parse_status_line(text: &str) -> Option<EdgeFailure> {
+    let (status, after) = leading_status(text.strip_prefix("unexpected status ")?)?;
+    let (_, body) = after.split_once(": ")?;
+    let (message, url) = body.rsplit_once(", url: ")?;
+    let (message, url) = (message.trim(), url.trim());
+    if message.is_empty() || url.is_empty() || url.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut failure = parse_envelope(message).unwrap_or_else(|| EdgeFailure {
+        message: message.to_owned(),
+        code: None,
+        status: None,
+    });
+    failure.status = Some(status);
+    Some(failure)
+}
+
+/// O erro do Claude: `API Error: <status> <mensagem ou envelope>`. No erro do turno ACP o texto
+/// termina em `: {` (o JSON do erro vem nas linhas seguintes), que sai junto.
+fn parse_api_error(text: &str) -> Option<EdgeFailure> {
+    let (status, after) = leading_status(text.strip_prefix("API Error: ")?)?;
+    let message = after.trim();
+    let message = message.strip_suffix(": {").unwrap_or(message).trim();
+    if message.is_empty() {
+        return None;
+    }
+    let mut failure = parse_envelope(message).unwrap_or_else(|| EdgeFailure {
+        message: message.to_owned(),
+        code: None,
+        status: None,
+    });
+    failure.status = Some(status);
+    Some(failure)
+}
+
+/// O erro do edge dentro do texto do erro de um turno (`…Internal error: API Error: 400 …`).
+fn failure_in_error(error: &str) -> Option<EdgeFailure> {
+    let at = error.find("API Error: ")?;
+    parse_api_error(&error[at..])
+}
+
+/// A frase que o edge escreve numa recusa por memória (`refusal.go`): "Não há VRAM livre para o
+/// modelo X agora…" ou "O modelo X pede N GiB de VRAM… não cabe nesta máquina".
+fn is_refusal_text(message: &str) -> bool {
+    let message = message.trim_start();
+    (message.starts_with("Não há ") && message.contains(" para o modelo "))
+        || (message.starts_with("O modelo ") && message.contains("não cabe nesta máquina"))
+}
+
+/// O tamanho de um degrau (`512k` = 512), para saber qual é o maior.
+fn tier_size(name: &str) -> Option<u32> {
+    name.strip_suffix('k')?.parse().ok()
+}
+
+/// O status do edge diz que o degrau pedido não cabe agora: o modelo está indisponível, ou o que
+/// cabe é menor que o pedido.
+async fn status_refuses(inner: &Inner, model: &str, asked: Option<&str>) -> bool {
+    let view = inner.server_view().await;
+    let Some(found) = view.models.iter().find(|m| m.id == model) else {
+        return false;
+    };
+    if !found.available {
+        return found.reason.starts_with("insufficient_");
+    }
+    match (
+        found.capacity.tier.as_deref().and_then(tier_size),
+        asked.and_then(tier_size),
+    ) {
+        (Some(fits), Some(asked)) => fits < asked,
+        _ => false,
+    }
+}
+
+/// A recusa por memória do edge, se `failure` (ou a parada sem aviso do motor) é uma. Devolve o
+/// texto para o usuário:
+/// - o `code` do envelope, ou a frase da recusa num 400 ou 503, bastam;
+/// - um 400 ou 503 sem `code` (a rota Anthropic, ou o Codex que só mostra o texto) vale se o status
+///   do edge confirma;
+/// - o OpenCode não mostra erro nenhum e repete a chamada até travar: a parada vale se o status
+///   confirma.
+async fn refusal_message(
+    inner: &Inner,
+    model: &str,
+    asked: Option<&str>,
+    failure: Option<&EdgeFailure>,
+    stalled: bool,
+) -> Option<String> {
+    match failure {
+        Some(f) if f.code.as_deref() == Some("insufficient_capacity") => Some(f.message.clone()),
+        Some(f) if matches!(f.status, Some(400 | 503)) => (is_refusal_text(&f.message)
+            || status_refuses(inner, model, asked).await)
+            .then(|| f.message.clone()),
+        None if stalled && status_refuses(inner, model, asked).await => Some(format!(
+            "O servidor recusou o modelo {model}{} por falta de memória livre agora, e o motor não mostrou a mensagem dele. Abra o painel do servidor para ver o que falta.",
+            asked.map_or(String::new(), |tier| format!(" no contexto de {tier}"))
+        )),
+        _ => None,
+    }
+}
+
+/// Fecha a rodada do agente: se o edge recusou o modelo por memória, o resultado vira
+/// `RunError::Capacity` (com o degrau pedido, para a interface oferecer "Tentar com…"); o resto
+/// segue como estava. `reply` é o texto que o motor mostrou.
+async fn reconcile(
+    inner: &Inner,
+    model: &str,
+    asked: Option<&str>,
+    reply: &Mutex<String>,
+    result: Result<Finish, String>,
+) -> Result<Finish, RunError> {
+    let shown = lock(reply).clone();
+    let (failure, stalled) = match &result {
+        Ok(Finish::Cancelled) => return Ok(Finish::Cancelled),
+        Ok(Finish::Completed) => (edge_failure(&shown), false),
+        Err(message) => (
+            edge_failure(&shown).or_else(|| failure_in_error(message)),
+            message == STALLED,
+        ),
+    };
+    match refusal_message(inner, model, asked, failure.as_ref(), stalled).await {
+        Some(message) => Err(RunError::Capacity {
+            message,
+            model: model.to_owned(),
+            tier: asked.map(str::to_owned),
+        }),
+        None => result.map_err(RunError::Message),
+    }
 }
 
 fn stop_reason(reason: &str, cancelled: bool, sink: &EventSink) -> Result<Finish, String> {
@@ -1303,8 +1484,77 @@ mod tests {
             r#"{"error":{"message":"x"}}"#,
             r#"{"error":{"message":"x","type":"t"},"id":1}"#,
             "Warning: Model metadata for `m` not found.\n\nTudo certo.",
+            "unexpected status 503 é o que o Codex escreve quando o servidor recusa",
+            "API Error: ",
         ] {
             assert_eq!(engine_error_reply(answer), None, "{answer}");
         }
+    }
+
+    fn failure(message: &str, code: Option<&str>, status: Option<u16>) -> Option<EdgeFailure> {
+        Some(EdgeFailure {
+            message: message.into(),
+            code: code.map(str::to_owned),
+            status,
+        })
+    }
+
+    /// Como cada motor mostra a recusa por memória do edge (o 503 da rota OpenAI e o 400 da
+    /// Anthropic).
+    #[test]
+    fn a_capacity_refusal_is_read_from_what_each_engine_shows() {
+        let message = "Não há VRAM livre para o modelo m agora. Faltam 3,3 GiB.";
+        let envelope = format!(
+            r#"{{"error":{{"message":"{message}","type":"invalid_request_error","param":"model","code":"insufficient_capacity"}}}}"#
+        );
+        // o envelope inteiro, com o `code`
+        assert_eq!(
+            edge_failure(&envelope),
+            failure(message, Some("insufficient_capacity"), None)
+        );
+        // o Codex: a linha de status, com a mensagem pura ou com o envelope
+        let line = format!(
+            "unexpected status 503 Service Unavailable: {message}, url: http://127.0.0.1:18090/v1/responses\n\n"
+        );
+        assert_eq!(edge_failure(&line), failure(message, None, Some(503)));
+        let with_body = format!(
+            "unexpected status 503 Service Unavailable: {envelope}, url: http://127.0.0.1:18090/v1/responses"
+        );
+        assert_eq!(
+            edge_failure(&with_body),
+            failure(message, Some("insufficient_capacity"), Some(503))
+        );
+        // o Claude: o texto da resposta e o do erro do turno ACP (com o `: {` do fim)
+        let claude = format!("API Error: 400 {message}");
+        assert_eq!(edge_failure(&claude), failure(message, None, Some(400)));
+        let acp = format!("o turno ACP falhou: Internal error: API Error: 400 {message}: {{");
+        assert_eq!(failure_in_error(&acp), failure(message, None, Some(400)));
+        assert_eq!(failure_in_error("o turno ACP falhou: outra coisa"), None);
+        // o envelope da Anthropic
+        let anthropic =
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"x"}}"#;
+        assert_eq!(edge_failure(anthropic), failure("x", None, None));
+        // um erro que não é do edge, ou um status sem endereço, é resposta
+        assert_eq!(edge_failure("unexpected status 503: sem endereço"), None);
+        assert_eq!(
+            edge_failure("unexpected status 503 X: texto, url: um endereço com espaço"),
+            None
+        );
+        // as frases do edge que contam como recusa
+        assert!(is_refusal_text(message));
+        assert!(is_refusal_text(
+            "Não há RAM livre para o modelo gemma agora: falta."
+        ));
+        assert!(is_refusal_text(
+            "O modelo q pede 17,0 GiB de VRAM e a GPU tem 15,9 GiB: ele não cabe nesta máquina."
+        ));
+        assert!(!is_refusal_text("Não há nada para o servidor fazer"));
+        assert!(!is_refusal_text(
+            "prompt is too long: 70210 tokens > 65536 maximum"
+        ));
+        assert_eq!(
+            (tier_size("512k"), tier_size("1024k"), tier_size("auto")),
+            (Some(512), Some(1024), None)
+        );
     }
 }
