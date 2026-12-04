@@ -300,6 +300,31 @@ Decisões do dono em 04/12, aprovadas numa prévia antes de entrar no app. Elas 
 
 ![Degraus do Qwen 4 no menu de contexto](evidencias/qwen4-degraus-de-contexto.jpg)
 
+## Refino: menos texto (04/12/2026)
+
+Pedido do dono: tirar os textos que só repetem o que a tela já mostra.
+- **Saíram:**
+  - a linha de baixo de cada modelo no menu;
+  - o rodapé fixo "Sua memória só entra na conversa quando você permite." (na prévia do navegador, o rodapé fica só com o selo de demonstração);
+  - o cabeçalho "Agente · motor · modelo" da conversa do agente e a nota "O agente pede sua permissão antes de agir.";
+  - em Conta, a prévia do apelido, "Seu espaço" e "Privacidade" (fica só o apelido);
+  - "Perfil local" no menu do usuário;
+  - o rodapé das configurações;
+  - a nota técnica de Modelos e agentes;
+  - a frase de abertura de Memórias salvas;
+  - a introdução do Painel do servidor.
+- **Ficaram mais curtos:** Projetos, "Abrir o IA_SH_2 com o Windows", "Iniciar o servidor junto" e o esforço experimental.
+- **Corrigidos:**
+  - a pasta padrão não é mais "obrigatória no modo agente": vale para as conversas sem projeto ou de projeto sem pasta;
+  - na página do servidor, carregar e trocar modelos fica na bandeja do app.
+- Conferido na prévia, sem erro no console. O CSS das peças que saíram foi junto.
+
+![Menu de modelos só com os nomes](evidencias/menu-de-modelos-enxuto.jpg)
+
+![Conta só com o apelido](evidencias/conta-so-apelido.jpg)
+
+![Conversa do agente sem cabeçalho nem nota](evidencias/conversa-do-agente-enxuta.jpg)
+
 ## Evidências
 
 Versão atual:

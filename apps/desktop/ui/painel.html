@@ -114,7 +114,6 @@
         <div class="pg-thread" id="chat-messages"></div>
       </section>
       <section class="agent view content-column" data-view="agente" hidden aria-label="Agente">
-        <div class="section-heading agent-heading"><span class="pg-badge">Agente · OpenCode</span><span>Modelo local</span></div>
         <div class="activity-stack"></div>
         <section class="pg-ask" id="permission-section" aria-labelledby="permission-title" hidden>
           <div class="permission-heading"><span class="permission-icon"><svg class="pg-icon" aria-hidden="true"><use href="#i-terminal"/></svg></span><div><h2 class="pg-ask__title" id="permission-title">Posso executar este comando?</h2><p class="pg-ask__who">OpenCode · Qwen 4 35B · no projeto IA_SH_2</p></div><span class="pg-tool__status" id="permission-state" data-state="waiting" role="status"><svg class="pg-icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Aguardando você</span></span></div>
@@ -125,10 +124,9 @@
           </div>
           <div id="permission-result" class="permission-description" role="status" hidden></div>
         </section>
-        <p class="agent-note"><svg class="pg-icon" aria-hidden="true"><use href="#i-lock"/></svg>O agente pede sua permissão antes de agir.</p>
       </section>
       <section class="server-page view content-column" data-view="servidor" hidden aria-labelledby="srv-title">
-        <div class="srv-intro"><h1 id="srv-title">Painel do servidor</h1><p>O que o servidor local está fazendo, o que cada modelo sabe fazer e o que a máquina aguenta.</p></div>
+        <div class="srv-intro"><h1 id="srv-title">Painel do servidor</h1></div>
         <div class="mem-tabs srv-tabs" role="tablist" aria-label="Partes do painel">
           <button type="button" class="pg-chip mem-tab" role="tab" id="srv-tab-overview" data-srv-tab="overview" aria-controls="srv-panel-overview" aria-selected="true">Visão geral</button>
           <button type="button" class="pg-chip mem-tab" role="tab" id="srv-tab-models" data-srv-tab="models" aria-controls="srv-panel-models" aria-selected="false" tabindex="-1">Modelos<span class="pg-chip__meta" data-srv-count="models"></span></button>
@@ -162,8 +160,7 @@
           </div>
         </form>
     </div>
-    <footer class="preview-footer">
-      <span class="privacy-note"><svg class="pg-icon" aria-hidden="true"><use href="#i-lock"/></svg>Sua memória só entra na conversa quando você permite.</span>
+    <footer class="preview-footer" hidden>
     </footer>
   </main>
   <button class="server-scrim" id="server-scrim" type="button" aria-label="Fechar o painel do servidor" hidden></button>
@@ -198,7 +195,7 @@
   </aside>
 </div>
 <div id="user-menu" class="composer-menu account-menu" popover="auto" role="menu" aria-label="Menu do usuário">
-  <button type="button" class="account-menu__profile" role="menuitem" data-settings="conta" tabindex="-1"><span class="pg-avatar" data-profile-avatar aria-hidden="true">U</span><span class="account-menu__identity"><span class="account-menu__name" data-profile-nickname>Usuário</span><small>Perfil local</small></span><svg class="pg-icon account-menu__arrow" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+  <button type="button" class="account-menu__profile" role="menuitem" data-settings="conta" tabindex="-1"><span class="pg-avatar" data-profile-avatar aria-hidden="true">U</span><span class="account-menu__identity"><span class="account-menu__name" data-profile-nickname>Usuário</span></span><svg class="pg-icon account-menu__arrow" aria-hidden="true"><use href="#i-chevron"/></svg></button>
   <div class="account-menu__divider" role="separator"></div>
   <button type="button" class="account-menu__item" role="menuitem" data-account-route="servidor" tabindex="-1"><svg class="pg-icon" aria-hidden="true"><use href="#i-chart"/></svg><span>Painel do servidor</span></button>
   <button type="button" class="account-menu__item" role="menuitem" data-settings="preferencias" tabindex="-1"><svg class="pg-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h3m4 0h9M4 17h9m4 0h3"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg><span>Todas as configurações</span></button>
@@ -231,8 +228,8 @@
     <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" aria-disabled="true" data-engine-option="Hermes · indisponível" tabindex="-1"><span>Hermes<small>Indisponível</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
   </div>
   <div class="composer-menu__heading composer-menu__group-start" role="presentation">Modelo</div>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-model-option="Gemma 12B QAT" tabindex="-1"><span>Gemma 12B QAT<small>Modelo local</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-model-option="Qwen 4 35B" tabindex="-1"><span>Qwen 4 35B<small>Modelo local</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-model-option="Gemma 12B QAT" tabindex="-1"><span>Gemma 12B QAT</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-model-option="Qwen 4 35B" tabindex="-1"><span>Qwen 4 35B</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
   <button type="button" class="composer-menu__option submenu-trigger composer-menu__group-start" id="model-context" role="menuitem" popovertarget="context-menu" aria-haspopup="menu" aria-controls="context-menu" aria-expanded="false" aria-label="Contexto: Automático" tabindex="-1" hidden><span>Contexto</span><span class="submenu-value"><span id="context-name">Automático</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>
   <div id="context-menu" class="composer-menu effort-submenu" popover="auto" role="menu" aria-label="Contexto do modelo">
     <button type="button" class="composer-menu__option submenu-back" role="menuitem" data-context-back tabindex="-1"><span>Voltar aos modelos</span></button>
@@ -271,16 +268,13 @@
           <form id="profile-form" novalidate>
             <section class="settings-section"><h2>Detalhes</h2><div class="settings-card">
               <div class="settings-row"><label for="profile-nickname">Apelido</label><div class="settings-field-control"><input class="settings-input" id="profile-nickname" name="nickname" value="Usuário" autocomplete="nickname" maxlength="32" aria-describedby="profile-nickname-error" required><p class="settings-error" id="profile-nickname-error" hidden>Informe um apelido.</p></div></div>
-              <div class="settings-row"><span>Prévia na sidebar<small>Seu apelido identifica este espaço.</small></span><span class="settings-value" id="profile-nickname-preview">Usuário</span></div>
             </div><div class="settings-actions"><p id="profile-save-status" role="status"></p><button type="button" class="pg-btn" id="profile-cancel" hidden>Descartar alterações</button><button type="submit" class="pg-btn pg-btn--filled" id="profile-save" disabled>Salvar alterações</button></div></section>
           </form>
-          <section class="settings-section"><h2>Seu espaço</h2><div class="settings-card"><div class="settings-row"><span>Perfil local<small>Um espaço pessoal para suas conversas e projetos.</small></span><span class="pg-badge">Pessoal</span></div></div></section>
-          <section class="settings-section"><h2>Privacidade</h2><div class="settings-card"><div class="settings-row"><span>Sua memória, suas escolhas<small>O acesso ao contexto é autorizado em cada sessão.</small></span><button class="pg-btn" data-settings-jump="memoria">Gerenciar memória</button></div></div></section>
         </section>
         <section class="settings-panel" id="settings-preferencias" data-settings-panel="preferencias" aria-label="Preferências" hidden>
           <section class="settings-section"><h2>Ao ligar o computador</h2><div class="settings-card">
-            <label class="settings-row" for="start-with-windows"><span>Abrir o IA_SH_2 com o Windows<small>Ele fica na bandeja, perto do relógio, sem abrir a janela. A bandeja antiga do servidor (cia-tray) deixa de abrir sozinha.</small></span><input class="settings-switch" type="checkbox" role="switch" id="start-with-windows"></label>
-            <label class="settings-row" for="start-server"><span>Iniciar o servidor junto<small>Quando o app abre, o servidor sobe sem carregar modelo nenhum. O modelo carrega na primeira mensagem ou pela bandeja.</small></span><input class="settings-switch" type="checkbox" role="switch" id="start-server" checked></label>
+            <label class="settings-row" for="start-with-windows"><span>Abrir o IA_SH_2 com o Windows<small>Abre na bandeja, sem a janela, no lugar do cia-tray.</small></span><input class="settings-switch" type="checkbox" role="switch" id="start-with-windows"></label>
+            <label class="settings-row" for="start-server"><span>Iniciar o servidor junto<small>Sem carregar modelo: ele carrega na primeira mensagem.</small></span><input class="settings-switch" type="checkbox" role="switch" id="start-server" checked></label>
           </div></section>
           <section class="settings-section"><h2>Conversas</h2><div class="settings-card"><div class="settings-row"><label for="send-shortcut">Enviar mensagem com<small>Shift + Enter insere uma nova linha.</small></label><div class="select-wrap"><select id="send-shortcut"><option value="enter">Enter</option><option value="ctrl-enter">Ctrl + Enter</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div></div></section>
           <section class="settings-section"><h2>Acessibilidade</h2><div class="settings-card"><label class="settings-row" for="reduce-motion"><span>Reduzir movimento<small>Desativa as animações da interface.</small></span><input class="settings-switch" type="checkbox" role="switch" id="reduce-motion"></label></div></section>
@@ -320,7 +314,6 @@
           </section>
           <section class="settings-section" aria-labelledby="mem-saved-title">
             <h2 id="mem-saved-title">Memórias salvas<span class="mem-count" data-mem-count="memories"></span></h2>
-            <p class="settings-note mem-lead">Ideias, decisões e o que você quer retomar depois. Um agente busca aqui quando você deixa.</p>
             <div class="mem-toolbar"><label class="mem-search"><svg class="pg-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="mem-search" placeholder="Buscar nas memórias" aria-label="Buscar nas memórias" autocomplete="off"></label><button type="button" class="pg-btn pg-btn--filled" id="mem-new"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Nova memória</button></div>
             <div id="mem-composer-slot"></div>
             <p class="mem-state" data-mem-state="memories" role="status" hidden></p>
@@ -335,7 +328,7 @@
         </section>
         <section class="settings-panel" id="settings-projetos" data-settings-panel="projetos" aria-label="Projetos" hidden>
           <div class="prj-index" id="prj-index">
-            <p class="settings-note mem-lead mem-lead--panel">Cada projeto é uma pasta do computador com o contexto dela: o que ele é, o estado e o que você já decidiu. "Novo projeto" abre o seletor de pastas do Windows, e as conversas de cada projeto ficam na barra lateral.</p>
+            <p class="settings-note mem-lead mem-lead--panel">Cada projeto é uma pasta do computador. As conversas dele ficam na barra lateral.</p>
             <div class="mem-toolbar"><label class="mem-search"><svg class="pg-icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="prj-search" placeholder="Buscar projetos" aria-label="Buscar projetos" autocomplete="off"></label><button type="button" class="pg-btn pg-btn--filled" id="prj-new"><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Novo projeto</button></div>
             <p class="mem-state" id="prj-state" role="status" hidden></p>
             <ul class="settings-card prj-list" id="prj-grid" aria-label="Projetos"></ul>
@@ -388,8 +381,8 @@
             <p class="settings-note diag-summary" id="diag-summary" role="status"></p>
             <div class="settings-card diag-list" id="diag-list"></div>
           </section>
-          <section class="settings-section"><h2>Seu ambiente local</h2><div class="settings-card"><div class="settings-row"><label for="model-select">Modelo</label><div class="select-wrap"><select id="model-select"><option>Gemma 12B QAT</option><option>Qwen 4 35B</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div><div class="settings-row"><label for="engine-select">Motor do agente</label><div class="select-wrap"><select id="engine-select"><option>OpenCode</option><option>Claude Agent</option><option>Codex</option><option disabled>Hermes · indisponível</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div><div class="settings-row"><label for="agent-workdir">Pasta de trabalho do agente<small>O agente lê e escreve só aqui. Obrigatória no modo agente.</small></label><div class="settings-field-control settings-folder"><input class="settings-input" id="agent-workdir" type="text" placeholder="C:\Users\você\projeto" autocomplete="off" spellcheck="false"><button class="pg-btn" type="button" id="agent-workdir-pick">Escolher…</button></div></div><label class="settings-row" for="claude-user-config"><span>Claude carrega minhas skills e hooks<small>Importa as skills e os hooks do seu Claude para a pasta do app. Nunca lê credenciais.</small></span><input class="settings-switch" type="checkbox" role="switch" id="claude-user-config" checked></label></div><p class="settings-note" id="environment-note">A seleção é demonstrativa. Esta prévia não se conecta ao servidor de IA.</p></section>
-          <section class="settings-section"><h2>Esforço de raciocínio</h2><div class="settings-card"><label class="settings-row" for="experimental-effort"><span>Liberar esforço experimental (lento)<small>Alguns modelos deixam os níveis mais altos de esforço só como experimentais. Isto os libera: ficam mais lentos e podem perder detalhes.</small></span><input class="settings-switch" type="checkbox" role="switch" id="experimental-effort"></label></div></section>
+          <section class="settings-section"><h2>Seu ambiente local</h2><div class="settings-card"><div class="settings-row"><label for="model-select">Modelo</label><div class="select-wrap"><select id="model-select"><option>Gemma 12B QAT</option><option>Qwen 4 35B</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div><div class="settings-row"><label for="engine-select">Motor do agente</label><div class="select-wrap"><select id="engine-select"><option>OpenCode</option><option>Claude Agent</option><option>Codex</option><option disabled>Hermes · indisponível</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div><div class="settings-row"><label for="agent-workdir">Pasta de trabalho do agente<small>Vale para as conversas sem projeto ou de projeto sem pasta.</small></label><div class="settings-field-control settings-folder"><input class="settings-input" id="agent-workdir" type="text" placeholder="C:\Users\você\projeto" autocomplete="off" spellcheck="false"><button class="pg-btn" type="button" id="agent-workdir-pick">Escolher…</button></div></div><label class="settings-row" for="claude-user-config"><span>Claude carrega minhas skills e hooks<small>Importa as skills e os hooks do seu Claude para a pasta do app. Nunca lê credenciais.</small></span><input class="settings-switch" type="checkbox" role="switch" id="claude-user-config" checked></label></div></section>
+          <section class="settings-section"><h2>Esforço de raciocínio</h2><div class="settings-card"><label class="settings-row" for="experimental-effort"><span>Liberar esforço experimental (lento)<small>Libera os níveis experimentais: mais lentos, podem perder detalhes.</small></span><input class="settings-switch" type="checkbox" role="switch" id="experimental-effort"></label></div></section>
           <section class="settings-section" id="profile-section" hidden><h2>Ajustes por modelo</h2><div class="settings-card">
             <div class="settings-row"><label for="pf-model">Modelo</label><div class="select-wrap"><select id="pf-model"></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div>
             <div class="settings-row"><span id="pf-mode-label">Modo</span><div class="pf-modes" role="group" aria-labelledby="pf-mode-label"><button type="button" class="pg-btn" data-pf-mode="chat" aria-pressed="true">Chat</button><button type="button" class="pg-btn" data-pf-mode="agent" aria-pressed="false">Agente</button></div></div>
@@ -410,7 +403,6 @@
           </div></section>
         </section>
       </div>
-      <footer class="settings-footer">Prévia de configurações · alterações válidas nesta aba</footer>
     </div>
   </div>
 </dialog>

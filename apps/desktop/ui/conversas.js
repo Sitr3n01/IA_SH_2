@@ -314,9 +314,10 @@
 
   /* ---- Início ---- */
   if (!Api.inTauri) {
+    // o rodapé só existe na prévia do navegador: o selo de demonstração
     const footer = document.querySelector(".preview-footer");
-    footer.append(h("span", { "aria-hidden": "true", text: "·" }),
-      h("span", { class: "preview-label-full", text: "Prévia Ahri · conteúdo de demonstração" }),
+    footer.hidden = false;
+    footer.append(h("span", { class: "preview-label-full", text: "Prévia Ahri · conteúdo de demonstração" }),
       h("span", { class: "preview-label-short", text: "Prévia" }));
   }
   render();

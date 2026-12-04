@@ -115,7 +115,6 @@ body { isolation: isolate; }
 .pg-composer__send:disabled { opacity: .42; }
 .pg-composer__send:hover:not(:disabled) { transform: scale(1.08); box-shadow: 0 4px 16px var(--accent-glow); }
 .pg-composer__stop { border-color: var(--accent); color: var(--ink); background: var(--accent-soft); }
-.privacy-note { gap: 4px; color: inherit; font-size: inherit; line-height: inherit; white-space: nowrap; }
 .preview-footer { flex: none; flex-wrap: nowrap; align-items: center; gap: 6px; padding: 3px 12px 5px; font-size: 10px; line-height: 14px; color: var(--ink-muted); white-space: nowrap; }
 .preview-label-short { display: none; }
 .content-column { padding-top: 14px; }
@@ -137,7 +136,6 @@ body { isolation: isolate; }
 .agent.content-column { max-width: var(--reading-width); }
 .pg-ask__what { background: var(--canvas-raised); border-radius: 10px; }
 .agent { gap: 22px; }
-.agent-heading,.agent-note { background: var(--surface); padding: 8px 14px; border-radius: 12px; backdrop-filter: blur(15px); }
 .pg-badge { background: var(--accent-soft); color: var(--ink); border-color: var(--line); }
 .pg-btn--filled { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .pg-btn--filled:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); }

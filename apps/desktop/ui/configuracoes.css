@@ -52,14 +52,12 @@ textarea.settings-input:focus-visible { outline: 2px solid var(--ink); outline-o
 .settings-switch::before { content: ""; position: absolute; width: 12px; height: 12px; left: 3px; top: 3px; background: var(--ink-muted); border-radius: var(--radius-full); }
 .settings-switch:checked { background: var(--accent); border-color: var(--accent); }
 .settings-switch:checked::before { left: 19px; background: var(--on-accent); }
-.settings-footer { padding: var(--space-3) var(--space-8); color: var(--ink-muted); font-size: var(--text-caption); }
 .app[data-reduce-motion="true"] .pg-mode-slider::before { transition: none; }
 .app[data-reduce-motion="true"] .pg-tool__status[data-state="running"] .pg-icon { animation: none; }
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: 224px minmax(0, 1fr); }
   .settings-header { padding: var(--space-4); }
   .settings-content { padding: var(--space-4); }
-  .settings-footer { padding: var(--space-3) var(--space-4); }
 }
 @media (max-width: 760px) {
   .settings-dialog { width: calc(100vw - 24px); height: calc(100dvh - 24px); }

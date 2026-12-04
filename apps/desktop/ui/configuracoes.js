@@ -56,12 +56,10 @@ function validateNickname() {
   return valid;
 }
 function updateProfileDraft() {
-  const nickname = profileNickname.value.trim();
   const dirty = profileNickname.value !== currentNickname;
   document.querySelector("#profile-save").disabled = !dirty;
   document.querySelector("#profile-cancel").hidden = !dirty;
   profileStatus.textContent = dirty ? "Alterações não salvas." : "";
-  document.querySelector("#profile-nickname-preview").textContent = nickname || "Seu apelido";
 }
 profileNickname.addEventListener("input", () => {
   if (profileNickname.getAttribute("aria-invalid") === "true") validateNickname();

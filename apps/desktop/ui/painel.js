@@ -317,7 +317,6 @@ function syncEnvironment() {
   document.querySelectorAll(".model-name").forEach(el => { el.textContent = model; });
   document.querySelectorAll('[popovertarget="model-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Escolher modelo: " + model));
   document.querySelectorAll("[data-model-option]").forEach(option => option.setAttribute("aria-checked", String(option.dataset.modelOption === model)));
-  document.querySelector(".agent-heading .pg-badge").textContent = "Agente · " + engine;
 }
 document.querySelector("#model-select").addEventListener("change", syncEnvironment);
 document.querySelector("#engine-select").addEventListener("change", syncEnvironment);

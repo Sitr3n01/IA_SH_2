@@ -387,7 +387,7 @@
       : el("p", { class: "srv-note", text: "O servidor não informou os runtimes." })));
     blocks.push(section("Segurança", null, el("ul", { class: "srv-bullets" },
       el("li", { text: "Esta página só lê: números, nomes de modelos e de programas. Prompts e respostas não saem do servidor." }),
-      el("li", { text: "Carregar, trocar e descarregar modelos ficam no monitor do servidor, cada ação confirmada numa janela do Windows." }),
+      el("li", { text: "Carregar, trocar e descarregar modelos ficam na bandeja do app." }),
       el("li", { text: "O status, a telemetria e o monitor escutam só em 127.0.0.1." }))));
     panels.connection.replaceChildren(...blocks);
   }

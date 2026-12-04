@@ -85,7 +85,6 @@ function renderModels(models) {
     const option = modelOptionTemplate.cloneNode(true);
     option.dataset.modelOption = model.name;
     option.firstElementChild.firstChild.textContent = model.name;
-    option.querySelector("small").textContent = model.description;
     option.addEventListener("click", () => { select.value = model.name; syncEnvironment(); saveSettings(); closeComposerMenu("#model-menu"); });
     menu.insertBefore(option, anchor);
   });
@@ -411,10 +410,7 @@ document.querySelector("#agent-workdir-pick").addEventListener("click", () => {
 
 /* ---- Início ---- */
 if (Api.inTauri) {
-  document.querySelector("#environment-note").textContent = "Os modelos vêm do servidor local. O chat lista os modelos de chat e o agente, os liberados para agente (modelos.toml).";
   document.querySelector(".memory-summary .pg-ask__who").textContent = "O agente só lê o que você liberar, e cada leitura fica registrada.";
-  // no app as configurações ficam gravadas; o rodapé de prévia ("válidas nesta aba") não vale aqui
-  document.querySelector(".settings-footer").textContent = "As configurações ficam salvas neste computador.";
   // a bandeja do Windows pede uma tela (o painel do servidor) ao abrir esta janela
   Api.on("ia:navegar", route => { if (typeof route === "string") { closeComposerMenus(); navigate(route); } });
 }
