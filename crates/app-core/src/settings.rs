@@ -74,6 +74,9 @@ pub struct Settings {
     pub agent_workdir: Option<PathBuf>,
     /// O motor Claude carrega suas skills e hooks do usuário.
     pub claude_load_user_config: bool,
+    /// Ao abrir, o app sobe o servidor se ele estiver parado (decisão do dono, 04/12: ligado
+    /// por padrão). Nenhum modelo carrega por isso.
+    pub start_server: bool,
     pub send_shortcut: SendShortcut,
     pub reduced_motion: bool,
     pub profile: Profile,
@@ -92,6 +95,7 @@ impl Default for Settings {
             monitor_url: None,
             agent_workdir: None,
             claude_load_user_config: true,
+            start_server: true,
             send_shortcut: SendShortcut::default(),
             reduced_motion: false,
             profile: Profile::default(),
@@ -343,6 +347,7 @@ mod tests {
         assert_eq!(s.effort, Effort::Medium);
         assert!(!s.experimental_effort);
         assert!(s.claude_load_user_config);
+        assert!(s.start_server, "o servidor sobe junto por padrão");
         assert_eq!(s.send_shortcut, SendShortcut::Enter);
         assert!(!s.reduced_motion);
         assert_eq!(s.profile, Profile::default());
@@ -372,6 +377,7 @@ mod tests {
             monitor_url: Some("http://127.0.0.1:19005".into()),
             agent_workdir: Some(PathBuf::from(r"C:\work\proj")),
             claude_load_user_config: false,
+            start_server: false,
             send_shortcut: SendShortcut::CtrlEnter,
             reduced_motion: true,
             profile: Profile {

@@ -4,8 +4,7 @@ const dialog = document.querySelector("#settings-dialog");
 /* As conversas entram em `routes` como "c-<id>" (conversas.js); aqui ficam só as telas fixas. */
 const routes = {
   inicio: { view: "inicio", title: "Nova conversa", context: "Espaço pessoal" },
-  servidor: { view: "servidor", title: "Painel do servidor", context: "Espaço pessoal" },
-  projetos: { view: "projetos", title: "Projetos", context: "Espaço pessoal" }
+  servidor: { view: "servidor", title: "Painel do servidor", context: "Espaço pessoal" }
 };
 let activeRoute = "inicio";
 let focusHomeOnShow = false;
@@ -138,6 +137,8 @@ function setMode(value) {
   });
   // o motor fica no menu de modelos nos dois modos; no chat, avisa que ele vale para o agente
   document.querySelector("#model-engine-hint").hidden = value === "Agente";
+  // a pasta de trabalho só vale para o agente (pasta.js)
+  document.querySelectorAll("[data-workspace]").forEach(chip => { chip.hidden = value !== "Agente"; });
   document.querySelectorAll("[data-mode-option]").forEach(option => {
     const selected = option.dataset.modeOption === value;
     option.setAttribute("aria-checked", String(selected));

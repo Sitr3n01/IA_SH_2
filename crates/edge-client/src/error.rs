@@ -15,6 +15,10 @@ pub enum EdgeError {
     /// 429: a fila está cheia; `retry_after_s` vem do cabeçalho `Retry-After`.
     #[error("{}", busy_text(*.retry_after_s))]
     Busy { retry_after_s: Option<u64> },
+    /// 503 com `insufficient_capacity`: o modelo não cabe agora. `message` é o texto do edge, que
+    /// já diz quanto falta e o que fechar.
+    #[error("{message}")]
+    Capacity { message: String },
     /// 5xx, com um trecho curto do corpo.
     #[error("Erro do servidor local ({status}): {body}")]
     Server { status: u16, body: String },
@@ -57,6 +61,22 @@ fn overflow_text(n_prompt: u64, n_ctx: u64, tier: Option<&str>) -> String {
     format!(
         "O prompt tem {n_prompt} tokens, mas {window}. Apare o histórico ou escolha um contexto maior."
     )
+}
+
+/// Reconhece a recusa por memória (`error.code = insufficient_capacity`) e devolve o texto do edge.
+pub(crate) fn parse_capacity(body: &str) -> Option<String> {
+    let v = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let err = v.get("error")?;
+    if err.get("code").and_then(|c| c.as_str()) != Some("insufficient_capacity") {
+        return None;
+    }
+    let message = err
+        .get("message")
+        .and_then(|m| m.as_str())
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("O modelo não cabe com as margens de segurança atuais.");
+    Some(message.to_owned())
 }
 
 /// Reconhece o estouro de contexto num corpo de erro, nos dois formatos do contrato:
@@ -116,4 +136,28 @@ pub(crate) fn excerpt(body: &str) -> String {
         short.push('…');
     }
     short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_capacity_refusal_keeps_the_edge_text() {
+        let body = r#"{"error":{"message":"Não há VRAM livre para o modelo q agora. Faltam 3,3 GiB.","type":"invalid_request_error","param":"model","code":"insufficient_capacity"}}"#;
+        assert_eq!(
+            parse_capacity(body).as_deref(),
+            Some("Não há VRAM livre para o modelo q agora. Faltam 3,3 GiB.")
+        );
+        let empty = r#"{"error":{"message":" ","code":"insufficient_capacity"}}"#;
+        assert_eq!(
+            parse_capacity(empty).as_deref(),
+            Some("O modelo não cabe com as margens de segurança atuais.")
+        );
+        assert_eq!(
+            parse_capacity(r#"{"error":{"message":"x","code":"inference_busy"}}"#),
+            None
+        );
+        assert_eq!(parse_capacity("não é json"), None);
+    }
 }

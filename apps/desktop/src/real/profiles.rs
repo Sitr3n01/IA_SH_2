@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use app_core::arbiter::Mode;
-use app_core::profiles::{EffortLevel, ModelProfileInfo, ResolvedProfile, resolve};
+use app_core::profiles::{ContextChoice, EffortLevel, ModelProfileInfo, ResolvedProfile, resolve};
 
 use super::profile_map::profile_info;
 use super::{Inner, lock};
@@ -18,12 +18,21 @@ const RELOADING_TTL: Duration = Duration::from_millis(1000);
 impl Inner {
     /// O perfil de `model` num modo, com as escolhas guardadas e o interruptor de esforço
     /// experimental de agora. Um modelo que a lista não traz fica sem degraus (janela
-    /// desconhecida).
-    pub(super) fn resolve_profile(&self, model: &str, mode: Mode) -> ResolvedProfile {
+    /// desconhecida). `context` é um degrau só desta rodada no lugar do guardado (o "Tentar com
+    /// 512k" de uma recusa); um valor que não é degrau é ignorado.
+    pub(super) fn resolve_profile(
+        &self,
+        model: &str,
+        mode: Mode,
+        context: Option<&str>,
+    ) -> ResolvedProfile {
         let info = self
             .model_info(model)
             .map_or_else(profile_info_unknown, |m| profile_info(&m));
-        let prefs = lock(&self.prefs).get(model, mode);
+        let mut prefs = lock(&self.prefs).get(model, mode);
+        if let Some(choice) = context.and_then(ContextChoice::parse) {
+            prefs.context = Some(choice);
+        }
         let experimental = self.env.settings().experimental_effort;
         let mut resolved = resolve(&info, &prefs, mode, experimental);
         if info.tiers.is_empty() {

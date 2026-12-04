@@ -16,7 +16,7 @@ use mock_llm::{ChatScript, MockConfig, MockModel, MockServer, Scenario};
 use super::{Deps, RealBackend};
 use crate::backend::{
     Backend, ChatEvent, ChatRequest, DoneReason, Effort, EventSink, HistoryMessage, HistoryRole,
-    Holder, MemoryGrantAnswer, MemoryScope, PermissionAnswer, PermissionDecision, RunMode,
+    Holder, MemoryGrantAnswer, MemoryScope, PermissionAnswer, PermissionDecision, Refusal, RunMode,
     SendShortcut, Settings, ToolStatus,
 };
 
@@ -39,6 +39,7 @@ pub(super) struct RecordingControl {
     pub(super) fail: Option<String>,
     pub(super) claude: crate::server_control::ClaudeView,
     pub(super) claude_reads: AtomicUsize,
+    pub(super) monitor_calls: AtomicUsize,
 }
 
 #[async_trait]
@@ -59,6 +60,47 @@ impl crate::server_control::ServerControl for RecordingControl {
     async fn claude(&self, _control_url: &str) -> crate::server_control::ClaudeView {
         self.claude_reads.fetch_add(1, Ordering::SeqCst);
         self.claude.clone()
+    }
+
+    async fn ensure_monitor(&self, _control_url: &str) -> Result<bool, String> {
+        self.monitor_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(false)
+    }
+}
+
+/// O Windows nos testes: fatos fixos e uma abertura com o Windows só em memória. Nunca lê nem
+/// muda o registro do dono.
+#[derive(Default)]
+pub(super) struct FakeSystem {
+    pub(super) facts: crate::system::Facts,
+    pub(super) startup: Mutex<crate::system::StartupState>,
+}
+
+impl crate::system::System for FakeSystem {
+    fn facts(
+        &self,
+        _tools_dir: &Path,
+        _install: Option<&crate::server_control::Installation>,
+    ) -> crate::system::Facts {
+        self.facts.clone()
+    }
+
+    fn startup(
+        &self,
+        _install: Option<&crate::server_control::Installation>,
+    ) -> crate::system::StartupState {
+        *self.startup.lock().unwrap()
+    }
+
+    fn set_startup(
+        &self,
+        _install: Option<&crate::server_control::Installation>,
+        on: bool,
+    ) -> Result<crate::system::StartupState, String> {
+        let mut state = self.startup.lock().unwrap();
+        state.with_windows = on;
+        state.old_tray = !on;
+        Ok(*state)
     }
 }
 
@@ -147,7 +189,7 @@ impl Events {
 
     pub(super) fn error(&self) -> Option<String> {
         self.all().iter().find_map(|e| match e {
-            ChatEvent::Error { message } => Some(message.clone()),
+            ChatEvent::Error { message, .. } => Some(message.clone()),
             _ => None,
         })
     }
@@ -238,6 +280,8 @@ pub(super) fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
             agent_idle_timeout: super::agent::DEFAULT_IDLE_TIMEOUT,
             // nunca a instalação real: ela carregaria modelos na GPU
             server_control: Some(Arc::new(RecordingControl::default())),
+            // nunca o Windows real: o registro do dono não muda nos testes
+            system: Some(Arc::new(FakeSystem::default())),
         },
         pipe,
     )
@@ -258,6 +302,7 @@ fn ui_settings(workdir: Option<&Path>) -> Settings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
         claude_load_user_config: true,
+        start_server: true,
     }
 }
 
@@ -325,6 +370,8 @@ pub(super) fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
         effort: Effort::Medium,
         text: text.into(),
         project_id: None,
+        context: None,
+        retry: false,
         history: Vec::new(),
     }
 }
@@ -766,6 +813,111 @@ async fn a_server_error_reaches_the_ui_and_frees_the_lease() {
         events.error()
     );
     assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+}
+
+#[tokio::test]
+async fn a_capacity_refusal_offers_the_tier_that_fits_and_the_retry_is_saved_once() {
+    let h = harness(Scenario::Text, None).await;
+    // dois degraus: o automático pede o teto (64k), que não cabe; o de 32k cabe
+    h.mock.set_model_cia(
+        "mock-agent",
+        Some(mock_llm::example_cia(&[("32k", 32768), ("64k", 65536)])),
+    );
+    h.backend.models_list().await.unwrap();
+    h.mock.set_capacity_refusal(Some(mock_llm::CapacityRefusal {
+        model: "mock-agent".into(),
+        message: "Não há VRAM livre para o modelo mock-agent agora. Faltam 3,3 GiB.".into(),
+        fits: Some("32k".into()),
+    }));
+    let first = Events::default();
+    h.backend
+        .chat_send(request("r1", RunMode::Chat, "oi"), first.sink())
+        .await
+        .unwrap();
+    let (message, refusal) = first
+        .all()
+        .into_iter()
+        .find_map(|e| match e {
+            ChatEvent::Error {
+                message,
+                refusal: Some(refusal),
+                ..
+            } => Some((message, refusal)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sem recusa: {:?}", first.all()));
+    // o texto do edge como veio, sem o "Erro do servidor local (503)"
+    assert_eq!(
+        message,
+        "Não há VRAM livre para o modelo mock-agent agora. Faltam 3,3 GiB."
+    );
+    assert_eq!(
+        refusal,
+        Refusal {
+            model: "mock-agent".into(),
+            fits: Some("32k".into()),
+        }
+    );
+    assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
+
+    // "Tentar com 32k": o mesmo texto, só nesta rodada no degrau que cabe
+    let again = Events::default();
+    let retry = ChatRequest {
+        context: refusal.fits.clone(),
+        retry: true,
+        ..request("r2", RunMode::Chat, "oi")
+    };
+    h.backend.chat_send(retry, again.sink()).await.unwrap();
+    assert_eq!(
+        again.done(),
+        Some(DoneReason::Completed),
+        "{:?}",
+        again.all()
+    );
+    let saved = h.backend.conversation_get("c1".into()).await.unwrap();
+    let roles: Vec<_> = saved
+        .messages
+        .iter()
+        .map(|m| (m.role, m.content.as_str()))
+        .collect();
+    assert_eq!(
+        roles.len(),
+        2,
+        "a mensagem repetida não volta ao banco: {roles:?}"
+    );
+    assert_eq!(roles[0], (HistoryRole::User, "oi"));
+    assert_eq!(roles[1].0, HistoryRole::Assistant);
+    let headers = h
+        .mock
+        .recorded()
+        .into_iter()
+        .rfind(|r| r.path == "/v1/chat/completions")
+        .map(|r| r.headers)
+        .unwrap_or_default();
+    assert!(
+        headers
+            .iter()
+            .any(|(k, v)| k == "x-cia-context" && v == "32k"),
+        "{headers:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_diagnostic_and_the_windows_startup_go_through_the_fake_system() {
+    let h = harness(Scenario::Text, None).await;
+    let items = h.backend.diagnostics().await.unwrap();
+    let get = |id: &str| items.iter().find(|i| i.id == id).unwrap();
+    assert!(!get("server").ok, "o falso não tem instalação");
+    assert!(items.iter().all(|i| i.id != "tasks"));
+    assert!(get("keys").ok, "as chaves de teste existem");
+    assert!(!get("bridge").ok, "os testes não têm a ponte");
+    assert!(!get("workdir").ok);
+
+    let on = h.backend.startup_set(true).await.unwrap();
+    assert!(on.with_windows && !on.old_tray);
+    assert_eq!(h.backend.startup_get().await.unwrap(), on);
+    // sem instalação, o servidor não sobe junto com o app
+    assert!(!h.backend.startup_launch().await.unwrap());
 }
 
 // ---- Memória -------------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 //!
 //! Só texto vai para o banco. Raciocínio, eventos de ferramenta e permissões ficam de fora.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use app_core::conversations::{
@@ -143,9 +144,15 @@ impl Inner {
         if let Some(project) = project_id {
             self.project_check(project).await?;
         }
-        let (id, mode, text) = (req.conversation_id.clone(), req.mode, req.text.clone());
+        let (id, mode, text, retry) = (
+            req.conversation_id.clone(),
+            req.mode,
+            req.text.clone(),
+            req.retry,
+        );
         lock(&self.deleted).remove(&id);
         self.with_conversations(move |store| {
+            let mut repeated = false;
             let prior = match store.get(&id).map_err(db_error)? {
                 Some(found) => {
                     let had = mode_from_core(found.conversation.mode);
@@ -155,6 +162,12 @@ impl Inner {
                             mode_name(had)
                         ));
                     }
+                    // a mesma mensagem, de novo depois de uma recusa: já está guardada
+                    repeated = retry
+                        && found
+                            .messages
+                            .last()
+                            .is_some_and(|m| m.role == MessageRole::User && m.content == text);
                     answered_turns(&found.messages)
                 }
                 None => {
@@ -171,9 +184,11 @@ impl Inner {
                     Vec::new()
                 }
             };
-            store
-                .append_message(&id, MessageRole::User, &text)
-                .map_err(db_error)?;
+            if !repeated {
+                store
+                    .append_message(&id, MessageRole::User, &text)
+                    .map_err(db_error)?;
+            }
             Ok(prior)
         })
         .await
@@ -240,6 +255,65 @@ impl Inner {
                 .map_err(|_| GONE.to_owned())
         })
         .await
+    }
+
+    /// A pasta de trabalho do projeto (nada: o agente usa a das configurações).
+    pub(super) async fn project_workdir(&self, project_id: i64) -> Result<Option<String>, String> {
+        self.conversation_store()?;
+        self.project_check(project_id).await?;
+        self.with_conversations(move |store| store.project_workdir(project_id).map_err(db_error))
+            .await
+    }
+
+    /// Grava a pasta de trabalho do projeto, ou a apaga. A pasta precisa existir e ser um caminho
+    /// completo: é nela que o agente vai ler e escrever.
+    pub(super) async fn project_workdir_update(
+        &self,
+        project_id: i64,
+        workdir: Option<String>,
+    ) -> Result<Option<String>, String> {
+        self.conversation_store()?;
+        self.project_check(project_id).await?;
+        let folder = workdir
+            .map(|w| w.trim().to_owned())
+            .filter(|w| !w.is_empty());
+        if let Some(path) = folder.as_deref() {
+            if path.len() > 1024 {
+                return Err("O caminho da pasta é longo demais.".into());
+            }
+            let candidate = Path::new(path);
+            if !candidate.is_absolute() || !candidate.is_dir() {
+                return Err(format!("A pasta não existe: {path}."));
+            }
+        }
+        let stored = folder.clone();
+        self.with_conversations(move |store| {
+            store
+                .set_project_workdir(project_id, stored.as_deref())
+                .map_err(db_error)
+        })
+        .await?;
+        Ok(folder)
+    }
+
+    /// A pasta de trabalho do projeto da conversa, quando ele tem uma: o agente trabalha nela.
+    pub(super) async fn project_folder_of(&self, req: &ChatRequest) -> Option<PathBuf> {
+        self.conversations.as_ref()?;
+        let (id, first) = (req.conversation_id.clone(), req.project_id);
+        self.with_conversations(move |store| {
+            let project = match store.get(&id).map_err(db_error)? {
+                Some(found) => found.conversation.project_id,
+                None => first,
+            };
+            match project {
+                Some(p) => store.project_workdir(p).map_err(db_error),
+                None => Ok(None),
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(PathBuf::from)
     }
 
     /// O projeto foi apagado: as conversas dele ficam sem projeto. Sem o banco, não há o que

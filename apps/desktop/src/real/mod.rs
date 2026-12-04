@@ -13,6 +13,7 @@
 
 mod agent;
 mod chat;
+mod diagnostics;
 mod gate;
 mod grants;
 mod history;
@@ -22,6 +23,7 @@ mod profile_map;
 mod profiles;
 mod server;
 mod sink;
+mod status;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -65,6 +67,7 @@ use crate::backend::{
     ProfileView, ProjectDraft, ProjectNote, Reloading, RunMode, SendShortcut, Settings,
 };
 use crate::server_control::{ClaudeView, InstalledControl, ServerAction, ServerControl};
+use crate::system::{StartupState, System, WindowsSystem};
 
 /// Se o lease demorar mais que isto, a fila é anunciada mesmo sem fila na frente
 /// (outro app está usando o servidor).
@@ -78,6 +81,30 @@ const PROBE_TTL: Duration = Duration::from_millis(1500);
 pub(crate) enum Finish {
     Completed,
     Cancelled,
+}
+
+/// Por que uma rodada falhou.
+#[derive(Debug, PartialEq)]
+pub(crate) enum RunError {
+    /// A mensagem para o usuário.
+    Message(String),
+    /// O edge recusou o modelo por falta de memória agora: o texto dele e o degrau pedido.
+    Capacity {
+        message: String,
+        tier: Option<String>,
+    },
+}
+
+impl From<String> for RunError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for RunError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_owned())
+    }
 }
 
 /// Tudo de que o backend depende de fora; os testes trocam as peças por falsas.
@@ -117,6 +144,9 @@ pub struct Deps {
     /// Quem executa as ações do servidor. `None` usa a instalação real; os testes passam um
     /// falso, porque a real carregaria modelos na GPU.
     pub server_control: Option<Arc<dyn ServerControl>>,
+    /// Quem lê e muda o Windows (diagnóstico e abertura com o Windows). `None` usa o real; os
+    /// testes passam um falso, porque o real mexeria no registro do dono.
+    pub system: Option<Arc<dyn System>>,
 }
 
 impl Deps {
@@ -147,6 +177,7 @@ impl Deps {
             agent_stall_timeout: agent::DEFAULT_STALL_TIMEOUT,
             agent_idle_timeout: agent::DEFAULT_IDLE_TIMEOUT,
             server_control: None,
+            system: None,
             data_dir,
         })
     }
@@ -231,6 +262,10 @@ pub(crate) struct Inner {
     server_busy: AtomicBool,
     /// O Claude Desktop visto pela bandeja (o retrato sai de um processo: guardado por um tempo).
     claude_cache: Mutex<Option<(Instant, ClaudeView)>>,
+    /// Quando o app tentou subir o monitor pela última vez (no máximo uma vez por minuto).
+    pub(crate) monitor_attempt: Mutex<Option<Instant>>,
+    /// O diagnóstico e a abertura com o Windows.
+    system: Arc<dyn System>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -475,6 +510,8 @@ impl RealBackend {
                 .unwrap_or_else(|| Arc::new(InstalledControl)),
             server_busy: AtomicBool::new(false),
             claude_cache: Mutex::new(None),
+            monitor_attempt: Mutex::new(None),
+            system: deps.system.unwrap_or_else(|| Arc::new(WindowsSystem)),
         };
         Self {
             inner: Arc::new(inner),
@@ -574,6 +611,7 @@ fn settings_to_ui(s: &settings::Settings) -> Settings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
         claude_load_user_config: s.claude_load_user_config,
+        start_server: s.start_server,
     }
 }
 
@@ -595,6 +633,7 @@ fn apply_ui(
     s.experimental_effort = ui.experimental_effort;
     s.engine = ui.engine.clone();
     s.claude_load_user_config = ui.claude_load_user_config;
+    s.start_server = ui.start_server;
     let pick = |value: &str| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
     s.chat_model = pick(&ui.model);
     s.agent_model = pick(&ui.agent_model);
@@ -681,6 +720,8 @@ impl Backend for RealBackend {
                 &sink,
                 ChatEvent::Error {
                     message: "Escreva uma mensagem antes de enviar.".into(),
+                    retract: false,
+                    refusal: None,
                 },
             );
         }
@@ -689,12 +730,39 @@ impl Backend for RealBackend {
         // Cria a conversa (se é nova), lê o que veio antes e grava a fala do usuário.
         let prior = match inner.begin_turn(&req).await {
             Ok(prior) => prior,
-            Err(message) => return emit(&sink, ChatEvent::Error { message }),
+            Err(message) => {
+                return emit(
+                    &sink,
+                    ChatEvent::Error {
+                        message,
+                        retract: false,
+                        refusal: None,
+                    },
+                );
+            }
         };
         let (tapped, reply) = history::tap(&sink);
+        // a linha de estado: o que o servidor faz enquanto a resposta não mostra nada novo
+        let (tapped, seen) = status::track(&tapped);
+        let watch = status::Watch::start(Arc::clone(inner), Arc::clone(&sink), seen);
         let outcome = match req.mode {
             RunMode::Chat => chat::run(inner, &req, &prior, &tapped, &cancel).await,
-            RunMode::Agent => agent::run(inner, &req, &prior, &tapped, &cancel).await,
+            RunMode::Agent => agent::run(inner, &req, &prior, &tapped, &cancel)
+                .await
+                .map_err(RunError::from),
+        };
+        watch.stop().await;
+        // O Codex devolve um erro do edge como se fosse a resposta: o turno vira erro, a
+        // resposta não é gravada e a interface troca o texto mostrado pela mensagem.
+        let (outcome, retract) = match outcome {
+            Ok(Finish::Completed) if req.mode == RunMode::Agent => {
+                let shown = lock(&reply).clone();
+                match agent::engine_error_reply(&shown) {
+                    Some(message) => (Err(RunError::Message(message)), true),
+                    None => (Ok(Finish::Completed), false),
+                }
+            }
+            other => (other, false),
         };
         // Concluída ou cancelada: o que o usuário viu fica. Erro: nada do assistente.
         if outcome.is_ok() {
@@ -717,7 +785,25 @@ impl Backend for RealBackend {
                 },
             ),
             // A falha chega como evento (a interface a mostra na própria resposta).
-            Err(message) => emit(&sink, ChatEvent::Error { message }),
+            Err(RunError::Message(message)) => emit(
+                &sink,
+                ChatEvent::Error {
+                    message,
+                    retract,
+                    refusal: None,
+                },
+            ),
+            Err(RunError::Capacity { message, tier }) => {
+                let refusal = inner.refusal(&req.model, tier.as_deref()).await;
+                emit(
+                    &sink,
+                    ChatEvent::Error {
+                        message,
+                        retract: false,
+                        refusal: Some(refusal),
+                    },
+                )
+            }
         }
     }
 
@@ -812,8 +898,36 @@ impl Backend for RealBackend {
         self.inner.conversation_relocate(id, project_id).await
     }
 
+    async fn project_workdir_get(&self, project_id: i64) -> Result<Option<String>, String> {
+        self.inner.project_workdir(project_id).await
+    }
+
+    async fn project_workdir_set(
+        &self,
+        project_id: i64,
+        workdir: Option<String>,
+    ) -> Result<Option<String>, String> {
+        self.inner.project_workdir_update(project_id, workdir).await
+    }
+
     async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String> {
         self.inner.conversation_detail(id).await
+    }
+
+    async fn diagnostics(&self) -> Result<Vec<crate::backend::DiagnosticItem>, String> {
+        Ok(self.inner.diagnostics().await)
+    }
+
+    async fn startup_get(&self) -> Result<StartupState, String> {
+        Ok(self.inner.startup_state().await)
+    }
+
+    async fn startup_set(&self, on: bool) -> Result<StartupState, String> {
+        self.inner.startup_switch(on).await
+    }
+
+    async fn startup_launch(&self) -> Result<bool, String> {
+        self.inner.launch_server().await
     }
 
     async fn conversation_rename(&self, id: String, title: String) -> Result<String, String> {

@@ -130,6 +130,8 @@ pub struct ServerModelView {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapacityView {
+    /// O degrau do veredicto: num modelo com degraus cujo teto não cabe agora, o maior que cabe.
+    pub tier: Option<String>,
     pub required_vram_gib: Option<f64>,
     pub device_vram_gib: Option<f64>,
     pub reserve_vram_gib: Option<f64>,
@@ -323,6 +325,7 @@ fn capacity(c: &Value) -> CapacityView {
     let reclaim_physical = num(&c["reclaimable_physical_gib"]);
     let reclaim_commit = num(&c["reclaimable_commit_gib"]);
     CapacityView {
+        tier: text(&c["tier"]),
         required_vram_gib: num(&c["required_vram_gib"]),
         device_vram_gib: num(&c["device_vram_gib"]),
         reserve_vram_gib: num(&c["reserve_vram_gib"]),
@@ -541,7 +544,7 @@ mod tests {
             "capacity": { "model": "gemma", "device_vram_gib": 15.9 },
             "gpu_memory": { "dedicated_mib": 12000.0, "shared_mib": 600.0, "adapter": "RX 9070 XT" },
             "models": [
-                { "id": "qwen", "display_name": "Qwen 3.8 27B", "loaded_tier": "64k" },
+                { "id": "qwen", "display_name": "Qwen 4 35B", "loaded_tier": "64k" },
                 { "id": "gemma", "display_name": "Gemma 4 12B" }
             ],
             "model_statuses": [

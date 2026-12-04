@@ -222,6 +222,75 @@ Decisões do dono em 03/12.
 
 ![Mover uma conversa para um projeto, na própria linha](evidencias/conversa-mover-projeto.png)
 
+## Refino: linha de estado na resposta e pasta de trabalho do projeto (04/12/2026)
+
+Decisões do dono em 04/12.
+- **Linha de estado na resposta:** no lugar dos três pontos, uma linha discreta diz o que o servidor faz com o pedido enquanto a resposta não mostra nada novo:
+  - "Carregando o modelo · 40%", quando o monitor mede a carga;
+  - "Lendo o contexto · 1 min 20 s";
+  - "Pensando · 312 tokens", quando o modelo gera sem texto visível, como o Claude, cujo raciocínio não chega ao app;
+  - "Na fila: o servidor atende o Claude Local", quando outro programa ocupa a vaga.
+
+  Um ponto pulsa antes do texto (parado com a redução de movimento). Depois de 30 s aparece "Esc interrompe". A linha some quando a resposta começa a aparecer e volta se ela ficar parada de novo, por exemplo no agente, entre uma chamada e outra. Ela lê o mesmo retrato do painel do servidor, uma vez por segundo, só enquanto a rodada dura.
+  - **Limite:** o servidor ainda não diz quantos tokens do prompt já leu, por isso a leitura mostra o tempo, e não "120 mil de 470 mil".
+- **Pasta de trabalho do projeto:** a página do projeto ganhou o cartão "Pasta de trabalho", na coluna lateral, entre "Sobre o projeto" e "Apagar projeto".
+  - "Escolher…" abre o seletor de pastas do Windows.
+  - "Usar a padrão" volta à pasta das configurações. O rótulo é curto para os dois botões caberem numa linha.
+  - O agente das conversas do projeto trabalha nessa pasta: as que nascem nele e as que são movidas para ele.
+  - A pasta fica no `conversas.db`, e não na memória que os agentes leem. Apagar o projeto a esquece.
+- Conferido na prévia com a CSP do app injetada: nenhuma violação.
+
+![Linha de estado: carregando o modelo](evidencias/conversa-linha-de-estado.jpg)
+
+![Pasta de trabalho na página do projeto](evidencias/projeto-pasta-de-trabalho.jpg)
+
+## Refino: projetos nas configurações, botão da pasta, diagnóstico e "Não cabe agora" (04/12/2026)
+
+Decisões do dono em 04/12, aprovadas numa prévia antes de entrar no app. Elas substituem a página de projeto do refino de 03/12 e o cartão de pasta do refino anterior.
+- **Projetos na barra lateral:** cada projeto abre e fecha a lista das conversas dele (o app lembra quais estavam abertas) e mostra um + ao passar o mouse, que começa uma conversa nele. A conversa aberta deixa o projeto dela aberto. "Recentes" fica com as conversas sem projeto, para nenhuma aparecer duas vezes.
+- **A página do projeto foi para as configurações** (Ambiente → Projetos):
+  - a lista tem busca e "Novo projeto";
+  - a página de um projeto tem Sobre o projeto, Pasta de trabalho, Conversas (com "Nova conversa"), Memórias do projeto e Apagar projeto;
+  - o rótulo "Projetos" da barra lateral e o chip de projeto de uma memória abrem essa página;
+  - a página de projetos da área principal saiu.
+- **Um projeto é uma pasta do computador:** "Novo projeto" abre o seletor de pastas do Windows ("Pasta do novo projeto"), o projeto leva o nome da pasta e a página dele abre com o cursor na descrição. Uma pasta que já é de um projeto abre esse projeto.
+- **Botão da pasta no compositor, só no modo agente:** à direita do seletor de modo, mostra o projeto, ou a pasta padrão, onde o agente trabalha. O menu dele, no jeito dos outros harnesses, tem:
+  - a busca "Pesquisar projetos";
+  - os projetos, cada um com o caminho embaixo;
+  - "Sem projeto", que usa a pasta padrão;
+  - "Novo projeto" e "Gerenciar projetos".
+
+  No início, escolher um projeto marca a próxima conversa ("Nova conversa em IA_SH_2"). Numa conversa, move a conversa, e o agente reabre na pasta nova na mensagem seguinte.
+- **Diagnóstico** (Modelos e agentes, no topo): nove itens com "Pronto" ou "Falta", e o conserto quando há um:
+  - os itens são o servidor, as tarefas do Windows, o monitor, as chaves, o Node, o OpenCode, os adaptadores, a ponte de memória e a pasta padrão;
+  - os consertos são "Copiar comando" (o script dos adaptadores, o `npm` do OpenCode) e "Escolher…" (a pasta padrão);
+  - o resumo diz se falta algo para o app inteiro ou só para o modo agente;
+  - na abertura, se algo faltar, uma linha discreta embaixo do compositor do início leva até ele.
+- **Ao ligar o computador** (Preferências):
+  - "Abrir o IA_SH_2 com o Windows" põe o app na chave `Run` do usuário, que abre direto na bandeja (`--bandeja`), e desabilita a bandeja antiga do servidor como o Gerenciador de Tarefas faria. Desligar desfaz só o que o app gravou.
+  - "Iniciar o servidor junto", ligado por padrão, sobe o servidor ao abrir o app, sem carregar modelo.
+- **"Não cabe agora."** na própria resposta, quando o servidor recusa por falta de memória:
+  - o texto do edge, como veio;
+  - "Tentar com 512k", o maior degrau que cabe agora, segundo o status do edge. Ele repete a mensagem só nesta rodada, sem gravá-la de novo;
+  - "Abrir o painel do servidor".
+- Conferido na prévia com a CSP do app injetada, nos temas claro e escuro: nenhuma violação nem erro no console.
+
+![Menu da pasta no modo agente](evidencias/compositor-menu-da-pasta.jpg)
+
+![Projetos na barra lateral, com as conversas](evidencias/barra-lateral-projetos.jpg)
+
+![Conversa do agente no projeto, tema escuro](evidencias/compositor-pasta-tema-escuro.jpg)
+
+![Projetos nas configurações](evidencias/configuracoes-projetos.jpg)
+
+![Projeto novo a partir da pasta](evidencias/projeto-novo-da-pasta.jpg)
+
+![Diagnóstico em Modelos e agentes](evidencias/diagnostico.jpg)
+
+![Ao ligar o computador, em Preferências](evidencias/preferencias-ao-ligar-o-computador.jpg)
+
+!["Não cabe agora" na resposta](evidencias/nao-cabe-agora.jpg)
+
 ## Evidências
 
 Versão atual:

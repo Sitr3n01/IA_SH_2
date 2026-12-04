@@ -12,6 +12,9 @@
 //! Uma conversa pode pertencer a um projeto (`project_id`, o id do projeto no `memoria.db`). Os
 //! dois bancos são separados, então não há chave estrangeira: quem apaga o projeto chama
 //! [`ConversationStore::unlink_project`].
+//!
+//! A pasta de trabalho de um projeto (onde o agente das conversas dele trabalha) também fica
+//! aqui, e não no `memoria.db`: é configuração do app, e a ponte MCP não deve alcançá-la.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -23,7 +26,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// Tamanho máximo do id da conversa, em bytes.
 pub const MAX_ID_LEN: usize = 128;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATION_V1: &str = "
 CREATE TABLE conversations (
@@ -50,6 +53,14 @@ CREATE TABLE messages (
 const MIGRATION_V2: &str = "
 ALTER TABLE conversations ADD COLUMN project_id INTEGER;
 CREATE INDEX conversations_project ON conversations (project_id, updated_at DESC);
+";
+
+/// v3 (04/12): a pasta de trabalho de cada projeto, para o agente das conversas dele.
+const MIGRATION_V3: &str = "
+CREATE TABLE project_folders (
+    project_id INTEGER PRIMARY KEY,
+    workdir    TEXT NOT NULL
+);
 ";
 
 /// Modo em que a conversa acontece.
@@ -231,6 +242,12 @@ impl ConversationStore {
                 "BEGIN; {MIGRATION_V2} PRAGMA user_version = 2; COMMIT;"
             ))
             .context("Falha ao atualizar o esquema das conversas (projetos).")?;
+        }
+        if version < 3 {
+            conn.execute_batch(&format!(
+                "BEGIN; {MIGRATION_V3} PRAGMA user_version = 3; COMMIT;"
+            ))
+            .context("Falha ao atualizar o esquema das conversas (pastas dos projetos).")?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -423,18 +440,78 @@ impl ConversationStore {
         finish(parts)
     }
 
-    /// Tira do projeto todas as conversas dele (o projeto foi apagado). Devolve quantas eram.
+    /// Tira do projeto todas as conversas dele e esquece a pasta dele (o projeto foi apagado).
+    /// Devolve quantas conversas eram.
     pub fn unlink_project(&self, project_id: i64) -> Result<usize> {
-        Ok(self.lock().execute(
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM project_folders WHERE project_id = ?1",
+            [project_id],
+        )?;
+        Ok(conn.execute(
             "UPDATE conversations SET project_id = NULL WHERE project_id = ?1",
             [project_id],
         )?)
+    }
+
+    /// A pasta de trabalho do projeto, se ele tem uma.
+    pub fn project_workdir(&self, project_id: i64) -> Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT workdir FROM project_folders WHERE project_id = ?1",
+                [project_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Grava a pasta de trabalho do projeto, ou a apaga (`None`, e o agente volta à pasta das
+    /// configurações). Quem chama confere se o projeto e a pasta existem.
+    pub fn set_project_workdir(&self, project_id: i64, workdir: Option<&str>) -> Result<()> {
+        let conn = self.lock();
+        match workdir.map(str::trim).filter(|w| !w.is_empty()) {
+            Some(folder) => conn.execute(
+                "INSERT INTO project_folders (project_id, workdir) VALUES (?1, ?2)
+                 ON CONFLICT (project_id) DO UPDATE SET workdir = excluded.workdir",
+                params![project_id, folder],
+            )?,
+            None => conn.execute(
+                "DELETE FROM project_folders WHERE project_id = ?1",
+                [project_id],
+            )?,
+        };
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_keeps_its_folder_until_it_is_cleared_or_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(dir.path().join("conversas.db")).unwrap();
+        assert_eq!(store.project_workdir(7).unwrap(), None);
+        store
+            .set_project_workdir(7, Some(r"C:\projetos\site"))
+            .unwrap();
+        store
+            .set_project_workdir(8, Some(r"C:\projetospi"))
+            .unwrap();
+        store
+            .set_project_workdir(7, Some(r"C:\projetos\site-novo"))
+            .unwrap();
+        assert_eq!(
+            store.project_workdir(7).unwrap().as_deref(),
+            Some(r"C:\projetos\site-novo")
+        );
+        store.set_project_workdir(7, Some("   ")).unwrap();
+        assert_eq!(store.project_workdir(7).unwrap(), None);
+        store.unlink_project(8).unwrap();
+        assert_eq!(store.project_workdir(8).unwrap(), None);
+    }
 
     fn new_conv(id: &str) -> NewConversation {
         NewConversation {

@@ -85,6 +85,11 @@ pub trait ServerControl: Send + Sync {
     async fn run(&self, control_url: &str, action: &ServerAction) -> Result<(), String>;
     /// O Claude Desktop como a bandeja o vê.
     async fn claude(&self, control_url: &str) -> ClaudeView;
+    /// Sobe o monitor da instalação sem janela, se ninguém serve a porta dele, e diz se subiu
+    /// agora. Ele fecha junto com o app. Os falsos dos testes não sobem nada.
+    async fn ensure_monitor(&self, _control_url: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Uma instalação do servidor: a pasta e o ambiente.
@@ -118,6 +123,22 @@ impl Installation {
         self.environment
     }
 
+    /// A pasta da instalação.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// O valor da chave `Run` do usuário com que o servidor abre a bandeja dele (`cia-tray`) no
+    /// logon (`Install-V2PanelStartup.ps1`).
+    pub fn tray_run_value(&self) -> String {
+        let title = if self.environment == "final" {
+            "Final"
+        } else {
+            "Canary"
+        };
+        format!("CIA Local AI v2 {title}")
+    }
+
     /// O executável que o pipe de administração precisa ter do outro lado.
     pub fn edge_exe(&self) -> PathBuf {
         self.root.join("bin").join("cia-edge.exe")
@@ -125,6 +146,20 @@ impl Installation {
 
     pub fn tray_exe(&self) -> PathBuf {
         self.root.join("bin").join("cia-tray.exe")
+    }
+
+    /// O monitor da instalação (`cia-monitor`), que o painel do app lê.
+    pub fn monitor_exe(&self) -> PathBuf {
+        self.root.join("bin").join("cia-monitor.exe")
+    }
+
+    /// A porta do monitor: `18095` no canary e `8095` no final (`docs/MONITOR.md` do servidor).
+    pub fn monitor_port(&self) -> u16 {
+        if self.environment == "final" {
+            8095
+        } else {
+            18095
+        }
     }
 
     pub fn panel_config(&self) -> PathBuf {
@@ -252,6 +287,8 @@ pub mod admin {
             "inference_busy" => {
                 "Há uma inferência ativa ou na fila. Tente de novo quando a fila esvaziar.".into()
             }
+            // o edge já diz quanto falta e o que fechar: o texto dele vai como veio
+            "insufficient_capacity" if !message.trim().is_empty() => message.trim().to_owned(),
             "insufficient_capacity" => {
                 "O modelo não cabe com as margens de segurança atuais.".into()
             }
@@ -706,6 +743,148 @@ impl ServerControl for InstalledControl {
         .await
         .unwrap_or_default()
     }
+
+    async fn ensure_monitor(&self, control_url: &str) -> Result<bool, String> {
+        let install = Self::installation(control_url)?;
+        tokio::task::spawn_blocking(move || monitor::ensure(&install))
+            .await
+            .map_err(|_| "A partida do monitor parou no meio.".to_owned())?
+    }
+}
+
+/// O monitor do servidor (`cia-monitor`), subido pelo app como a bandeja do servidor sobe o dela
+/// (`OpenPanel`), mas sem abrir o navegador: o painel do app lê o `/api/snapshot` dele (RAM, commit,
+/// "cabe / não cabe"). Ele roda num job do Windows que o app segura; quando o app sai, o job
+/// fecha e o monitor cai junto. Se outro já serve a porta (o da bandeja, por exemplo), nada sobe.
+mod monitor {
+    use super::Installation;
+
+    /// O monitor responde na porta dele.
+    pub fn serving(port: u16) -> bool {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(300))
+            .is_ok()
+    }
+
+    #[cfg(windows)]
+    pub fn ensure(install: &Installation) -> Result<bool, String> {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let port = install.monitor_port();
+        if serving(port) {
+            return Ok(false);
+        }
+        let exe = install.monitor_exe();
+        if !exe.is_file() {
+            return Err(format!(
+                "O monitor do servidor não foi encontrado em {}.",
+                exe.display()
+            ));
+        }
+        let mut command = Command::new(&exe);
+        command
+            .args(["--environment", install.environment()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        if let Some(folder) = exe.parent() {
+            command.current_dir(folder);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("O monitor do servidor não pôde subir: {e}"))?;
+        job::adopt(child.id());
+        // uma porta em uso ou um erro de partida aparecem no primeiro segundo
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        match child.try_wait() {
+            Ok(Some(status)) => Err(format!(
+                "O monitor do servidor saiu logo ao subir ({status}); a porta {port} pode estar em uso."
+            )),
+            _ => Ok(true),
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn ensure(_: &Installation) -> Result<bool, String> {
+        Err("O monitor do servidor só existe no Windows.".into())
+    }
+
+    /// O job que leva o monitor junto quando o app sai.
+    #[cfg(windows)]
+    mod job {
+        use std::sync::OnceLock;
+
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        };
+
+        /// O handle do job, aberto uma vez e nunca fechado: quem o fecha é o Windows, quando o app
+        /// sai, e é isso que encerra o monitor.
+        struct Job(HANDLE);
+        // SAFETY: um handle de job é um valor opaco do kernel; as chamadas que o usam são seguras
+        // de qualquer thread.
+        unsafe impl Send for Job {}
+        unsafe impl Sync for Job {}
+
+        static JOB: OnceLock<Option<Job>> = OnceLock::new();
+
+        fn handle() -> Option<HANDLE> {
+            JOB.get_or_init(|| {
+                // SAFETY: cria um job sem nome e sem atributos de segurança; o handle devolvido é
+                // checado antes do uso.
+                let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+                if job.is_null() {
+                    return None;
+                }
+                // SAFETY: a estrutura é zerada e só os limites básicos são preenchidos; o tamanho
+                // passado é o da própria estrutura.
+                let ok = unsafe {
+                    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                    limits.BasicLimitInformation.LimitFlags =
+                        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+                    SetInformationJobObject(
+                        job,
+                        JobObjectExtendedLimitInformation,
+                        (&raw const limits).cast(),
+                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    )
+                };
+                if ok == 0 {
+                    // SAFETY: o handle veio de CreateJobObjectW e não foi usado em outro lugar.
+                    unsafe { CloseHandle(job) };
+                    return None;
+                }
+                Some(Job(job))
+            })
+            .as_ref()
+            .map(|job| job.0)
+        }
+
+        /// Põe o processo no job. Sem job, o monitor fica até ser fechado à mão, como antes.
+        pub fn adopt(pid: u32) {
+            let Some(job) = handle() else {
+                return;
+            };
+            // SAFETY: abre o processo recém-criado só com os direitos que o job pede e fecha o
+            // handle logo depois; um processo que já saiu devolve nulo e é ignorado.
+            unsafe {
+                let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                if !process.is_null() {
+                    AssignProcessToJobObject(job, process);
+                    CloseHandle(process);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -748,11 +927,11 @@ mod tests {
     #[test]
     fn actions_come_from_the_interface_json() {
         let load: ServerAction =
-            serde_json::from_str(r#"{"kind":"load","model":"qwen-3.8"}"#).unwrap();
+            serde_json::from_str(r#"{"kind":"load","model":"qwen-4-35b"}"#).unwrap();
         assert_eq!(
             load,
             ServerAction::Load {
-                model: "qwen-3.8".into()
+                model: "qwen-4-35b".into()
             }
         );
         let local: ServerAction = serde_json::from_str(r#"{"kind":"claudeLocal"}"#).unwrap();
@@ -763,23 +942,23 @@ mod tests {
 
     #[test]
     fn the_admin_protocol_is_one_line_each_way() {
-        let line = admin::request_line("load", "qwen-3.8");
+        let line = admin::request_line("load", "qwen-4-35b");
         assert_eq!(line.last(), Some(&b'\n'));
         let sent: serde_json::Value = serde_json::from_slice(&line[..line.len() - 1]).unwrap();
         assert_eq!(
             sent,
-            serde_json::json!({"operation": "load", "model_id": "qwen-3.8"})
+            serde_json::json!({"operation": "load", "model_id": "qwen-4-35b"})
         );
 
-        let ok = br#"{"ok":true,"result":{"operation":"load","model":"qwen-3.8","status":"completed","active_model":"qwen-3.8"}}"#;
-        assert_eq!(admin::parse_response(ok, "load", "qwen-3.8"), Ok(()));
+        let ok = br#"{"ok":true,"result":{"operation":"load","model":"qwen-4-35b","status":"completed","active_model":"qwen-4-35b"}}"#;
+        assert_eq!(admin::parse_response(ok, "load", "qwen-4-35b"), Ok(()));
         // um resultado de outra operação ou de outro modelo não vale
-        assert!(admin::parse_response(ok, "switch", "qwen-3.8").is_err());
+        assert!(admin::parse_response(ok, "switch", "qwen-4-35b").is_err());
         assert!(admin::parse_response(ok, "load", "gemma").is_err());
         let busy =
             br#"{"ok":false,"error":{"code":"inference_busy","message":"busy","http_status":409}}"#;
         assert!(
-            admin::parse_response(busy, "load", "qwen-3.8")
+            admin::parse_response(busy, "load", "qwen-4-35b")
                 .unwrap_err()
                 .contains("inferência ativa")
         );

@@ -576,3 +576,69 @@ async fn a_conversation_belongs_to_a_project_moves_and_outlives_it() {
             .is_empty()
     );
 }
+
+/// A pasta de trabalho do projeto: só uma pasta que existe, vale para as conversas dele (a que
+/// nasce nele e a que é movida para ele) e some quando o projeto é apagado.
+#[tokio::test]
+async fn a_project_folder_is_where_its_agent_conversations_work() {
+    let h = harness(Scenario::Text, None).await;
+    let b = &h.backend;
+    let site = b
+        .project_save(crate::backend::ProjectDraft {
+            id: None,
+            name: "Site".into(),
+            summary: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(b.project_workdir_get(site.id).await.unwrap(), None);
+
+    // uma pasta que não existe, um caminho relativo e um projeto apagado são recusados
+    let missing = h.dir.path().join("nao-existe").display().to_string();
+    assert!(b.project_workdir_set(site.id, Some(missing)).await.is_err());
+    assert!(
+        b.project_workdir_set(site.id, Some("relativa".into()))
+            .await
+            .is_err()
+    );
+    assert!(b.project_workdir_get(999_999).await.is_err());
+
+    let folder = h.dir.path().join("site");
+    std::fs::create_dir_all(&folder).unwrap();
+    let saved = b
+        .project_workdir_set(site.id, Some(folder.display().to_string()))
+        .await
+        .unwrap();
+    assert_eq!(
+        saved.as_deref(),
+        Some(folder.display().to_string().as_str())
+    );
+
+    // a conversa que nasce no projeto usa a pasta dele; uma solta, não
+    let born = ChatRequest {
+        project_id: Some(site.id),
+        ..req("r1", "conv-site", RunMode::Agent, "oi")
+    };
+    assert_eq!(
+        b.inner().project_folder_of(&born).await,
+        Some(folder.clone())
+    );
+    let loose = req("r2", "conv-solta", RunMode::Agent, "oi");
+    assert_eq!(b.inner().project_folder_of(&loose).await, None);
+
+    // uma conversa movida para o projeto passa a usar a pasta dele
+    script(2, 0, &h.mock);
+    send(b, req("r3", "conv-movida", RunMode::Chat, "oi")).await;
+    b.conversation_move("conv-movida".into(), Some(site.id))
+        .await
+        .unwrap();
+    let moved = req("r4", "conv-movida", RunMode::Agent, "oi");
+    assert_eq!(
+        b.inner().project_folder_of(&moved).await,
+        Some(folder.clone())
+    );
+
+    // apagar o projeto esquece a pasta
+    b.project_delete(site.id).await.unwrap();
+    assert_eq!(b.inner().project_folder_of(&moved).await, None);
+}

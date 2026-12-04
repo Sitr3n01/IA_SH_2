@@ -34,7 +34,8 @@ function currentSettings() {
     effort,
     experimentalEffort: document.querySelector("#experimental-effort").checked,
     agentWorkdir: document.querySelector("#agent-workdir").value.trim(),
-    claudeLoadUserConfig: document.querySelector("#claude-user-config").checked
+    claudeLoadUserConfig: document.querySelector("#claude-user-config").checked,
+    startServer: document.querySelector("#start-server").checked
   };
 }
 /** Grava as configurações; a promessa diz se deu certo. */
@@ -53,8 +54,11 @@ function applySettings(s) {
   document.querySelector("#send-shortcut").value = s.sendShortcut;
   document.querySelector("#reduce-motion").checked = s.reduceMotion;
   app.dataset.reduceMotion = String(s.reduceMotion);
-  document.querySelector("#agent-workdir").value = s.agentWorkdir || "";
+  const workdir = document.querySelector("#agent-workdir");
+  workdir.value = s.agentWorkdir || "";
+  document.dispatchEvent(new CustomEvent("ia:workspace")); // o botão da pasta (pasta.js) mostra a padrão
   document.querySelector("#claude-user-config").checked = s.claudeLoadUserConfig !== false;
+  document.querySelector("#start-server").checked = s.startServer !== false;
   const engineSelect = document.querySelector("#engine-select");
   const engine = Object.keys(engineIds).find(name => engineIds[name] === s.engine);
   if (engine) engineSelect.value = engine;
@@ -139,7 +143,8 @@ document.querySelectorAll(".pg-composer__stop").forEach(button => button.addEven
 
 /* O histórico das conversas fica no backend (conversas.db): a interface só manda a mensagem nova. */
 /* projectId: o projeto em que a conversa nasce (só na primeira mensagem). */
-function startRun({ mode, route, conversationId, text, target, projectId = null }) {
+/* context e retry: o "Tentar com 512k" de uma recusa (só nesta rodada, sem gravar a mensagem de novo). */
+function startRun({ mode, route, conversationId, text, target, projectId = null, context = null, retry = false }) {
   const model = selectedModel();
   const run = { id: Api.newRunId(), target, fresh: true, mode, route, conversationId, text, answer: "", reasoning: null };
   if (!model) {
@@ -153,18 +158,83 @@ function startRun({ mode, route, conversationId, text, target, projectId = null 
     document.querySelector("#permission-section").hidden = true;
   }
   const req = {
-    runId: run.id, mode, conversationId, text, effort, model: model.id, projectId,
+    runId: run.id, mode, conversationId, text, effort, model: model.id, projectId, context, retry,
     engine: mode === "agent" ? (engineIds[document.querySelector("#engine-select").value] || "opencode") : null,
     history: []
   };
   Api.chatSend(req, event => handleChatEvent(run, event)).catch(failure).finally(() => {
-    delete run.target.dataset.waiting;
+    delete run.target.dataset.waiting; hideRunStatus(run);
     if (activeRun === run) { activeRun = null; setRunning(false); }
     pollModeState();
     refreshConversations();
   });
 }
 function clearPlaceholder(run) { if (run.fresh) { run.target.textContent = ""; run.fresh = false; } }
+/* ---- Linha de estado: o que o servidor faz enquanto a resposta não mostra nada novo ---- */
+const statusClients = { "claude-local": "o Claude Local", "claude-desktop": "o Claude Desktop", eigent: "o Eigent",
+  opencode: "o OpenCode", codex: "o Codex", "openai-python": "um programa em Python" };
+function statusDuration(seconds) {
+  if (seconds < 60) return seconds + " s";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + " min" + (seconds % 60 ? " " + (seconds % 60) + " s" : "");
+  return Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
+}
+function statusText(event) {
+  const tokens = Number.isFinite(event.tokens) ? event.tokens.toLocaleString("pt-BR") + " tokens" : null;
+  const parts = {
+    loading: ["Carregando o modelo", Number.isFinite(event.progress) ? Math.round(event.progress * 100) + "%" : null],
+    reading: ["Lendo o contexto"],
+    thinking: ["Pensando", tokens],
+    waiting: ["Na fila: o servidor atende " + (statusClients[event.client] || "outro programa")]
+  }[event.phase];
+  if (!parts) return null;
+  if (event.seconds >= 3) parts.push(statusDuration(event.seconds));
+  return parts.filter(Boolean).join(" · ");
+}
+function showRunStatus(run, event) {
+  const text = statusText(event);
+  if (!text) { hideRunStatus(run); if (run.fresh) run.target.dataset.waiting = "true"; return; }
+  if (!run.status) {
+    const line = document.createElement("p"); line.className = "run-status"; line.setAttribute("role", "status");
+    const label = document.createElement("span"); const hint = document.createElement("span"); hint.className = "run-status__hint";
+    line.append(label, hint); run.target.after(line); run.status = { line, label, hint };
+  }
+  run.status.label.textContent = text;
+  // uma espera longa lembra como parar
+  run.status.hint.textContent = event.seconds >= 30 ? "Esc interrompe" : "";
+  run.status.line.hidden = false;
+  delete run.target.dataset.waiting; // a linha substitui os três pontos
+  keepScrolledDown();
+}
+function hideRunStatus(run) { if (run.status) run.status.line.hidden = true; }
+/* ---- "Não cabe agora": a recusa do edge na própria resposta, com o texto como veio ---- */
+function showRefusal(run, event) {
+  clearPlaceholder(run);
+  const message = run.target.closest(".pg-msg");
+  message.classList.add("pg-msg--refusal");
+  run.target.textContent = "Não cabe agora.";
+  run.target.classList.add("refusal__title");
+  const text = document.createElement("p"); text.className = "refusal__text"; text.textContent = event.message;
+  const actions = document.createElement("div"); actions.className = "refusal__actions";
+  if (event.refusal.fits) {
+    const retry = document.createElement("button"); retry.type = "button"; retry.className = "pg-btn pg-btn--filled";
+    retry.textContent = "Tentar com " + event.refusal.fits;
+    retry.addEventListener("click", () => {
+      if (activeRun) { toast("Espere a resposta terminar ou toque em Parar."); return; }
+      text.remove(); actions.remove(); message.classList.remove("pg-msg--refusal");
+      run.target.classList.remove("refusal__title"); run.target.textContent = "";
+      startRun({ mode: run.mode, route: run.route, conversationId: run.conversationId, text: run.text, target: run.target,
+        context: event.refusal.fits, retry: true });
+    });
+    actions.append(retry);
+  }
+  const panel = document.createElement("button"); panel.type = "button"; panel.className = "pg-btn";
+  panel.textContent = "Abrir o painel do servidor";
+  panel.addEventListener("click", () => document.querySelector("#open-server").click());
+  actions.append(panel);
+  run.target.after(text, actions);
+  keepScrolledDown();
+}
 function keepScrolledDown() {
   const area = document.querySelector("#scroll-area");
   if (area.scrollHeight - area.scrollTop - area.clientHeight < 160) area.scrollTop = area.scrollHeight;
@@ -213,7 +283,7 @@ function renderTool(event) {
 }
 function handleChatEvent(run, event) {
   noteRunMetrics(run, event); // velocidade e anel de contexto (servidor.js)
-  if (!["queued", "started", "context", "usage", "metrics", "notice"].includes(event.type)) delete run.target.dataset.waiting;
+  if (!["queued", "started", "context", "usage", "metrics", "notice", "status"].includes(event.type)) delete run.target.dataset.waiting;
   switch (event.type) {
     case "queued": toast("Na fila: posição " + event.position + "."); break;
     case "started": clearPlaceholder(run); break;
@@ -222,6 +292,7 @@ function handleChatEvent(run, event) {
       run.answer += event.text; run.target.textContent += event.text; keepScrolledDown();
       break;
     case "reasoning": appendReasoning(run, event.text); keepScrolledDown(); break;
+    case "status": showRunStatus(run, event); break;
     case "tool": renderTool(event); keepScrolledDown(); break;
     case "usage": run.usage = event; break;
     case "notice": toast(event.message); break;
@@ -229,12 +300,14 @@ function handleChatEvent(run, event) {
     case "permissionRequest": showPermission(event); break;
     case "memoryGrantRequest": showMemoryRequest(event); break;
     case "done":
-      clearContextGrowing();
+      clearContextGrowing(); hideRunStatus(run);
       if (event.reason === "cancelled") toast("Resposta interrompida.");
       break;
     case "error":
-      clearContextGrowing();
-      if (run.fresh) clearPlaceholder(run), run.target.textContent = event.message;
+      clearContextGrowing(); hideRunStatus(run);
+      if (event.refusal) { showRefusal(run, event); break; }
+      // retract: o texto mostrado era o próprio erro (o Codex devolve o erro do servidor como resposta)
+      if (run.fresh || event.retract) clearPlaceholder(run), run.target.textContent = event.message;
       failure(event.message);
       break;
   }
@@ -323,7 +396,7 @@ document.querySelector("#profile-form").addEventListener("submit", () => {
     profileStatus.textContent = ok ? "Alterações salvas." : "Não foi possível salvar.";
   });
 });
-["#send-shortcut", "#reduce-motion", "#model-select", "#engine-select", "#agent-workdir", "#claude-user-config", "#experimental-effort"].forEach(selector =>
+["#send-shortcut", "#reduce-motion", "#model-select", "#engine-select", "#agent-workdir", "#claude-user-config", "#experimental-effort", "#start-server"].forEach(selector =>
   document.querySelector(selector).addEventListener("change", saveSettings));
 document.querySelector("#agent-workdir-pick").addEventListener("click", () => {
   const field = document.querySelector("#agent-workdir");
@@ -331,7 +404,8 @@ document.querySelector("#agent-workdir-pick").addEventListener("click", () => {
     if (!path) return; // cancelou: nada muda
     field.value = path;
     if (!Api.inTauri) toast("Pasta de exemplo: o seletor nativo só existe no app.");
-    saveSettings();
+    // gravada, o botão da pasta (pasta.js) e o diagnóstico leem de novo
+    saveSettings().then(() => document.dispatchEvent(new CustomEvent("ia:workspace")));
   }).catch(failure);
 });
 

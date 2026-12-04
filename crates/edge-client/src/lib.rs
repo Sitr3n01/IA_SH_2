@@ -383,6 +383,11 @@ async fn check(resp: Response) -> Result<Response> {
     {
         return Err(overflow);
     }
+    if status == StatusCode::SERVICE_UNAVAILABLE
+        && let Some(message) = error::parse_capacity(&text)
+    {
+        return Err(EdgeError::Capacity { message });
+    }
     let body = error::excerpt(&text);
     let code = status.as_u16();
     Err(match status {

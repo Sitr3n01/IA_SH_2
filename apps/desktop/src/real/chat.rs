@@ -8,7 +8,7 @@ use futures::StreamExt;
 use tokio::sync::Notify;
 
 use super::sink::emit;
-use super::{Finish, Inner};
+use super::{Finish, Inner, RunError};
 use crate::backend::{ChatEvent, ChatRequest, EventSink, HistoryMessage, HistoryRole, RunMode};
 
 /// Estimativa grosseira de tokens (português: cerca de 3 caracteres por token).
@@ -104,7 +104,7 @@ pub(super) async fn run(
     prior: &[HistoryMessage],
     sink: &EventSink,
     cancel: &Notify,
-) -> Result<Finish, String> {
+) -> Result<Finish, RunError> {
     debug_assert_eq!(req.mode, RunMode::Chat);
     if req.model.trim().is_empty() {
         return Err("Escolha um modelo antes de enviar.".into());
@@ -113,12 +113,13 @@ pub(super) async fn run(
         return Err(format!(
             "O modelo \"{}\" é só para o modo agente; escolha outro para o chat.",
             req.model
-        ));
+        )
+        .into());
     }
     inner.ensure_online().await?;
     let client = inner.env.client().map_err(|e| e.to_string())?;
     let known = inner.model_info(&req.model);
-    let profile = inner.resolve_profile(&req.model, Mode::Chat);
+    let profile = inner.resolve_profile(&req.model, Mode::Chat, req.context.as_deref());
     let output = profile
         .max_tokens
         .or(profile.max_output)
@@ -203,7 +204,13 @@ pub(super) async fn run(
                 Some(Err(EdgeError::ContextOverflow {
                     n_prompt, n_ctx, ..
                 })) if !produced => break (n_prompt, n_ctx),
-                Some(Err(e)) => return Err(e.to_string()),
+                Some(Err(EdgeError::Capacity { message })) => {
+                    return Err(RunError::Capacity {
+                        message,
+                        tier: profile.tier.clone(),
+                    });
+                }
+                Some(Err(e)) => return Err(e.to_string().into()),
                 None => break 'attempts Finish::Completed,
             }
         };
@@ -212,11 +219,11 @@ pub(super) async fn run(
 
         // Estouro: apara o histórico pelos números do servidor e tenta mais uma vez.
         if trimmed {
-            return Err(overflow_message(overflow.0, overflow.1));
+            return Err(overflow_message(overflow.0, overflow.1).into());
         }
         let shorter = trim_for_overflow(prior, &req.text, &messages, overflow, output);
         if shorter.len() >= messages.len() {
-            return Err(overflow_message(overflow.0, overflow.1));
+            return Err(overflow_message(overflow.0, overflow.1).into());
         }
         trimmed = true;
         messages = shorter;

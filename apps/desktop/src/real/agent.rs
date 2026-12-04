@@ -562,17 +562,32 @@ pub(super) async fn run(
     cancel: &Notify,
 ) -> Result<Finish, String> {
     let settings = inner.env.settings();
-    let workdir = settings
-        .agent_workdir
-        .clone()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or("Escolha a pasta de trabalho do agente em Configurações (Modelos e agentes) antes de usar o modo agente.")?;
-    if !workdir.is_dir() {
-        return Err(format!(
-            "A pasta de trabalho do agente não existe: {}.",
-            workdir.display()
-        ));
-    }
+    // a pasta do projeto da conversa, quando ele tem uma; senão, a das configurações
+    let workdir = match inner.project_folder_of(req).await {
+        Some(folder) => {
+            if !folder.is_dir() {
+                return Err(format!(
+                    "A pasta de trabalho do projeto não existe mais: {}. Escolha outra na página do projeto.",
+                    folder.display()
+                ));
+            }
+            folder
+        }
+        None => {
+            let folder = settings
+                .agent_workdir
+                .clone()
+                .filter(|p| !p.as_os_str().is_empty())
+                .ok_or("Escolha a pasta de trabalho do agente em Configurações (Modelos e agentes) antes de usar o modo agente.")?;
+            if !folder.is_dir() {
+                return Err(format!(
+                    "A pasta de trabalho do agente não existe: {}.",
+                    folder.display()
+                ));
+            }
+            folder
+        }
+    };
     let engine_id = req
         .engine
         .clone()
@@ -604,7 +619,7 @@ pub(super) async fn run(
     };
     emit(sink, ChatEvent::Started)?;
     inner.active.set(Arc::clone(sink));
-    let profile = inner.resolve_profile(&model, Mode::Agent);
+    let profile = inner.resolve_profile(&model, Mode::Agent, req.context.as_deref());
     inner.announce(sink, &model, Mode::Agent, &profile.warnings)?;
     let known = inner.model_info(&model);
     // O esforço só vai ao motor se o modelo declara a capacidade `reasoning`: o servidor
@@ -923,6 +938,28 @@ async fn turn(
         inner.close_entry(entry).await;
     }
     Ok(finish)
+}
+
+/// Reconhece uma resposta que é só o envelope de erro do edge (`{"error":{"message":…,"type":…}}`),
+/// com ou sem o aviso de metadados do Codex antes: o motor devolveu o erro do servidor como texto,
+/// e o turno terminaria como concluído (achado 3 da rodada real de 03/12). Devolve a mensagem
+/// para o usuário. Qualquer outro texto, inclusive um JSON com mais campos, é resposta.
+pub(super) fn engine_error_reply(text: &str) -> Option<String> {
+    let mut rest = text.trim();
+    if rest.starts_with("Warning: Model metadata for") {
+        rest = rest
+            .split_once("\n\n")
+            .map_or("", |(_, after)| after.trim());
+    }
+    let value: serde_json::Value = serde_json::from_str(rest).ok()?;
+    let envelope = value.as_object()?;
+    if envelope.len() != 1 {
+        return None;
+    }
+    let error = envelope.get("error")?.as_object()?;
+    error.get("type")?.as_str()?;
+    let message = error.get("message")?.as_str()?.trim();
+    (!message.is_empty()).then(|| format!("O servidor local recusou o pedido do motor: {message}"))
 }
 
 fn stop_reason(reason: &str, cancelled: bool, sink: &EventSink) -> Result<Finish, String> {
@@ -1246,5 +1283,28 @@ mod tests {
             ..prompt
         };
         assert_eq!(permission_texts(&plain).1, "bash: cargo test");
+    }
+
+    /// O texto exato que o Codex devolveu na rodada real de 03/12, e respostas que continuam respostas.
+    #[test]
+    fn an_edge_error_returned_as_the_answer_is_recognised() {
+        let codex = "Warning: Model metadata for `gemma4-12b-qat-ud-q4xl-256k` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\n\n{\"error\":{\"message\":\"tool type \\\"web_search\\\" is not supported by the local runtime\",\"type\":\"invalid_request_error\",\"param\":\"tools[12].type\",\"code\":\"unsupported_feature\"}}\n\n\n";
+        assert_eq!(
+            engine_error_reply(codex).as_deref(),
+            Some(
+                "O servidor local recusou o pedido do motor: tool type \"web_search\" is not supported by the local runtime"
+            )
+        );
+        assert!(engine_error_reply(r#"{"error":{"message":"x","type":"t"}}"#).is_some());
+        for answer in [
+            "Pronto, escrevi o arquivo.",
+            "",
+            r#"{"error":"x"}"#,
+            r#"{"error":{"message":"x"}}"#,
+            r#"{"error":{"message":"x","type":"t"},"id":1}"#,
+            "Warning: Model metadata for `m` not found.\n\nTudo certo.",
+        ] {
+            assert_eq!(engine_error_reply(answer), None, "{answer}");
+        }
     }
 }

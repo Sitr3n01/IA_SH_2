@@ -8,12 +8,15 @@ use std::time::{Duration, Instant};
 use edge_client::{EdgeClient, Inference, MonitorClient};
 
 use super::{Inner, lock};
+use crate::backend::Refusal;
 use crate::server_control::{ClaudeView, Installation, ServerAction};
 use crate::server_view::{self, Endpoints, ServerDetail, ServerView};
 
 /// O retrato do Claude Desktop sai de um processo da bandeja, que ainda testa o gateway: vale
 /// por um tempo.
 const CLAUDE_CACHE: Duration = Duration::from_secs(120);
+/// Intervalo mínimo entre duas tentativas de subir o monitor.
+const MONITOR_RETRY: Duration = Duration::from_secs(60);
 
 /// Solta a vez das ações do servidor ao sair, até num erro.
 struct Turn<'a>(&'a std::sync::atomic::AtomicBool);
@@ -65,11 +68,35 @@ impl Inner {
             return Fetched::default();
         };
         let (status, inference) = tokio::join!(client.status(), client.inference());
+        let status = status.ok().map(|s| s.raw);
+        // o edge responde e o monitor não: o app sobe o monitor da instalação
+        if status.is_some() {
+            self.start_monitor_soon();
+        }
         Fetched {
             snapshot: None,
-            status: status.ok().map(|s| s.raw),
+            status,
             inference: inference.ok(),
         }
+    }
+
+    /// Pede ao controle que suba o monitor, em segundo plano e no máximo uma vez por
+    /// [`MONITOR_RETRY`]: sem ele o painel perde a RAM, o commit e o "cabe / não cabe".
+    fn start_monitor_soon(&self) {
+        {
+            let mut last = lock(&self.monitor_attempt);
+            if last.is_some_and(|at| at.elapsed() < MONITOR_RETRY) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let control = std::sync::Arc::clone(&self.control);
+        let url = self.control_url();
+        tokio::spawn(async move {
+            if let Err(message) = control.ensure_monitor(&url).await {
+                eprintln!("monitor do servidor: {message}");
+            }
+        });
     }
 
     fn build_view(&self, fetched: &Fetched) -> ServerView {
@@ -91,7 +118,7 @@ impl Inner {
     }
 
     /// O plano de controle das configurações (o mesmo que o painel lê).
-    fn control_url(&self) -> String {
+    pub(super) fn control_url(&self) -> String {
         self.control_client()
             .as_ref()
             .map(EdgeClient::control_url)
@@ -137,6 +164,23 @@ impl Inner {
     pub(crate) async fn server_view(&self) -> ServerView {
         let fetched = self.fetch_server().await;
         self.build_view(&fetched)
+    }
+
+    /// O que oferecer depois de uma recusa por memória de `model` pedido em `tried`: o degrau que
+    /// cabe agora, quando é outro. O status do edge já faz a conta (num modelo com degraus cujo
+    /// teto não cabe, o veredicto é o do maior degrau que cabe).
+    pub(crate) async fn refusal(&self, model: &str, tried: Option<&str>) -> Refusal {
+        let view = self.server_view().await;
+        let fits = view
+            .models
+            .iter()
+            .find(|m| m.id == model && m.available)
+            .and_then(|m| m.capacity.tier.clone())
+            .filter(|tier| Some(tier.as_str()) != tried);
+        Refusal {
+            model: model.to_owned(),
+            fits,
+        }
     }
 
     /// A página completa: o painel, os dados como vieram e os endereços.

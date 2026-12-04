@@ -110,8 +110,9 @@
     const meta = h("div", { class: "mem-note__meta" });
     const project = showProject && projectName(note.projectId);
     if (project) {
-      const chip = h("a", { class: "mem-chip", href: "#p-" + note.projectId, title: "Abrir o projeto" }, icon("#i-folder"), project);
-      chip.addEventListener("click", () => { if (dialog.open) dialog.close(); }); // o projeto abre atrás das configurações
+      // o projeto mora nas configurações (Projetos): o chip abre a página dele lá
+      const chip = h("button", { type: "button", class: "mem-chip", title: "Abrir o projeto" }, icon("#i-folder"), project);
+      chip.addEventListener("click", () => window.ProjectSettings && window.ProjectSettings.open(note.projectId));
       meta.append(chip);
     }
     if (note.tags) meta.append(h("span", { text: note.tags.split(/\s+/).filter(Boolean).map(tag => "#" + tag).join(" ") }));
@@ -382,11 +383,8 @@
   }
 
   /* ---- Ligações ---- */
-  // recarrega ao abrir os painéis da memória nas configurações e as páginas de projetos
-  const app = document.querySelector("#app");
-  const pagesWithMemory = ["projetos", "projeto"];
-  new MutationObserver(() => { if (pagesWithMemory.includes(app.dataset.view)) refresh(false); }).observe(app, { attributes: true, attributeFilter: ["data-view"] });
-  const panels = ["#settings-memoria", "#settings-personalizacao"].map(id => document.querySelector(id));
+  // recarrega ao abrir os painéis da memória e dos projetos nas configurações
+  const panels = ["#settings-memoria", "#settings-personalizacao", "#settings-projetos"].map(id => document.querySelector(id));
   const panelOpen = () => dialog.open && panels.some(panel => !panel.hidden);
   panels.forEach(panel => new MutationObserver(() => { if (panelOpen()) refresh(false); }).observe(panel, { attributes: true, attributeFilter: ["hidden"] }));
   dialog.addEventListener("close", () => composer.close());
@@ -397,5 +395,5 @@
     onChange: fn => listeners.add(fn)
   };
   renderAll();
-  if (pagesWithMemory.includes(app.dataset.view) || panelOpen()) refresh(true);
+  if (panelOpen()) refresh(true);
 })();

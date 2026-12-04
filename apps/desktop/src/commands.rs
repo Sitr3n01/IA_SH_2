@@ -171,6 +171,25 @@ pub async fn conversation_move(
     backend.conversation_move(id, project_id).await
 }
 
+/// A pasta de trabalho do projeto (nula: o agente usa a das configurações).
+#[tauri::command]
+pub async fn project_workdir_get(
+    backend: State<'_, SharedBackend>,
+    project_id: i64,
+) -> Result<Option<String>, String> {
+    backend.project_workdir_get(project_id).await
+}
+
+/// Grava a pasta de trabalho do projeto (nula volta à das configurações) e devolve como ficou.
+#[tauri::command]
+pub async fn project_workdir_set(
+    backend: State<'_, SharedBackend>,
+    project_id: i64,
+    workdir: Option<String>,
+) -> Result<Option<String>, String> {
+    backend.project_workdir_set(project_id, workdir).await
+}
+
 /// Lê uma conversa com as mensagens.
 #[tauri::command]
 pub async fn conversation_get(
@@ -299,11 +318,20 @@ pub async fn notices_take(backend: State<'_, SharedBackend>) -> Result<Vec<Strin
 /// sem nenhuma permissão `dialog:*` no capability. A pasta não é gravada neste comando; a
 /// interface a coloca no campo e salva pelo caminho normal de `settings_save`.
 #[tauri::command]
-pub async fn workdir_pick(app: AppHandle, window: WebviewWindow) -> Result<Option<String>, String> {
+pub async fn workdir_pick(
+    app: AppHandle,
+    window: WebviewWindow,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
+    // o título vem da interface ("Pasta do projeto"); sem ele, o da pasta padrão
+    let title = title
+        .map(|t| t.trim().chars().take(80).collect::<String>())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Pasta de trabalho do agente".into());
     app.dialog()
         .file()
-        .set_title("Pasta de trabalho do agente")
+        .set_title(title)
         .set_parent(&window)
         .pick_folder(move |picked| {
             let _ = tx.send(picked);
@@ -312,6 +340,31 @@ pub async fn workdir_pick(app: AppHandle, window: WebviewWindow) -> Result<Optio
         .await
         .map_err(|_| "O seletor de pasta foi fechado sem resposta.".to_owned())?;
     folder_to_string(picked)
+}
+
+/// O diagnóstico: o que o app precisa no computador, o que falta e o conserto.
+#[tauri::command]
+pub async fn diagnostics_run(
+    backend: State<'_, SharedBackend>,
+) -> Result<Vec<crate::backend::DiagnosticItem>, String> {
+    backend.diagnostics().await
+}
+
+/// Como está a abertura com o Windows.
+#[tauri::command]
+pub async fn startup_get(
+    backend: State<'_, SharedBackend>,
+) -> Result<crate::system::StartupState, String> {
+    backend.startup_get().await
+}
+
+/// Liga ou desliga a abertura do app com o Windows.
+#[tauri::command]
+pub async fn startup_set(
+    backend: State<'_, SharedBackend>,
+    on: bool,
+) -> Result<crate::system::StartupState, String> {
+    backend.startup_set(on).await
 }
 
 /// Converte a escolha do diálogo no texto que a interface mostra no campo.
@@ -337,12 +390,17 @@ mod tests {
         let manifest = include_str!("../build.rs");
         for name in [
             "conversation_list",
+            "project_workdir_get",
+            "project_workdir_set",
             "conversation_get",
             "conversation_rename",
             "conversation_delete",
             "model_prefs_get",
             "model_prefs_save",
             "model_prefs_reset",
+            "diagnostics_run",
+            "startup_get",
+            "startup_set",
         ] {
             let allow = format!("\"allow-{}\"", name.replace('_', "-"));
             assert!(capability.contains(&allow), "{allow} falta no capability");

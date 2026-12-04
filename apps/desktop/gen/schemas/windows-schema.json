@@ -225,6 +225,12 @@
           "markdownDescription": "Enables the conversation_rename command without any pre-configured scope."
         },
         {
+          "description": "Enables the diagnostics_run command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-diagnostics-run",
+          "markdownDescription": "Enables the diagnostics_run command without any pre-configured scope."
+        },
+        {
           "description": "Enables the memory_delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-memory-delete",
@@ -327,6 +333,18 @@
           "markdownDescription": "Enables the project_save command without any pre-configured scope."
         },
         {
+          "description": "Enables the project_workdir_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-workdir-get",
+          "markdownDescription": "Enables the project_workdir_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the project_workdir_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-project-workdir-set",
+          "markdownDescription": "Enables the project_workdir_set command without any pre-configured scope."
+        },
+        {
           "description": "Enables the server_action command without any pre-configured scope.",
           "type": "string",
           "const": "allow-server-action",
@@ -361,6 +379,18 @@
           "type": "string",
           "const": "allow-settings-save",
           "markdownDescription": "Enables the settings_save command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the startup_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-startup-get",
+          "markdownDescription": "Enables the startup_get command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the startup_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-startup-set",
+          "markdownDescription": "Enables the startup_set command without any pre-configured scope."
         },
         {
           "description": "Enables the tray_hide command without any pre-configured scope.",
@@ -433,6 +463,12 @@
           "type": "string",
           "const": "deny-conversation-rename",
           "markdownDescription": "Denies the conversation_rename command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the diagnostics_run command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-diagnostics-run",
+          "markdownDescription": "Denies the diagnostics_run command without any pre-configured scope."
         },
         {
           "description": "Denies the memory_delete command without any pre-configured scope.",
@@ -537,6 +573,18 @@
           "markdownDescription": "Denies the project_save command without any pre-configured scope."
         },
         {
+          "description": "Denies the project_workdir_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-workdir-get",
+          "markdownDescription": "Denies the project_workdir_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the project_workdir_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-project-workdir-set",
+          "markdownDescription": "Denies the project_workdir_set command without any pre-configured scope."
+        },
+        {
           "description": "Denies the server_action command without any pre-configured scope.",
           "type": "string",
           "const": "deny-server-action",
@@ -571,6 +619,18 @@
           "type": "string",
           "const": "deny-settings-save",
           "markdownDescription": "Denies the settings_save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the startup_get command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-startup-get",
+          "markdownDescription": "Denies the startup_get command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the startup_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-startup-set",
+          "markdownDescription": "Denies the startup_set command without any pre-configured scope."
         },
         {
           "description": "Denies the tray_hide command without any pre-configured scope.",

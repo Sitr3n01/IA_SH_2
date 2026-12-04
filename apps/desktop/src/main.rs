@@ -11,6 +11,7 @@ mod demo;
 mod real;
 mod server_control;
 mod server_view;
+mod system;
 mod title_bar;
 mod tray;
 
@@ -36,6 +37,9 @@ fn build_backend() -> SharedBackend {
 fn main() {
     let backend = build_backend();
     let on_exit = Arc::clone(&backend);
+    let on_launch = Arc::clone(&backend);
+    // Aberto pelo Windows no logon: o app fica só na bandeja, sem mostrar a janela.
+    let in_tray = std::env::args().any(|arg| arg == system::TRAY_ARG);
     tauri::Builder::default()
         // Precisa ser o primeiro plugin. Abrir o app de novo (menu Iniciar, atalho) mostra a
         // janela que está na bandeja, em vez de criar uma segunda instância.
@@ -46,13 +50,21 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(backend)
         // A barra nasce clara; a interface a acerta com o tema salvo assim que carrega.
-        .setup(|app| {
+        .setup(move |app| {
             use tauri::Manager;
             if let Some(window) = app.get_webview_window("main") {
                 let _ = title_bar::paint(&window, false);
+                // a janela nasce oculta (tauri.conf.json) e só aparece quando não foi o logon
+                if !in_tray {
+                    let _ = window.show();
+                }
             }
             // o ícone na bandeja do Windows e a janela da central do servidor (oculta)
             tray::install(app)?;
+            // com a opção ligada, o servidor sobe junto (sem carregar modelo)
+            tauri::async_runtime::spawn(async move {
+                let _ = on_launch.startup_launch().await;
+            });
             Ok(())
         })
         // Fechar a janela principal só a esconde: o app continua na bandeja, com as conversas e
@@ -93,11 +105,16 @@ fn main() {
             commands::audit_recent,
             commands::conversation_list,
             commands::conversation_move,
+            commands::project_workdir_get,
+            commands::project_workdir_set,
             commands::conversation_get,
             commands::conversation_rename,
             commands::conversation_delete,
             commands::notices_take,
             commands::workdir_pick,
+            commands::diagnostics_run,
+            commands::startup_get,
+            commands::startup_set,
             commands::model_prefs_get,
             commands::model_prefs_save,
             commands::model_prefs_reset,

@@ -281,3 +281,78 @@ async fn a_failed_server_action_reports_and_frees_the_turn() {
     }
     assert_eq!(control.actions.lock().unwrap().len(), 2);
 }
+
+/// Com o edge no ar e o monitor fora, o painel pede ao controle que suba o monitor, no máximo uma
+/// vez por minuto; com o monitor no ar, não pede.
+#[tokio::test]
+async fn the_panel_asks_for_the_monitor_when_only_the_edge_answers() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use super::tests::{RecordingControl, harness_with};
+
+    let control = Arc::new(RecordingControl::default());
+    let shared = Arc::clone(&control);
+    let h = harness_with(Scenario::Text, None, move |deps| {
+        deps.server_control = Some(shared);
+    })
+    .await;
+    point(&h, CLOSED, None);
+    h.backend.server_snapshot().await.unwrap();
+    h.backend.server_snapshot().await.unwrap();
+    for _ in 0..50 {
+        if control.monitor_calls.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(control.monitor_calls.load(Ordering::SeqCst), 1);
+
+    // com o monitor respondendo, ninguém pede de novo
+    *h.backend.inner().monitor_attempt.lock().unwrap() = None;
+    point(&h, &h.mock.root_url(), None);
+    h.mock
+        .set_monitor_snapshot(Some(json!({ "edge": { "reachable": true, "status": {} } })));
+    h.backend.server_snapshot().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(control.monitor_calls.load(Ordering::SeqCst), 1);
+}
+
+/// Com o modelo carregando no servidor e a resposta demorando, a conversa recebe a linha de estado
+/// com o progresso da carga; a linha não entra na resposta guardada.
+#[tokio::test]
+async fn a_slow_answer_gets_the_status_line_from_the_server() {
+    use super::tests::{Events, request};
+    use crate::backend::RunMode;
+
+    let h = harness(Scenario::Text, None).await;
+    point(&h, &h.mock.root_url(), None);
+    h.mock.set_monitor_snapshot(Some(json!({
+        "edge": { "reachable": true,
+                  "status": { "gate": { "active": 1, "queued": 0, "active_client": "ia-sh" } } },
+        "activity": { "phase": "loading", "progress": { "model": "mock-chat", "ratio": 0.42 } }
+    })));
+    h.mock.set_token_delay(Duration::from_millis(1100));
+    let events = Events::default();
+    h.backend
+        .chat_send(request("status-1", RunMode::Chat, "oi"), events.sink())
+        .await
+        .unwrap();
+    let all = events.all();
+    let loading = all.iter().any(|e| {
+        matches!(e, ChatEvent::Status { phase, progress, .. }
+            if phase == "loading" && *progress == Some(0.42))
+    });
+    assert!(loading, "{all:?}");
+    // nenhuma linha depois do fim da rodada
+    let done = all
+        .iter()
+        .position(|e| matches!(e, ChatEvent::Done { .. }))
+        .unwrap();
+    assert!(
+        all[done..]
+            .iter()
+            .all(|e| !matches!(e, ChatEvent::Status { .. }))
+    );
+    assert!(!events.text().contains("Carregando"));
+}

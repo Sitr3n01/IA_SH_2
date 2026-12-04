@@ -7,9 +7,10 @@
  * as mesmas funções devolvem dados de demonstração iguais aos do protótipo.
  *
  * Contrato (JSON em camelCase, espelhando src/backend.rs):
- *   Settings    { nickname, fullName, sendShortcut: "enter"|"ctrl-enter", reduceMotion, model (chat), agentModel, engine, effort, agentWorkdir, claudeLoadUserConfig }
+ *   Settings    { nickname, fullName, sendShortcut: "enter"|"ctrl-enter", reduceMotion, model (chat), agentModel, engine, effort, agentWorkdir, claudeLoadUserConfig, startServer }
  *   ModelInfo   { id, name, description, agentCapable, role: "chat"|"agent"|"both" }
- *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, projectId|null (só na 1ª mensagem), history }
+ *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, projectId|null (só na 1ª mensagem),
+ *                 context|null (degrau só desta rodada), retry (repete a última mensagem, já guardada), history }
  *               (o backend monta o histórico pelo banco das conversas e ignora `history`; mande [])
  *   Conversas guardadas (conversas.db; só texto, nunca na memória pessoal):
  *   ConversationSummary { id, title, mode: "chat"|"agent", engine|null, model|null, projectId|null, createdAt, updatedAt (ms Unix) }
@@ -19,7 +20,8 @@
  *             | { type: "tool", id, title|null, kind|null, status|null: "pending"|"running"|"complete"|"failed", detail|null }
  *             | { type: "permissionRequest", id, title, command, description, who }
  *             | { type: "memoryGrantRequest", id, scopes: ["profile"|"projects"|"memories"], reason }
- *             | { type: "done", reason: "completed"|"cancelled" } | { type: "error", message }
+ *             | { type: "done", reason: "completed"|"cancelled" }
+ *             | { type: "error", message, retract?, refusal?: { model, fits|null } }  (refusal: o modelo não cabe agora)
  *   ModeState   { holder: "free"|"chat"|"agent", chatAvailable, agentAvailable, reason|null, queuePosition|null, serverOnline, reloading: { model, tier, reason }|null }
  *   ModelInfo.profile (ver docs/CONTRATO-PERFIS.md): { fixed, tiers[{name,label,tokens,experimental,admissible}], autoCeiling, reasoningQualified, thinkingToggle, modes: { chat, agent: ModeProfile|null } }
  *   Prefs       { context: "auto"|tier|null, thinking: "on"|"off"|null, effort|null, temperature, topP, topK, minP, presencePenalty, repeatPenalty, maxTokens }  (null = padrão)
@@ -46,6 +48,8 @@
  *   MemoryNote  { id, projectId|null, title, body, tags, createdAt, updatedAt }   MemoryDraft  { id|null, projectId|null, title, body, tags }
  *   ProjectNote { id, name, summary, updatedAt }                                   ProjectDraft { id|null, name, summary }
  *   ProfileFact { key, value }
+ *   DiagnosticItem { id, label, ok, detail, agentOnly, fix?: { kind: "command", command } | { kind: "pickWorkdir" } }
+ *   StartupState   { withWindows (o app abre com o Windows, na bandeja), oldTray (a bandeja antiga do servidor também abre) }
  *   AuditItem   { id, at, subject, scope: "profile"|"projects"|"memories", action, query, resultIds: string[], decision }
  */
 (function () {
@@ -57,14 +61,15 @@
   const tier = (name, label, tokens, extra) => ({ name, label, tokens, experimental: false, admissible: true, ...extra });
   const sampling = (t, topP, topK, minP, pres, rep) => ({ temperature: t, topP, topK, minP, presencePenalty: pres, repeatPenalty: rep });
   const demoModels = [
-    { id: "qwen-3.8", name: "Qwen 3.8", description: "Modelo local pesado (27B)", agentCapable: true, role: "both",
-      profile: { fixed: false, autoCeiling: "64k", reasoningQualified: true, thinkingToggle: true,
-        tiers: [tier("32k", "32k", 32768), tier("64k", "64k", 65536), tier("128k", "128k", 131072, { admissible: false })],
+    { id: "qwen-4-35b", name: "Qwen 4 35B", description: "Modelo local de agente, com contexto longo", agentCapable: true, role: "both",
+      profile: { fixed: false, autoCeiling: "256k", reasoningQualified: true, thinkingToggle: true,
+        tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072), tier("256k", "256k", 262144),
+          tier("512k", "512k", 524288, { admissible: false }), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
         modes: {
-          chat: { thinking: "on", effort: { default: "low", selectable: ["low"], experimental: ["medium", "xhigh"] },
-            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7 }, maxTokens: 8192 },
-          agent: { thinking: "on", effort: { default: "medium", selectable: ["medium"], experimental: ["xhigh"] },
-            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7 }, maxTokens: 8192 } } } },
+          chat: { thinking: "on", effort: { default: "low", selectable: ["low", "high"], experimental: ["xhigh"] },
+            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7, topP: 0.8, presencePenalty: 1.5 }, maxTokens: 16384 },
+          agent: { thinking: "on", effort: { default: "high", selectable: ["low", "high"], experimental: ["xhigh"] },
+            sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: { temperature: 0.7, topP: 0.8, presencePenalty: 1.5 }, maxTokens: 16384 } } } },
     { id: "gpt-oss-20b", name: "gpt-oss 20B", description: "Modelo local com raciocínio ajustável", agentCapable: true, role: "both",
       profile: { fixed: false, autoCeiling: "128k", reasoningQualified: true, thinkingToggle: false,
         tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072)],
@@ -113,22 +118,47 @@
   }
   const demoDefaults = {
     nickname: "Usuário", fullName: "", sendShortcut: "enter", reduceMotion: false,
-    model: "qwen-3.8", agentModel: "qwen-3.8", engine: "opencode", effort: "medium", experimentalEffort: false, agentWorkdir: "", claudeLoadUserConfig: true
+    model: "gemma-12b-qat", agentModel: "gemma-12b-qat", engine: "opencode", effort: "medium", experimentalEffort: false, agentWorkdir: "", claudeLoadUserConfig: true,
+    startServer: true
   };
   const demoChatAnswer = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui, com a mesma tipografia e os controles desta conversa.";
   const demoAgentAnswer = "Vou conferir a organização do projeto e validar os testes. Antes de executar um comando, peço a sua permissão.";
   const demoCancelled = new Set();
+  const demoProjectFolders = new Map([[1, "C:\\Users\\você\\Documents\\IA_SH_2"]]); // pasta de cada projeto, só em RAM
+  /* O diagnóstico e a abertura com o Windows, de mentira: faltam os adaptadores, e a pasta padrão
+     vem das configurações (o "Escolher…" do diagnóstico a resolve). */
+  const demoStartup = { withWindows: false, oldTray: true };
+  async function demoDiagnostics() {
+    const workdir = (await demoSettingsGet()).agentWorkdir;
+    const item = (id, label, ok, detail, agentOnly, fix) => ({ id, label, ok, detail, agentOnly, ...(fix ? { fix } : {}) });
+    return [
+      item("server", "Servidor de IA", true, "Instalado em C:\\IA\\local-ai-v2, ambiente canary, respondendo.", false),
+      item("tasks", "Tarefas do Windows", true, "Roteador e edge registrados.", false),
+      item("monitor", "Monitor do servidor", true, "Respondendo; o painel do servidor lê dele.", false),
+      item("keys", "Chaves do servidor", true, "Inferência e Claude no Gerenciador de Credenciais.", false),
+      item("node", "Node.js", true, "Versão 22.14.0, no PATH.", true),
+      item("opencode", "OpenCode", true, "Encontrado em C:\\Users\\você\\AppData\\Roaming\\npm\\opencode.exe.", true),
+      item("adapters", "Adaptadores do Claude e do Codex", false,
+        "Faltam ou estão em outra versão na pasta .tools: claude-agent-acp 0.113.0; codex-acp 2.12.1. O comando instala as versões presas, baixando do npm.",
+        true, { kind: "command", command: "& \"C:\\Users\\você\\IA_SH_2\\scripts\\instalar-ferramentas.ps1\"" }),
+      item("bridge", "Ponte de memória", true, "central-mcp.exe ao lado do app.", true),
+      workdir
+        ? item("workdir", "Pasta de trabalho do agente", true, workdir + ".", true)
+        : item("workdir", "Pasta de trabalho do agente", false,
+          "Nenhuma escolhida. Sem ela, o agente só trabalha nos projetos que têm pasta.", true, { kind: "pickWorkdir" })
+    ];
+  }
   const demoLoaded = {};
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   /* ---- Servidor de demonstração: a máquina do dono, com números plausíveis ---- */
   const demoCaps = { // GiB: VRAM pedida, RAM física pedida (com a reserva), commit pedido (com a reserva)
-    "qwen-3.8": { vram: 11.4, ram: 11.9, commit: 25.4 },
+    "qwen-4-35b": { vram: 7.9, ram: 11.5, commit: 10.0 },
     "gpt-oss-20b": { vram: 11.1, ram: 9.8, commit: 22.0 },
     "gemma-12b-qat": { vram: 9.7, ram: 8.6, commit: 26.9 },
-    "qwen-3.6-35b": { vram: 12.5, ram: 18.2, commit: 32.6 }
+    "qwen-4-35b-iq3": { vram: 8.2, ram: 17.0, commit: 10.0 }
   };
-  const demoServerModels = [...demoModels.map(m => [m.id, m.name]), ["qwen-3.6-35b", "Qwen 3.6 35B-A3B"]];
+  const demoServerModels = [...demoModels.map(m => [m.id, m.name]), ["qwen-4-35b-iq3", "Qwen 4 35B IQ3"]];
   let demoActive = null, demoLive = null, demoLast = null;
   let demoOnline = true, demoBootUntil = 0; // as ações do painel desligam e religam o servidor de mentira
   function demoServerSnapshot() {
@@ -217,14 +247,19 @@
 
   /* Snapshot de monitor de demonstração para a página completa, coerente com demoServerSnapshot. */
   const demoProfiles = {
-    "qwen-3.8": { display: "Qwen 3.8 27B | UD-Q3_K_XL | 128k context", weights: "Qwen3.8-27B-UD-Q3_K_XL", ctx: 131072, out: 8192, kv: "q4_0", reasoning: 6144, compact: 114688,
-      caps: { chat_completions: true, streaming: true, function_calling: true, reasoning: true, structured_output: false, responses: false } },
+    "qwen-4-35b": { display: "Qwen 4 35B-A3B | UD-IQ1_M | 512k context", weights: "Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002", ctx: 524288, out: 16384, kv: "q4_0", reasoning: 6144, compact: 450560, moe: 40,
+      runtime: "b12973", caps: { chat_completions: true, streaming: true, function_calling: false, reasoning: false, structured_output: false, responses: false } },
     "gpt-oss-20b": { display: "gpt-oss 20B | MXFP4 | 128k context", weights: "gpt-oss-20b-MXFP4", ctx: 131072, out: 16384, kv: "q8_0", reasoning: null, compact: 114688,
       caps: { chat_completions: true, streaming: true, function_calling: false, reasoning: false, structured_output: false, responses: false } },
     "gemma-12b-qat": { display: "Gemma 4 12B QAT | UD-Q4_K_XL | 256k context", weights: "gemma-4-12b-it-qat-UD-Q4_K_XL", ctx: 262144, out: 20480, kv: "q4_0", reasoning: 6144, compact: 229376,
       caps: { chat_completions: true, streaming: true, function_calling: false, reasoning: true, structured_output: false, responses: false } },
-    "qwen-3.6-35b": { display: "Qwen 3.6 35B-A3B | UD-Q2_K_XL | 256k context", weights: "Qwen3.6-35B-A3B-UD-Q2_K_XL", ctx: 262144, out: 32768, kv: "q4_0", reasoning: 6144, compact: 221184, moe: 8,
+    "qwen-4-35b-iq3": { display: "Qwen 4 35B-A3B | UD-IQ3_XXS | 512k context", weights: "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002", ctx: 524288, out: 16384, kv: "q4_0", reasoning: 6144, compact: 450560, moe: 40, runtime: "b12973",
       caps: { chat_completions: true, streaming: true, function_calling: false, reasoning: true, structured_output: false, responses: false } }
+  };
+  const demoRuntimes = {
+    b10549: { id: "amd-rocm-qwen38", engine: "llama.cpp", variant: "upstream", backend: "ROCm", commit: "b10549", checkpoint_capable: false },
+    b10225: { id: "unsloth-runtime-candidate", engine: "llama.cpp", variant: "unsloth", backend: "ROCm", commit: "b10225", checkpoint_capable: false },
+    b12973: { id: "amd-rocm-b12973", engine: "llama.cpp", variant: "upstream", backend: "ROCm", commit: "b12973", checkpoint_capable: false }
   };
   const demoRequests = [];
   const demoTimeline = [
@@ -246,8 +281,8 @@
         reason: m.reason, loaded_tier: m.loadedTier, context_tokens: p.ctx,
         capacity: { required_vram_gib: m.capacity.requiredVramGiB, device_vram_gib: 15.9, required_physical_gib: m.capacity.requiredPhysicalGiB,
           physical_headroom_gib: m.capacity.physicalHeadroomGiB, required_commit_gib: m.capacity.requiredCommitGiB,
-          commit_headroom_gib: m.capacity.commitHeadroomGiB, measured: m.id !== "qwen-3.6-35b" },
-        runtime: { id: "amd-rocm-qwen38", engine: "llama.cpp", variant: "upstream", backend: "ROCm", commit: "b10549", checkpoint_capable: false },
+          commit_headroom_gib: m.capacity.commitHeadroomGiB, measured: !m.id.startsWith("qwen-4") },
+        runtime: demoRuntimes[p.runtime || (m.id.startsWith("gemma") ? "b10225" : "b10549")],
         profile: { weights: p.weights, cache_type_k: p.kv, cache_type_v: p.kv, max_output_tokens: p.out, n_predict: p.out,
           reasoning_budget: p.reasoning, compact_threshold_tokens: p.compact, moe_offload: p.moe ? { cpu_moe_layers: p.moe } : undefined },
         checkpoints: { configured: true, ctx_checkpoints: 32, runtime_capable: false } };
@@ -259,12 +294,9 @@
         capacity: { model: view.publicModel, device_vram_gib: 15.9 },
         models: view.models.map(m => ({ id: m.id, display_name: demoProfiles[m.id].display, capabilities: demoProfiles[m.id].caps })),
         model_statuses: modelStatuses,
-        runtimes: [
-          { id: "amd-rocm-qwen38", engine: "llama.cpp", variant: "upstream", backend: "ROCm", commit: "b10549", checkpoint_capable: false },
-          { id: "unsloth-runtime-candidate", engine: "llama.cpp", variant: "unsloth", backend: "ROCm", commit: "b10225", checkpoint_capable: false }
-        ],
-        deployment: { environment: "canary", release: "rel/canary-eigent-models-20261127", version: "2.0.0-canary.1", commit: "dfa7668",
-          source_dirty: false, status: "active", created_utc: "2026-11-27T16:53:00Z" }
+        runtimes: Object.values(demoRuntimes),
+        deployment: { environment: "canary", release: "canary-roster-qwen4-20261204", version: "v2-canary-20261204.1", commit: "fc23428",
+          source_dirty: false, status: "active", created_utc: "2026-12-04T12:00:00Z" }
       } },
       activity: { phase: view.phase === "idle" ? (view.activeModel ? "ready" : "idle") : view.phase },
       machine: { cpu_name: "AMD Ryzen 7 7700X", cores: 8, threads: 16 },
@@ -323,15 +355,15 @@
   }
   const hoursAgo = n => Date.now() - n * 3600000;
   const demoConversations = [
-    { id: "demo-interface", title: "Pensar a interface do projeto", mode: "chat", engine: null, model: "qwen-3.8", projectId: 1, createdAt: hoursAgo(1), updatedAt: hoursAgo(1),
+    { id: "demo-interface", title: "Pensar a interface do projeto", mode: "chat", engine: null, model: "gemma-12b-qat", projectId: 1, createdAt: hoursAgo(1), updatedAt: hoursAgo(1),
       messages: [
         { role: "user", content: "Como podemos deixar a interface do projeto mais tranquila de usar?" },
         { role: "assistant", content: "Podemos trazer a atmosfera do Ahri para este espaço e manter a conversa no centro da experiência." }] },
-    { id: "demo-referencias", title: "Organizar minhas referências", mode: "chat", engine: null, model: "qwen-3.8", projectId: null, createdAt: hoursAgo(2), updatedAt: hoursAgo(2),
+    { id: "demo-referencias", title: "Organizar minhas referências", mode: "chat", engine: null, model: "gemma-12b-qat", projectId: null, createdAt: hoursAgo(2), updatedAt: hoursAgo(2),
       messages: [
         { role: "user", content: "Me ajude a organizar minhas referências." },
         { role: "assistant", content: "Podemos reunir suas referências por assunto e registrar a ideia central de cada uma." }] },
-    { id: "demo-motores", title: "Comparar os motores de agente", mode: "agent", engine: "opencode", model: "qwen-3.8", projectId: null, createdAt: hoursAgo(3), updatedAt: hoursAgo(3),
+    { id: "demo-motores", title: "Comparar os motores de agente", mode: "agent", engine: "opencode", model: "qwen-4-35b", projectId: 1, createdAt: hoursAgo(3), updatedAt: hoursAgo(3),
       messages: [
         { role: "user", content: "Compare os motores de agente deste projeto." },
         { role: "assistant", content: "Vou conferir a organização do projeto e comparar a clareza das propostas e o controle sobre as ações." }] }
@@ -351,12 +383,23 @@
   }
   async function demoChatSend(req, onEvent) {
     const agent = req.mode === "agent";
-    demoRecord(req, "user", req.text);
+    if (!req.retry) demoRecord(req, "user", req.text); // a repetida já está guardada
     onEvent({ type: "started" });
     const history = demoConversations.find(c => c.id === req.conversationId);
     const prompt = 900 + Math.round((history ? history.messages.reduce((sum, m) => sum + m.content.length, 0) : 0) / 3.6);
     demoLive = { model: req.model, startedAt: performance.now(), loading: false, firstAt: null, pieces: 0, prompt };
     const found = demoModels.find(m => m.id === req.model);
+    // na demonstração, "1M" numa mensagem ao Qwen 4 mostra a recusa do edge por falta de VRAM;
+    // o "Tentar com 512k" manda o degrau só desta rodada, e aí cabe
+    if (found && found.id === "qwen-4-35b" && /\b1M\b/.test(req.text) && !req.context) {
+      onEvent({ type: "status", phase: "none", seconds: 0 }); await sleep(500);
+      onEvent({ type: "error", refusal: { model: found.id, fits: "512k" },
+        message: "Não há VRAM livre para o modelo qwen-4-35b no contexto de 1024k agora: ele precisa de 11,6 GiB e há 8,3 GiB livres. "
+          + "A placa entrega 12,7 GiB antes de passar para a memória compartilhada, e o resto da máquina já ocupa 4,4 GiB. Faltam 3,3 GiB. "
+          + "Feche programas que usam a GPU, como o navegador, jogos ou papel de parede animado, ou escolha um contexto menor ou outro modelo." });
+      demoLive = null;
+      return;
+    }
     if (found) {
       const wanted = demoPrefsFor(found.id)[agent ? "agent" : "chat"].context;
       const tierName = wanted && wanted !== "auto" ? wanted : found.profile.autoCeiling;
@@ -368,11 +411,15 @@
       if (first || grow) {
         demoLive.loading = true;
         demoTimeline.push({ at: new Date().toISOString(), code: "model_loading", severity: "info", model: found.id, detail: "request" });
-        await sleep(1400); demoLive.loading = false;
+        // a linha de estado, como o backend real manda a partir do retrato do servidor
+        for (let step = 1; step <= 4; step++) { onEvent({ type: "status", phase: "loading", progress: step / 5, seconds: 0 }); await sleep(350); }
+        demoLive.loading = false;
         demoTimeline.push({ at: new Date().toISOString(), code: "model_loaded", severity: "ok", model: found.id, detail: "request", value: 1400 });
       }
       demoActive = found.id;
     }
+    onEvent({ type: "status", phase: "reading", seconds: 0 }); await sleep(700);
+    onEvent({ type: "status", phase: "none", seconds: 0 });
     const words = (agent ? demoAgentAnswer : demoChatAnswer).split(" ");
     let reply = "";
     const finish = () => {
@@ -435,10 +482,10 @@
       { id: 1, projectId: null, title: "Receita de bolo", body: "Bolo de limão com raspas e farinha integral.", tags: "cozinha", createdAt: demoStamp, updatedAt: demoStamp }
     ],
     audit: [
-      { id: 4, at: "2026-11-28T14:21:09.000Z", subject: "opencode/qwen-3.8", scope: "profile", action: "perfil_ler", query: "", resultIds: ["cidade", "idioma"], decision: "allow_once" },
-      { id: 3, at: "2026-11-28T14:20:41.000Z", subject: "opencode/qwen-3.8", scope: "projects", action: "projetos_listar", query: "", resultIds: [], decision: "deny" },
-      { id: 2, at: "2026-11-28T14:02:17.000Z", subject: "opencode/qwen-3.8", scope: "memories", action: "memoria_buscar", query: "bolo", resultIds: ["1"], decision: "allow_session" },
-      { id: 1, at: "2026-11-28T14:01:50.000Z", subject: "opencode/qwen-3.8", scope: "memories", action: "memoria_buscar", query: "interface", resultIds: [], decision: "deny_timeout" }
+      { id: 4, at: "2026-11-28T14:21:09.000Z", subject: "opencode/qwen-4-35b", scope: "profile", action: "perfil_ler", query: "", resultIds: ["cidade", "idioma"], decision: "allow_once" },
+      { id: 3, at: "2026-11-28T14:20:41.000Z", subject: "opencode/qwen-4-35b", scope: "projects", action: "projetos_listar", query: "", resultIds: [], decision: "deny" },
+      { id: 2, at: "2026-11-28T14:02:17.000Z", subject: "opencode/qwen-4-35b", scope: "memories", action: "memoria_buscar", query: "bolo", resultIds: ["1"], decision: "allow_session" },
+      { id: 1, at: "2026-11-28T14:01:50.000Z", subject: "opencode/qwen-4-35b", scope: "memories", action: "memoria_buscar", query: "interface", resultIds: [], decision: "deny_timeout" }
     ]
   };
   const memoryFail = message => Promise.reject(message);
@@ -507,8 +554,28 @@
     settingsGet: () => inTauri ? call("settings_get") : demoSettingsGet(),
     /** Salva as configurações completas e devolve o que foi gravado. */
     settingsSave: settings => inTauri ? call("settings_save", { settings }) : demoSettingsSave(settings),
-    /** Abre o seletor nativo de pasta; devolve o caminho ou null se cancelou. Fora do Tauri, devolve uma pasta de exemplo. */
-    workdirPick: async () => inTauri ? call("workdir_pick") : "C:\\Users\\você\\projeto-demo",
+    /** Abre o seletor de pastas do Windows (com `title`, se vier); devolve o caminho ou null se cancelou. Fora do Tauri, devolve uma pasta de exemplo. */
+    workdirPick: async title => inTauri ? call("workdir_pick", { title: title || null }) : "C:\\Users\\você\\projeto-demo",
+    /** O diagnóstico: DiagnosticItem[]. */
+    diagnostics: async () => inTauri ? call("diagnostics_run") : demoDiagnostics(),
+    /** A abertura com o Windows: StartupState. */
+    startupGet: async () => inTauri ? call("startup_get") : { ...demoStartup },
+    /** Liga ou desliga a abertura com o Windows e devolve como ficou. */
+    startupSet: async on => {
+      if (inTauri) return call("startup_set", { on });
+      Object.assign(demoStartup, { withWindows: Boolean(on), oldTray: !on });
+      return { ...demoStartup };
+    },
+    /** A pasta de trabalho do projeto (null: o agente usa a das configurações). */
+    projectWorkdirGet: async projectId => inTauri ? call("project_workdir_get", { projectId })
+      : (demoMemory.projects.some(p => p.id === projectId) ? demoProjectFolders.get(projectId) || null : Promise.reject("Este projeto não existe mais.")),
+    /** Grava a pasta de trabalho do projeto (null volta à das configurações) e devolve como ficou. */
+    projectWorkdirSet: async (projectId, workdir) => {
+      if (inTauri) return call("project_workdir_set", { projectId, workdir: workdir || null });
+      if (!demoMemory.projects.some(p => p.id === projectId)) throw "Este projeto não existe mais.";
+      if (workdir) demoProjectFolders.set(projectId, workdir); else demoProjectFolders.delete(projectId);
+      return workdir || null;
+    },
     /** Lista os modelos disponíveis. */
     modelsList: async () => inTauri ? call("models_list") : copy(demoModels),
     /** Preferências do modelo nos dois modos: { chat: Prefs, agent: Prefs } (null = padrão). */
@@ -612,6 +679,7 @@
       demoMemory.projects = demoMemory.projects.filter(p => p.id !== id);
       demoMemory.memories.forEach(m => { if (m.projectId === id) m.projectId = null; });
       demoConversations.forEach(c => { if (c.projectId === id) c.projectId = null; });
+      demoProjectFolders.delete(id);
     }),
     /** Perfil, ordenado pela chave. */
     profileGet: async () => inTauri ? call("profile_get") : copy(demoMemory.profile).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0),

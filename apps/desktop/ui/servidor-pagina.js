@@ -44,7 +44,7 @@
   const manifestModel = id => ((status() && status().models) || []).find(m => m.id === id) || null;
   const appModel = id => typeof allModels !== "undefined" ? allModels.find(m => m.id === id) || null : null;
   const viewModel = id => detail && detail.view.models.find(m => m.id === id);
-  /** O nome do manifesto como título: "Qwen 3.8 27B · UD-Q3_K_XL · 128k context". */
+  /** O nome do manifesto como título: "Qwen 4 35B-A3B · UD-IQ1_M · 512k context". */
   function displayName(id) {
     const manifest = manifestModel(id);
     const name = (manifest && manifest.display_name) || (viewModel(id) && viewModel(id).name) || id;

@@ -1,7 +1,7 @@
 //! Backend de demonstração: dados parecidos com os do protótipo, sem rede,
 //! sem GPU e sem gravar nada em disco.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -23,34 +23,34 @@ use crate::backend::{
 const CHAT_ANSWER: &str = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui.";
 const AGENT_ANSWER: &str = "Vou conferir a organização do projeto e validar os testes. Antes de executar um comando, peço a sua permissão.";
 
-/// Snapshot de monitor de demonstração: a máquina do dono, com o Qwen carregado e o Inkling sem
-/// RAM para entrar.
+/// Snapshot de monitor de demonstração: a máquina do dono, com o Qwen 4 (IQ1_M) carregado e o
+/// Qwen 4 IQ3_XXS sem RAM para entrar.
 fn demo_monitor_snapshot() -> serde_json::Value {
     serde_json::json!({
         "edge": {
             "reachable": true,
             "status": {
-                "ready": true, "active_model": "qwen-3.8",
+                "ready": true, "active_model": "qwen-4-35b",
                 "gate": { "active": 0, "queued": 0 },
-                "capacity": { "model": "qwen-3.8", "device_vram_gib": 15.9 },
+                "capacity": { "model": "qwen-4-35b", "device_vram_gib": 15.9 },
                 "models": [
-                    { "id": "qwen-3.8", "display_name": "Qwen 3.8", "loaded_tier": "64k" },
-                    { "id": "inkling-2-mini", "display_name": "Inkling 2 Mini" }
+                    { "id": "qwen-4-35b", "display_name": "Qwen 4 35B", "loaded_tier": "128k" },
+                    { "id": "qwen-4-35b-iq3", "display_name": "Qwen 4 35B IQ3" }
                 ],
                 "model_statuses": [
-                    { "id": "qwen-3.8", "available": true, "active": true, "process_state": "running",
-                      "reason": "model_already_running", "loaded_tier": "64k", "capacity": {} },
-                    { "id": "inkling-2-mini", "available": false, "active": false, "process_state": "stopped",
+                    { "id": "qwen-4-35b", "available": true, "active": true, "process_state": "running",
+                      "reason": "model_already_running", "loaded_tier": "128k", "capacity": {} },
+                    { "id": "qwen-4-35b-iq3", "available": false, "active": false, "process_state": "stopped",
                       "reason": "insufficient_physical_memory",
-                      "capacity": { "required_vram_gib": 12.5, "device_vram_gib": 15.9, "reserve_vram_gib": 1.0,
-                                    "required_physical_gib": 18.2, "physical_headroom_gib": 17.4,
+                      "capacity": { "required_vram_gib": 11.2, "device_vram_gib": 15.9, "reserve_vram_gib": 3.0,
+                                    "required_physical_gib": 17.0, "physical_headroom_gib": 14.6,
                                     "reserve_physical_gib": 2.0, "reclaimable_physical_gib": 6.5,
-                                    "required_commit_gib": 32.6, "commit_headroom_gib": 39.0,
+                                    "required_commit_gib": 10.0, "commit_headroom_gib": 39.0,
                                     "reserve_commit_gib": 4.0 } }
                 ]
             },
             "inference": { "live": [], "recent": [
-                { "model": "qwen-3.8", "prompt_tokens": 9120, "cached_tokens": 8800, "output_tokens": 412,
+                { "model": "qwen-4-35b", "prompt_tokens": 9120, "cached_tokens": 8800, "output_tokens": 412,
                   "decode_tokens_per_second": 31.4 }
             ] }
         },
@@ -58,8 +58,8 @@ fn demo_monitor_snapshot() -> serde_json::Value {
         "machine": { "cpu_name": "AMD Ryzen 7 7700X", "cores": 8, "threads": 16 },
         "hardware": {
             "gpu_name": "AMD Radeon RX 9070 XT", "gpu_util": 4.0, "vram_total_mib": 16304.0,
-            "vram_dedicated_mib": 12390.0, "vram_shared_mib": 610.0,
-            "model_process": { "vram_dedicated_mib": 8900.0 }, "cpu_util": 6.0,
+            "vram_dedicated_mib": 8390.0, "vram_shared_mib": 610.0,
+            "model_process": { "vram_dedicated_mib": 4900.0 }, "cpu_util": 6.0,
             "ram_total_bytes": 33_393_000_000.0_f64, "ram_used_bytes": 21_600_000_000.0_f64,
             "commit_limit_bytes": 67_750_000_000.0_f64, "commit_used_bytes": 47_200_000_000.0_f64,
             "disk_read_bytes_per_second": 120_000.0, "disk_write_bytes_per_second": 60_000.0,
@@ -69,12 +69,12 @@ fn demo_monitor_snapshot() -> serde_json::Value {
     })
 }
 
-/// Perfil de demonstração do Qwen: cinco degraus (o último experimental) e padrões nos dois modos.
+/// Perfil de demonstração do Qwen 4: cinco degraus (o último experimental) e o cartão do modelo.
 fn demo_qwen_profile() -> ModelProfileInfo {
     let tier = |name: &str, tokens: u32, experimental: bool| TierInfo {
         name: name.into(),
         tokens,
-        max_output: Some(8192),
+        max_output: Some(16384),
         compact: Some(tokens / 4 * 3),
         experimental,
         admissible: true,
@@ -83,8 +83,8 @@ fn demo_qwen_profile() -> ModelProfileInfo {
         thinking: Thinking::On,
         effort: EffortInfo {
             default: Some(effort_default),
-            selectable: vec![EffortLevel::Low, EffortLevel::Medium],
-            experimental: vec![EffortLevel::High, EffortLevel::XHigh],
+            selectable: vec![EffortLevel::Low, EffortLevel::High],
+            experimental: vec![EffortLevel::XHigh],
         },
         sampling: SamplingFields {
             temperature: Some(1.0),
@@ -102,34 +102,34 @@ fn demo_qwen_profile() -> ModelProfileInfo {
             presence_penalty: Some(1.5),
             ..SamplingFields::default()
         },
-        max_tokens: Some(8192),
+        max_tokens: Some(16384),
     };
     ModelProfileInfo {
         fixed: false,
         tiers: vec![
             tier("32k", 32768, false),
-            tier("64k", 65536, false),
             tier("128k", 131072, false),
             tier("256k", 262144, false),
+            tier("512k", 524_288, false),
             tier("1024k", 1_048_576, true),
         ],
-        auto_ceiling: "128k".into(),
+        auto_ceiling: "256k".into(),
         reasoning_qualified: true,
         thinking_toggle: true,
         chat: Some(mode(EffortLevel::Low)),
-        agent: Some(mode(EffortLevel::Medium)),
+        agent: Some(mode(EffortLevel::High)),
     }
 }
 
-/// O Inkling de demonstração não declara `cia`: um degrau fixo.
-fn demo_inkling_profile() -> ModelProfileInfo {
+/// O gpt-oss de demonstração não declara `cia`: um degrau fixo, o caso de um modelo sem perfil.
+fn demo_fixed_profile() -> ModelProfileInfo {
     ModelProfileInfo::fixed(131072)
 }
 
 fn demo_profile(model: &str) -> Option<ModelProfileInfo> {
     match model {
-        "qwen-3.8" => Some(demo_qwen_profile()),
-        "inkling-2-mini" => Some(demo_inkling_profile()),
+        "qwen-4-35b" => Some(demo_qwen_profile()),
+        "gpt-oss-20b" => Some(demo_fixed_profile()),
         _ => None,
     }
 }
@@ -223,7 +223,7 @@ fn demo_audit() -> Vec<AuditItem> {
             AuditItem {
                 id,
                 at: at.into(),
-                subject: "opencode/qwen-3.8".into(),
+                subject: "opencode/qwen-4-35b".into(),
                 scope: scope.into(),
                 action: action.into(),
                 query: query.into(),
@@ -294,7 +294,7 @@ fn demo_conversations() -> Vec<DemoConversation> {
                 title: title.into(),
                 mode,
                 engine: (mode == RunMode::Agent).then(|| "opencode".into()),
-                model: Some("qwen-3.8".into()),
+                model: Some("qwen-4-35b".into()),
                 project_id: None,
                 created_at: at,
                 updated_at: at,
@@ -376,6 +376,10 @@ pub struct DemoBackend {
     memory: Mutex<DemoMemory>,
     conversations: Mutex<Vec<DemoConversation>>,
     prefs: Mutex<ModelPrefsData>,
+    /// A pasta de trabalho de cada projeto (só em RAM).
+    project_folders: Mutex<HashMap<i64, String>>,
+    /// A abertura com o Windows, só em memória.
+    startup: Mutex<crate::system::StartupState>,
 }
 
 impl DemoBackend {
@@ -450,18 +454,24 @@ impl DemoBackend {
             memory: Mutex::new(DemoMemory::new()),
             conversations: Mutex::new(demo_conversations()),
             prefs: Mutex::new(ModelPrefsData::default()),
+            project_folders: Mutex::new(HashMap::new()),
+            startup: Mutex::new(crate::system::StartupState {
+                with_windows: false,
+                old_tray: true,
+            }),
             settings: Mutex::new(Settings {
                 nickname: "Usuário".into(),
                 full_name: String::new(),
                 send_shortcut: SendShortcut::Enter,
                 reduce_motion: false,
-                model: "qwen-3.8".into(),
-                agent_model: "qwen-3.8".into(),
+                model: "qwen-4-35b".into(),
+                agent_model: "qwen-4-35b".into(),
                 engine: "opencode".into(),
                 effort: Effort::Medium,
                 experimental_effort: false,
                 agent_workdir: String::new(),
                 claude_load_user_config: true,
+                start_server: true,
             }),
             cancelled: Mutex::new(HashSet::new()),
         }
@@ -494,20 +504,20 @@ impl Backend for DemoBackend {
     async fn models_list(&self) -> Result<Vec<ModelInfo>, String> {
         Ok(vec![
             ModelInfo {
-                id: "qwen-3.8".into(),
-                name: "Qwen 3.8".into(),
+                id: "qwen-4-35b".into(),
+                name: "Qwen 4 35B".into(),
                 description: "Modelo local".into(),
                 agent_capable: true,
                 role: "both".into(),
                 profile: ProfileView::new(&demo_qwen_profile(), true, true),
             },
             ModelInfo {
-                id: "inkling-2-mini".into(),
-                name: "Inkling 2 Mini".into(),
+                id: "gpt-oss-20b".into(),
+                name: "gpt-oss 20B".into(),
                 description: "Modelo local".into(),
                 agent_capable: false,
                 role: "chat".into(),
-                profile: ProfileView::new(&demo_inkling_profile(), true, false),
+                profile: ProfileView::new(&demo_fixed_profile(), true, false),
             },
         ])
     }
@@ -816,6 +826,142 @@ impl Backend for DemoBackend {
         Ok(found.summary.clone())
     }
 
+    async fn project_workdir_get(&self, project_id: i64) -> Result<Option<String>, String> {
+        if !self.memory()?.projects.iter().any(|p| p.id == project_id) {
+            return Err(gone("Este projeto"));
+        }
+        let folders = self.project_folders.lock().map_err(|e| e.to_string())?;
+        Ok(folders.get(&project_id).cloned())
+    }
+
+    async fn project_workdir_set(
+        &self,
+        project_id: i64,
+        workdir: Option<String>,
+    ) -> Result<Option<String>, String> {
+        if !self.memory()?.projects.iter().any(|p| p.id == project_id) {
+            return Err(gone("Este projeto"));
+        }
+        let folder = workdir
+            .map(|w| w.trim().to_owned())
+            .filter(|w| !w.is_empty());
+        let mut folders = self.project_folders.lock().map_err(|e| e.to_string())?;
+        match &folder {
+            Some(path) => folders.insert(project_id, path.clone()),
+            None => folders.remove(&project_id),
+        };
+        Ok(folder)
+    }
+
+    async fn diagnostics(&self) -> Result<Vec<crate::backend::DiagnosticItem>, String> {
+        use crate::backend::{DiagnosticFix, DiagnosticItem};
+        let item =
+            |id: &str, label: &str, ok: bool, detail: &str, agent_only: bool| DiagnosticItem {
+                id: id.into(),
+                label: label.into(),
+                ok,
+                detail: detail.into(),
+                agent_only,
+                fix: None,
+            };
+        let workdir = self
+            .settings
+            .lock()
+            .map_err(|e| e.to_string())?
+            .agent_workdir
+            .clone();
+        let mut adapters = item(
+            "adapters",
+            "Adaptadores do Claude e do Codex",
+            false,
+            "Faltam na pasta .tools. O comando instala as versões presas, baixando do npm.",
+            true,
+        );
+        adapters.fix = Some(DiagnosticFix::Command {
+            command: r#"& ".\scripts\instalar-ferramentas.ps1""#.into(),
+        });
+        let mut folder = if workdir.trim().is_empty() {
+            item(
+                "workdir",
+                "Pasta de trabalho do agente",
+                false,
+                "Nenhuma escolhida. Sem ela, o agente só trabalha nos projetos que têm pasta.",
+                true,
+            )
+        } else {
+            item(
+                "workdir",
+                "Pasta de trabalho do agente",
+                true,
+                &format!("{workdir}."),
+                true,
+            )
+        };
+        if !folder.ok {
+            folder.fix = Some(DiagnosticFix::PickWorkdir);
+        }
+        Ok(vec![
+            item(
+                "server",
+                "Servidor de IA",
+                true,
+                r"Instalado em C:\IA\local-ai-v2, ambiente canary, respondendo.",
+                false,
+            ),
+            item(
+                "tasks",
+                "Tarefas do Windows",
+                true,
+                "Roteador e edge registrados.",
+                false,
+            ),
+            item(
+                "monitor",
+                "Monitor do servidor",
+                true,
+                "Respondendo; o painel do servidor lê dele.",
+                false,
+            ),
+            item(
+                "keys",
+                "Chaves do servidor",
+                true,
+                "Inferência e Claude no Gerenciador de Credenciais.",
+                false,
+            ),
+            item("node", "Node.js", true, "Versão 22.14.0, no PATH.", true),
+            item(
+                "opencode",
+                "OpenCode",
+                true,
+                "Encontrado no npm global.",
+                true,
+            ),
+            adapters,
+            item(
+                "bridge",
+                "Ponte de memória",
+                true,
+                "central-mcp.exe ao lado do app.",
+                true,
+            ),
+            folder,
+        ])
+    }
+
+    async fn startup_get(&self) -> Result<crate::system::StartupState, String> {
+        Ok(*self.startup.lock().map_err(|e| e.to_string())?)
+    }
+
+    async fn startup_set(&self, on: bool) -> Result<crate::system::StartupState, String> {
+        let mut state = self.startup.lock().map_err(|e| e.to_string())?;
+        *state = crate::system::StartupState {
+            with_windows: on,
+            old_tray: !on,
+        };
+        Ok(*state)
+    }
+
     async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String> {
         self.conversations()?
             .iter()
@@ -855,11 +1001,13 @@ mod tests {
             run_id: "r1".into(),
             mode,
             conversation_id: "c1".into(),
-            model: "qwen-3.8".into(),
+            model: "qwen-4-35b".into(),
             engine: None,
             effort: Effort::Low,
             text: text.into(),
             project_id: None,
+            context: None,
+            retry: false,
             history: Vec::new(),
         }
     }
@@ -880,21 +1028,21 @@ mod tests {
         let prefs = Prefs {
             effort: Some("low".into()),
             temperature: Some(9.0),
-            context: Some("64k".into()),
+            context: Some("128k".into()),
             ..Prefs::default()
         };
         let saved = backend
-            .model_prefs_save("qwen-3.8".into(), RunMode::Chat, prefs)
+            .model_prefs_save("qwen-4-35b".into(), RunMode::Chat, prefs)
             .await
             .unwrap();
         assert_eq!(saved.prefs.chat.effort.as_deref(), Some("low"));
-        assert_eq!(saved.prefs.chat.context.as_deref(), Some("64k"));
+        assert_eq!(saved.prefs.chat.context.as_deref(), Some("128k"));
         assert_eq!(saved.prefs.chat.temperature, None);
         assert!(saved.warnings.iter().any(|w| w.contains("temperature")));
-        let got = backend.model_prefs_get("qwen-3.8".into()).await.unwrap();
+        let got = backend.model_prefs_get("qwen-4-35b".into()).await.unwrap();
         assert_eq!(got, saved.prefs);
         let reset = backend
-            .model_prefs_reset("qwen-3.8".into(), RunMode::Chat)
+            .model_prefs_reset("qwen-4-35b".into(), RunMode::Chat)
             .await
             .unwrap();
         assert_eq!(reset.prefs, PrefsView::default());

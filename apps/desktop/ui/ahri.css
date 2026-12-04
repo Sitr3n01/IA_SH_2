@@ -248,6 +248,11 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
 /* Enquanto a resposta não começa: três pontos que pulsam (parados com a redução de movimento). */
 [data-waiting='true']::after { content: ''; display: inline-block; width: 26px; height: 8px; vertical-align: middle; background: radial-gradient(circle, var(--ink-muted) 2.4px, transparent 2.9px) 0 50% / 9px 8px repeat-x; opacity: .6; animation: ahri-thinking 1.3s ease-in-out infinite; }
 @keyframes ahri-thinking { 0%, 100% { opacity: .25; } 50% { opacity: .75; } }
+/* Linha de estado da resposta: o que o servidor faz enquanto não aparece nada novo (carregando, lendo, pensando, na fila). */
+.run-status { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-2) 0 0; color: var(--ink-muted); font-size: var(--text-body-sm); line-height: 1.4; }
+.run-status[hidden] { display: none; }
+.run-status::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-muted); animation: ahri-thinking 1.3s ease-in-out infinite; }
+.run-status__hint { opacity: .75; }
 
 /* Troca de tela: o compositor desliza do centro para a base, e o conteúdo esmaece. A barra lateral
    e o painel do servidor (na raiz) trocam na hora. Só um compositor aparece por vez. */
@@ -269,3 +274,32 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
   .app.nav-open .app-nav { transition: transform 300ms var(--ease-out), visibility 0s; }
   .nav-scrim { transition: opacity 300ms ease; }
 }
+
+/* Primeira abertura: uma linha discreta embaixo do compositor do início (decisão do dono, 04/12) */
+.first-run { margin: var(--space-4) 0 0; text-align: center; color: var(--ink-muted); font-size: var(--text-body-sm); }
+.first-run[hidden] { display: none; }
+.first-run__link { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.first-run__link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 2px; }
+
+/* "Não cabe agora": a recusa por memória do edge na própria resposta (decisão do dono, 04/12) */
+.pg-msg--refusal .refusal__title { font-weight: 600; }
+.refusal__text { color: var(--ink-muted); }
+.refusal__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
+/* O botão da pasta de trabalho no compositor (só no modo agente) e o menu dele (decisão do dono, 04/12) */
+.workspace-trigger { gap: 6px; }
+.workspace-trigger[hidden] { display: none; }
+.workspace-trigger__icon { flex: none; width: 14px; height: 14px; }
+.workspace-name { min-width: 0; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-menu { width: 340px; }
+.workspace-search { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 2px 2px 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-inputs); color: var(--ink-muted); }
+.workspace-search:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.workspace-search .pg-icon { flex: none; width: 15px; height: 15px; }
+.workspace-search input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 13px; }
+.workspace-search input::placeholder { color: var(--ink-muted); opacity: 1; }
+.ws-option { justify-content: flex-start; }
+.ws-option__icon { display: grid; place-items: center; flex: none; width: 18px; color: var(--ink-muted); }
+.ws-option__icon .pg-icon { width: 16px; height: 16px; }
+.ws-option__text { flex: 1; min-width: 0; }
+.ws-option__text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-empty { margin: 0; padding: 6px 12px; color: var(--ink-muted); font-size: var(--text-body-sm); }

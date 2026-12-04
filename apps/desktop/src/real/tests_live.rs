@@ -30,7 +30,7 @@ use memory::NewMemory;
 use memory::broker::{DEFAULT_DECIDE_TIMEOUT, pipe_path};
 use serde_json::{Value, json};
 
-use super::tests::{RecordingControl, engine_available, tools_dir};
+use super::tests::{FakeSystem, RecordingControl, engine_available, tools_dir};
 use super::{Deps, RealBackend, resolve_central_mcp};
 use crate::backend::{
     Backend, ChatEvent, ChatRequest, DoneReason, Effort, EventSink, Holder, MemoryGrantAnswer,
@@ -188,6 +188,8 @@ fn live_deps(out: &Path) -> Deps {
         agent_idle_timeout: super::agent::DEFAULT_IDLE_TIMEOUT,
         // o teste não carrega, troca nem encerra nada no servidor
         server_control: Some(Arc::new(RecordingControl::default())),
+        // o teste ao vivo não mexe na abertura com o Windows
+        system: Some(Arc::new(FakeSystem::default())),
     }
 }
 
@@ -405,7 +407,7 @@ impl Turn {
             .events
             .iter()
             .find_map(|(_, e)| match e {
-                ChatEvent::Error { message } => Some(message.clone()),
+                ChatEvent::Error { message, .. } => Some(message.clone()),
                 _ => None,
             })
             .or_else(|| self.result.clone().err())
@@ -793,6 +795,8 @@ impl Live {
             effort: Effort::Medium,
             text,
             project_id: None,
+            context: None,
+            retry: false,
             history: Vec::new(),
         }
     }
@@ -1294,6 +1298,7 @@ async fn the_app_against_the_real_server() {
         experimental_effort: false,
         agent_workdir: work.to_string_lossy().into_owned(),
         claude_load_user_config: false,
+        start_server: false,
     };
     backend
         .settings_save(settings)

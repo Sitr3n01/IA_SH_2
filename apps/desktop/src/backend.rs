@@ -52,6 +52,35 @@ pub struct Settings {
     /// O Claude importa as skills e os hooks do usuário para a pasta do app (padrão: ligado).
     #[serde(default = "default_true")]
     pub claude_load_user_config: bool,
+    /// Ao abrir, o app sobe o servidor se ele estiver parado (padrão: ligado).
+    #[serde(default = "default_true")]
+    pub start_server: bool,
+}
+
+/// Um item do diagnóstico (Configurações → Modelos e agentes).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticItem {
+    pub id: String,
+    pub label: String,
+    pub ok: bool,
+    /// O que foi encontrado ou o que falta, numa frase.
+    pub detail: String,
+    /// Só o modo agente precisa dele (sem ele, o chat funciona).
+    pub agent_only: bool,
+    /// O conserto que a interface oferece, quando há um.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<DiagnosticFix>,
+}
+
+/// O conserto de um item do diagnóstico.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DiagnosticFix {
+    /// Um comando para o dono copiar e rodar no PowerShell.
+    Command { command: String },
+    /// Escolher a pasta padrão do agente.
+    PickWorkdir,
 }
 
 fn default_true() -> bool {
@@ -579,6 +608,14 @@ pub struct ChatRequest {
     /// com a concessão do dono.
     #[serde(default)]
     pub project_id: Option<i64>,
+    /// Degrau só desta mensagem ("Tentar com 512k" depois de uma recusa por memória); `None` usa
+    /// a escolha guardada do modelo.
+    #[serde(default)]
+    pub context: Option<String>,
+    /// Repete a última mensagem do usuário, que ficou guardada sem resposta (depois de uma
+    /// recusa): ela não é gravada de novo.
+    #[serde(default)]
+    pub retry: bool,
     /// Obsoleto: o backend real monta o histórico pelo banco das conversas e ignora este campo.
     /// Fica só para a interface antiga não quebrar.
     #[serde(default)]
@@ -605,6 +642,22 @@ pub enum ChatEvent {
     Reasoning {
         /// Texto a acrescentar.
         text: String,
+    },
+    /// O que o servidor faz com o pedido enquanto não aparece texto novo (a mesma leitura do
+    /// painel do servidor): a interface mostra isso no lugar dos três pontos.
+    #[serde(rename_all = "camelCase")]
+    Status {
+        /// `loading` (carregando o modelo), `reading` (lendo o contexto), `thinking` (gerando
+        /// sem texto visível), `waiting` (o servidor atende outro programa) ou `none` (some).
+        phase: String,
+        /// Fração da carga do modelo, de 0 a 1, quando o monitor mede.
+        progress: Option<f64>,
+        /// Segundos nesta fase.
+        seconds: u64,
+        /// Tokens gerados sem texto visível.
+        tokens: Option<u32>,
+        /// Quem o servidor atende, quando não é o app (`claude-local`, `eigent`).
+        client: Option<String>,
     },
     /// O contexto que atendeu a rodada (só no chat, quando o servidor informa).
     Context {
@@ -654,7 +707,23 @@ pub enum ChatEvent {
     Error {
         /// Mensagem para o usuário.
         message: String,
+        /// O texto que a resposta já mostrou era o próprio erro (o envelope do edge que o Codex
+        /// devolve como resposta): a interface o troca pela mensagem.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retract: bool,
+        /// O modelo não cabe agora (a recusa por memória do edge): a interface mostra o texto do
+        /// edge e oferece o degrau que cabe.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<Refusal>,
     },
+}
+
+/// Uma recusa por memória: o modelo e o maior degrau dele que cabe agora, quando é outro.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refusal {
+    pub model: String,
+    pub fits: Option<String>,
 }
 
 /// Andamento de uma ferramenta do agente. Campos ausentes mantêm o valor anterior.
@@ -1125,6 +1194,16 @@ pub trait Backend: Send + Sync + 'static {
         id: String,
         project_id: Option<i64>,
     ) -> Result<ConversationSummary, String>;
+    /// A pasta de trabalho do projeto, onde o agente das conversas dele trabalha (`None`: a das
+    /// configurações). Erro se o projeto não existe.
+    async fn project_workdir_get(&self, project_id: i64) -> Result<Option<String>, String>;
+    /// Grava a pasta de trabalho do projeto, ou a apaga (`None`), e devolve como ficou. A pasta
+    /// precisa existir. Erro se o projeto não existe.
+    async fn project_workdir_set(
+        &self,
+        project_id: i64,
+        workdir: Option<String>,
+    ) -> Result<Option<String>, String>;
     /// Uma conversa com as mensagens. Erro se ela não existe.
     async fn conversation_get(&self, id: String) -> Result<ConversationDetail, String>;
     /// Troca o título e devolve como ficou. Erro se ela não existe.
@@ -1156,6 +1235,18 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<(), String>;
     /// O Claude Desktop como a bandeja do servidor o vê.
     async fn server_claude(&self) -> Result<crate::server_control::ClaudeView, String>;
+    /// O diagnóstico: o que o app precisa no computador e o que falta, com o conserto.
+    async fn diagnostics(&self) -> Result<Vec<DiagnosticItem>, String>;
+    /// Como está a abertura com o Windows.
+    async fn startup_get(&self) -> Result<crate::system::StartupState, String>;
+    /// Liga ou desliga a abertura do app com o Windows (na bandeja). Ligada, a bandeja antiga
+    /// do servidor deixa de abrir sozinha; desligada, volta como estava.
+    async fn startup_set(&self, on: bool) -> Result<crate::system::StartupState, String>;
+    /// Na abertura do app: sobe o servidor se a opção está ligada, ele está instalado e parado.
+    /// Diz se mandou subir. Nenhum modelo carrega por isso.
+    async fn startup_launch(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     /// Avisos de inicialização (por exemplo, configuração inválida). Cada aviso sai uma vez só.
     async fn notices_take(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())

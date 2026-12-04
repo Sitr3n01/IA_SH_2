@@ -337,6 +337,16 @@ pub struct Rejection {
     pub retry_after_s: Option<u32>,
 }
 
+/// Recusa por memória do edge: `/v1/chat/completions` responde 503 `insufficient_capacity` com
+/// `message`, a não ser que o pedido traga `X-CIA-Context` igual a `fits`. O status mostra `fits`
+/// como o degrau de `model` que cabe agora (`model_statuses[i].capacity.tier`).
+#[derive(Clone, Debug)]
+pub struct CapacityRefusal {
+    pub model: String,
+    pub message: String,
+    pub fits: Option<String>,
+}
+
 /// Estado "ocupado" mostrado em `GET /api/v1/status`.
 #[derive(Clone, Debug)]
 pub struct MockBusy {
@@ -352,6 +362,7 @@ struct ControlState {
     script: Option<ChatScript>,
     token_delay: std::time::Duration,
     rejection: Option<Rejection>,
+    capacity_refusal: Option<CapacityRefusal>,
     busy: Option<MockBusy>,
     /// Bloco `cia` por id de modelo (aparece em `/v1/models`).
     model_cia: std::collections::HashMap<String, Value>,
@@ -440,6 +451,11 @@ impl MockServer {
         self.control.state().rejection = rejection;
     }
 
+    /// Liga a recusa por memória das rotas de chat (`None` = desliga).
+    pub fn set_capacity_refusal(&self, refusal: Option<CapacityRefusal>) {
+        self.control.state().capacity_refusal = refusal;
+    }
+
     /// Define o estado ocupado do `/api/v1/status` (`None` = livre).
     pub fn set_busy(&self, busy: Option<MockBusy>) {
         self.control.state().busy = busy;
@@ -517,6 +533,26 @@ impl MockServer {
             .disconnects
             .load(std::sync::atomic::Ordering::SeqCst)
     }
+}
+
+/// O 503 da recusa por memória, no formato de erro do edge, salvo quando o pedido já veio no
+/// degrau que cabe.
+fn capacity_check(shared: &Shared, headers: &HeaderMap) -> Option<Response> {
+    let refusal = shared.control.state().capacity_refusal.clone()?;
+    let asked = headers.get("x-cia-context").and_then(|v| v.to_str().ok());
+    if refusal.fits.is_some() && refusal.fits.as_deref() == asked {
+        return None;
+    }
+    Some(
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(
+                json!({ "error": { "message": refusal.message, "type": "invalid_request_error",
+                                    "param": "model", "code": "insufficient_capacity" } }),
+            ),
+        )
+            .into_response(),
+    )
 }
 
 fn rejection_response(r: Rejection) -> Response {
@@ -634,12 +670,13 @@ async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> J
             body: Value::Null,
             headers: header_pairs(&headers),
         });
-    let (busy, loaded, reloading) = {
+    let (busy, loaded, reloading, refusal) = {
         let st = shared.control.state();
         (
             st.busy.clone(),
             st.loaded_tiers.clone(),
             st.reloading.clone(),
+            st.capacity_refusal.clone(),
         )
     };
     let mut gate = json!({ "active": 0, "queued": 0, "max_active": 1, "max_queue": 8,
@@ -671,6 +708,22 @@ async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> J
             .iter()
             .map(|(id, tier)| json!({ "id": id, "loaded_tier": tier }))
             .collect();
+    }
+    if let Some(refusal) = refusal
+        && let Some(list) = status["model_statuses"].as_array_mut()
+    {
+        let capacity = json!({ "model": refusal.model, "tier": refusal.fits,
+                               "available": refusal.fits.is_some() });
+        match list.iter_mut().find(|m| m["id"] == refusal.model.as_str()) {
+            Some(entry) => {
+                entry["available"] = json!(refusal.fits.is_some());
+                entry["capacity"] = capacity;
+            }
+            None => list.push(
+                json!({ "id": refusal.model, "available": refusal.fits.is_some(),
+                                      "capacity": capacity }),
+            ),
+        }
     }
     Json(status)
 }
@@ -1180,6 +1233,9 @@ async fn chat(
     };
     if let Some(r) = rejection {
         return rejection_response(r);
+    }
+    if let Some(resp) = capacity_check(&shared, &headers) {
+        return resp;
     }
     if let Some(resp) = overflow_check(&shared, Wire::Chat, &body) {
         return resp;
