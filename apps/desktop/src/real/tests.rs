@@ -235,6 +235,7 @@ pub(super) fn deps(dir: &Path, gate: &Arc<FakeGate>) -> (Deps, String) {
             memory_timeout: Duration::from_millis(400),
             permission_timeout: Duration::from_secs(60),
             agent_stall_timeout: Duration::from_secs(90),
+            agent_idle_timeout: super::agent::DEFAULT_IDLE_TIMEOUT,
             // nunca a instalação real: ela carregaria modelos na GPU
             server_control: Some(Arc::new(RecordingControl::default())),
         },
@@ -1049,9 +1050,13 @@ fn assert_route_and_key(kind: EngineKind, mock: &MockServer) {
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v.as_str())
         };
-        let sent = header("x-api-key") == Some(key)
-            || header("authorization").is_some_and(|v| v == format!("Bearer {key}"));
-        assert!(sent, "{}: a requisição não levou a chave certa", kind.id());
+        // O edge só aceita a chave em `Authorization: Bearer`, nas duas rotas: `x-api-key` vira 401.
+        let sent = header("authorization").is_some_and(|v| v == format!("Bearer {key}"));
+        assert!(
+            sent,
+            "{}: a requisição não levou a chave como Bearer (o edge recusa x-api-key)",
+            kind.id()
+        );
         assert!(
             !format!("{:?}", r.headers).contains(if key == "gateway-de-teste" {
                 "segredo-de-teste"
@@ -1061,6 +1066,19 @@ fn assert_route_and_key(kind: EngineKind, mock: &MockServer) {
             "{}: a chave da outra rota vazou",
             kind.id()
         );
+        // As rotas OpenAI do edge só aceitam ferramentas `function` (ou `namespace`): outro tipo,
+        // como a busca na web hospedada do Codex, volta 400 antes de chegar ao modelo.
+        if kind != EngineKind::Claude {
+            let tools = r.body["tools"].as_array().cloned().unwrap_or_default();
+            for tool in &tools {
+                let kind_of = tool["type"].as_str().unwrap_or("");
+                assert!(
+                    matches!(kind_of, "function" | "namespace"),
+                    "{}: ferramenta de tipo {kind_of:?}, que o edge recusa: {tool}",
+                    kind.id()
+                );
+            }
+        }
     }
 }
 
@@ -1139,6 +1157,94 @@ async fn agent_turns_reuse_one_session_per_conversation_and_forward_text(kind: E
     assert_eq!(h.backend.inner().agents.lock().await.len(), 0);
 }
 per_engine!(agent_turns_reuse_one_session_per_conversation_and_forward_text);
+
+/// Uma sessão parada além do prazo é fechada; a mensagem seguinte abre outra, que recebe o
+/// histórico guardado no primeiro prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_agent_session_is_closed_and_the_next_turn_gets_the_history() {
+    let kind = EngineKind::OpenCode;
+    if !engine_available(kind) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness_with(Scenario::Text, Some(work.path()), |d| {
+        d.agent_idle_timeout = Duration::from_millis(600);
+    })
+    .await;
+    let first = Events::default();
+    h.backend
+        .chat_send(
+            agent_request("r1", kind, &format!("diga olá {MARK_ONE}")),
+            first.sink(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        first.done(),
+        Some(DoneReason::Completed),
+        "{:?}",
+        first.all()
+    );
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+
+    // o prazo passa sem rodada: a sessão sai da lista (e o processo do motor é encerrado)
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while h.backend.inner().agents.lock().await.len() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a sessão ociosa não foi fechada"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let second = Events::default();
+    h.backend
+        .chat_send(
+            agent_request("r2", kind, &format!("de novo {MARK_TWO}")),
+            second.sink(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.error(), None, "{:?}", second.all());
+    assert_eq!(second.done(), Some(DoneReason::Completed));
+    let last_body = model_requests(&h.mock).last().unwrap().body.to_string();
+    assert!(
+        last_body.contains(MARK_ONE) && last_body.contains(MARK_TWO),
+        "a sessão nova não recebeu o histórico guardado"
+    );
+    h.backend.shutdown().await;
+}
+
+/// Uma rodada antes do prazo renova a marca: a sessão em uso não é fechada no meio.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_used_again_before_the_idle_timeout_stays_open() {
+    let kind = EngineKind::OpenCode;
+    if !engine_available(kind) {
+        return;
+    }
+    let work = work_dir();
+    let h = harness_with(Scenario::Text, Some(work.path()), |d| {
+        d.agent_idle_timeout = Duration::from_secs(3);
+    })
+    .await;
+    for (run, mark) in [("r1", MARK_ONE), ("r2", MARK_TWO)] {
+        let events = Events::default();
+        h.backend
+            .chat_send(agent_request(run, kind, mark), events.sink())
+            .await
+            .unwrap();
+        assert_eq!(
+            events.done(),
+            Some(DoneReason::Completed),
+            "{:?}",
+            events.all()
+        );
+        tokio::time::sleep(Duration::from_millis(1800)).await;
+    }
+    // o primeiro prazo (3 s depois da 1ª rodada) já passou, mas a sessão foi usada no meio
+    assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+    h.backend.shutdown().await;
+}
 
 /// A "interface" do agente: responde aos pedidos de permissão com `decision` e aos de memória
 /// com as respostas da fila (fila vazia = ignora o pedido de memória).

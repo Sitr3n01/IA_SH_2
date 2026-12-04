@@ -3,7 +3,8 @@
 //! Cada motor recebe uma "casa" própria dentro de `home`, de modo que nenhum lê a
 //! configuração, as credenciais, as skills ou os hooks do usuário:
 //! - OpenCode: `XDG_*` + `OPENCODE_CONFIG_CONTENT` (ver [`crate::opencode`]);
-//! - Claude Agent: `CLAUDE_CONFIG_DIR` + `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`;
+//! - Claude Agent: `CLAUDE_CONFIG_DIR` + `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` (o edge só
+//!   aceita `Authorization: Bearer`; a `ANTHROPIC_API_KEY` viraria `x-api-key` e um 401);
 //! - Codex: `CODEX_HOME` com um `config.toml` de provedor próprio (Responses API);
 //! - Hermes: `HERMES_HOME` com um `config.yaml` de provedor `custom`.
 
@@ -154,9 +155,13 @@ pub fn codex_config_toml(endpoint: &ModelEndpoint, cwd: &Path) -> String {
     // própria, e o edge recusa (400) qualquer esforço diferente de "none" a modelo sem a
     // capacidade `reasoning`. Sem esforço, portanto, pedimos "none" de forma explícita.
     let effort = endpoint.effort.as_deref().unwrap_or("none");
+    // A busca na web do Codex vai como uma ferramenta `web_search` hospedada, e o edge só aceita
+    // ferramentas `function` (e `namespace`): com ela, toda chamada volta 400 e o modelo nem vê o
+    // pedido (achado do teste ao vivo de 03/12). O app não oferece busca na web ao agente.
     format!(
         r#"model = "{model}"
 model_provider = "{provider}"
+web_search = "disabled"
 approval_policy = "on-request"
 sandbox_mode = "read-only"
 approvals_reviewer = "user"
@@ -263,7 +268,15 @@ pub fn isolated_command_with(
                 "ANTHROPIC_BASE_URL".into(),
                 endpoint.anthropic_base_url.clone(),
             );
-            env.insert("ANTHROPIC_API_KEY".into(), endpoint.api_key.clone());
+            // O edge só aceita a chave em `Authorization: Bearer` (`authorized` em
+            // internal/edge/server.go): o CLI manda assim com `ANTHROPIC_AUTH_TOKEN`. Com a
+            // `ANTHROPIC_API_KEY` ele manda `x-api-key`, e toda chamada volta 401 (achado do
+            // teste ao vivo de 03/12). As outras credenciais ficam vazias, como o próprio
+            // adaptador faz num gateway, para nada herdado do ambiente (uma chave da Anthropic
+            // ou o login do claude.ai) ir junto.
+            env.insert("ANTHROPIC_AUTH_TOKEN".into(), endpoint.api_key.clone());
+            env.insert("ANTHROPIC_API_KEY".into(), String::new());
+            env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), String::new());
             // O SDK divide a variável em `\r?\n` e separa nome e valor no primeiro `:`.
             env.insert(
                 "ANTHROPIC_CUSTOM_HEADERS".into(),
@@ -365,6 +378,8 @@ mod tests {
         assert!(toml.contains("base_url = \"http://127.0.0.1:9/v1\""));
         assert!(toml.contains("wire_api = \"responses\""));
         assert!(toml.contains(r"[projects.'C:\ws']"));
+        // o edge recusa a ferramenta hospedada de busca na web
+        assert!(toml.contains("\nweb_search = \"disabled\"\n"));
     }
 
     fn with_effort(effort: &str) -> ModelEndpoint {
@@ -551,6 +566,10 @@ mod tests {
             return;
         };
         assert_eq!(env["ANTHROPIC_CUSTOM_HEADERS"], "X-CIA-Client: ia-sh");
+        // a chave vai como Bearer; nenhuma credencial herdada passa
+        assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], endpoint().api_key);
+        assert_eq!(env["ANTHROPIC_API_KEY"], "");
+        assert_eq!(env["CLAUDE_CODE_OAUTH_TOKEN"], "");
         assert!(!env.contains_key("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
         assert!(!env.contains_key("MAX_THINKING_TOKENS"));
         assert!(!env.contains_key("CLAUDE_CODE_EFFORT_LEVEL"));

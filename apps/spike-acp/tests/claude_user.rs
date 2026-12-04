@@ -92,7 +92,7 @@ fn bodies_text(o: &spike_acp::ScenarioOutcome) -> String {
         .join("\n")
 }
 
-/// A requisição de modelo chegou ao mock com a chave do app (`ANTHROPIC_API_KEY` da casa
+/// A requisição de modelo chegou ao mock com a chave do app (`ANTHROPIC_AUTH_TOKEN` da casa
 /// isolada), nunca com credenciais do usuário.
 fn assert_request_used_app_key(o: &spike_acp::ScenarioOutcome) {
     let messages: Vec<&Vec<(String, String)>> = o
@@ -110,11 +110,15 @@ fn assert_request_used_app_key(o: &spike_acp::ScenarioOutcome) {
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v.as_str())
         };
-        let by_api_key = header("x-api-key") == Some(APP_KEY);
-        let by_bearer = header("authorization").is_some_and(|v| v.contains(APP_KEY));
+        // o edge só aceita `Authorization: Bearer`; um `x-api-key` volta 401
+        let by_bearer = header("authorization") == Some(format!("Bearer {APP_KEY}").as_str());
         assert!(
-            by_api_key || by_bearer,
-            "a requisição não levou a chave do app: {headers:?}"
+            by_bearer,
+            "a requisição não levou a chave do app como Bearer: {headers:?}"
+        );
+        assert!(
+            header("x-api-key").is_none_or(str::is_empty),
+            "a requisição levou um x-api-key: {headers:?}"
         );
     }
 }

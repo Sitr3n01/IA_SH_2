@@ -111,6 +111,9 @@ pub struct Deps {
     /// Sem nenhum progresso do agente (texto, raciocínio ou ferramenta) por este tempo, o turno
     /// é cancelado com um erro. Esperar a resposta do usuário não conta.
     pub agent_stall_timeout: Duration,
+    /// Uma sessão de agente parada (sem rodada) por este tempo é fechada; a próxima mensagem da
+    /// conversa abre outra, com o histórico guardado reinjetado.
+    pub agent_idle_timeout: Duration,
     /// Quem executa as ações do servidor. `None` usa a instalação real; os testes passam um
     /// falso, porque a real carregaria modelos na GPU.
     pub server_control: Option<Arc<dyn ServerControl>>,
@@ -142,6 +145,7 @@ impl Deps {
             memory_timeout: DEFAULT_DECIDE_TIMEOUT,
             permission_timeout: Duration::from_secs(120),
             agent_stall_timeout: agent::DEFAULT_STALL_TIMEOUT,
+            agent_idle_timeout: agent::DEFAULT_IDLE_TIMEOUT,
             server_control: None,
             data_dir,
         })
@@ -200,6 +204,8 @@ pub(crate) struct Inner {
     permissions: Arc<Pending<PermissionDecision>>,
     permission_timeout: Duration,
     stall_timeout: Duration,
+    /// Uma sessão de agente parada por este tempo é fechada.
+    idle_timeout: Duration,
     pub(crate) grants: Arc<UiGrantDecider>,
     pub(crate) active: Arc<ActiveSink>,
     pub(crate) registry: SessionRegistry,
@@ -441,6 +447,7 @@ impl RealBackend {
             permissions: Arc::new(Pending::default()),
             permission_timeout: deps.permission_timeout,
             stall_timeout: deps.agent_stall_timeout,
+            idle_timeout: deps.agent_idle_timeout,
             // O corretor aplica o prazo e audita "deny_timeout"; o decisor espera um pouco mais
             // só para nunca ficar preso se o corretor sumir.
             grants: Arc::new(UiGrantDecider::new(

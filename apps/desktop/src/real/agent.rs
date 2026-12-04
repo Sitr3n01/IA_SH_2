@@ -16,6 +16,7 @@ use engines::{
 };
 use serde_json::Value;
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use super::pending::Pending;
 use super::sink::{ActiveSink, emit, next_id};
@@ -29,7 +30,10 @@ use crate::backend::{
 const MAX_SESSIONS: usize = 3;
 /// Sem progresso do motor por este tempo, o turno é cancelado (`Deps::agent_stall_timeout`).
 pub const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(90);
-const STALLED: &str = "O agente parou de avançar (o contexto da conversa pode ter estourado). Abra uma conversa nova ou escolha um degrau de contexto maior.";
+/// Uma sessão parada por este tempo é fechada (`Deps::agent_idle_timeout`; decisão do dono,
+/// 03/12). A próxima mensagem da conversa abre outra, com o histórico reinjetado.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const STALLED: &str = "O agente parou de avançar: nem o motor nem o servidor mostraram progresso por 90 s. O contexto da conversa pode ter estourado, ou o servidor recusou as chamadas. Abra uma conversa nova ou escolha um degrau de contexto maior.";
 /// Quanto esperar o motor encerrar o turno depois de cancelar.
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 /// Janela de contexto assumida quando o servidor não informa.
@@ -83,27 +87,51 @@ pub struct AgentEntry {
     broker_id: String,
 }
 
-/// Sessões abertas, da mais antiga para a mais recente.
+/// Uma sessão guardada entre rodadas: a conversa dela e desde quando está parada.
+struct Stored {
+    conversation: String,
+    entry: AgentEntry,
+    since: Instant,
+}
+
+/// Sessões abertas e paradas, da mais antiga para a mais recente. Uma sessão em rodada sai
+/// daqui e só volta quando a rodada acaba.
 #[derive(Default)]
 pub struct AgentStore {
-    entries: Vec<(String, AgentEntry)>,
+    entries: Vec<Stored>,
 }
 
 impl AgentStore {
     fn take(&mut self, conversation: &str) -> Option<AgentEntry> {
-        let at = self.entries.iter().position(|(c, _)| c == conversation)?;
-        Some(self.entries.remove(at).1)
+        let at = self
+            .entries
+            .iter()
+            .position(|s| s.conversation == conversation)?;
+        Some(self.entries.remove(at).entry)
     }
 
     /// Guarda a sessão; devolve as que passaram do teto, para fechar.
     fn put(&mut self, conversation: String, entry: AgentEntry) -> Vec<AgentEntry> {
-        self.entries.push((conversation, entry));
+        self.entries.push(Stored {
+            conversation,
+            entry,
+            since: Instant::now(),
+        });
         let excess = self.entries.len().saturating_sub(MAX_SESSIONS);
-        self.entries.drain(..excess).map(|(_, e)| e).collect()
+        self.entries.drain(..excess).map(|s| s.entry).collect()
+    }
+
+    /// Tira as sessões paradas há pelo menos `idle`, para fechar.
+    fn take_idle(&mut self, idle: Duration) -> Vec<AgentEntry> {
+        let (old, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|s| s.since.elapsed() >= idle);
+        self.entries = kept;
+        old.into_iter().map(|s| s.entry).collect()
     }
 
     pub fn drain(&mut self) -> Vec<AgentEntry> {
-        self.entries.drain(..).map(|(_, e)| e).collect()
+        self.entries.drain(..).map(|s| s.entry).collect()
     }
 
     #[cfg(test)]
@@ -132,6 +160,23 @@ impl Inner {
         for entry in entries {
             self.close_entry(entry).await;
         }
+    }
+
+    /// Daqui a `idle_timeout`, fecha as sessões que continuarem paradas desde então. Chamado a
+    /// cada sessão guardada; uma rodada no meio tempo renova a marca e adia o fechamento.
+    fn schedule_idle_close(self: &Arc<Self>) {
+        let idle = self.idle_timeout;
+        let inner = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(idle).await;
+            let Some(inner) = inner.upgrade() else {
+                return;
+            };
+            let idle_entries = inner.agents.lock().await.take_idle(idle);
+            for entry in idle_entries {
+                inner.close_entry(entry).await;
+            }
+        });
     }
 }
 
@@ -624,6 +669,7 @@ async fn watch_metrics(inner: Arc<Inner>, model: String, sink: EventSink, stop: 
         .inference()
         .await
         .and_then(|i| i.recent.first().map(|r| r.started_at.clone()));
+    let mut live_before: Option<LiveMark> = None;
     let mut tick = tokio::time::interval(METRICS_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -631,16 +677,55 @@ async fn watch_metrics(inner: Arc<Inner>, model: String, sink: EventSink, stop: 
             _ = stop.notified() => true,
             _ = tick.tick() => false,
         };
-        if let Some(inference) = inner.inference().await
-            && let Some(event) = metrics_from(&inference, &model, &mut seen)
-            && emit(&sink, event).is_err()
-        {
-            return; // a interface parou de escutar
+        if let Some(inference) = inner.inference().await {
+            // O modelo pode pensar por minutos sem que o motor emita nada (o raciocínio não
+            // chega pelo gateway Anthropic, por exemplo): o que o servidor mostra avançando conta
+            // como progresso, para a proteção de 90 s não cancelar um turno vivo.
+            let live = inference.live.iter().find(|l| l.model == model);
+            if server_progressed(live_before, live) {
+                inner.active.touch();
+            }
+            live_before = live.map(LiveMark::of);
+            if let Some(event) = metrics_from(&inference, &model, &mut seen)
+                && emit(&sink, event).is_err()
+            {
+                return; // a interface parou de escutar
+            }
         }
         if last {
             return;
         }
     }
+}
+
+/// O que se guarda da requisição em andamento entre duas leituras da telemetria.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LiveMark {
+    output_tokens: u32,
+    elapsed_ms: u64,
+}
+
+impl LiveMark {
+    fn of(live: &edge_client::LiveRequest) -> Self {
+        Self {
+            output_tokens: live.output_tokens,
+            elapsed_ms: live.elapsed_ms,
+        }
+    }
+}
+
+/// O servidor mostra o turno avançando: a mesma requisição gerou mais tokens, ou continua lendo o
+/// prompt (o tempo dela cresceu sem recomeçar). Um motor preso num laço de chamadas que falham
+/// (o OpenCode repetindo um estouro de contexto) não conta: cada chamada dura pouco, não gera
+/// nada, e o tempo recomeça a cada uma.
+fn server_progressed(before: Option<LiveMark>, now: Option<&edge_client::LiveRequest>) -> bool {
+    let (Some(before), Some(now)) = (before, now) else {
+        return false;
+    };
+    let same_request = now.elapsed_ms > before.elapsed_ms;
+    same_request
+        && (now.output_tokens > before.output_tokens
+            || (now.phase == "prompt" && now.elapsed_ms >= before.elapsed_ms + 500))
 }
 
 /// As métricas de uma leitura da telemetria: a velocidade da requisição em andamento e, quando uma
@@ -833,6 +918,7 @@ async fn turn(
         for old in evicted {
             inner.close_entry(old).await;
         }
+        inner.schedule_idle_close();
     } else {
         inner.close_entry(entry).await;
     }
@@ -868,6 +954,69 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn live(phase: &str, output_tokens: u32, elapsed_ms: u64) -> edge_client::LiveRequest {
+        edge_client::LiveRequest {
+            model: "m".into(),
+            phase: phase.into(),
+            output_tokens,
+            elapsed_ms,
+            ..Default::default()
+        }
+    }
+
+    fn mark(output_tokens: u32, elapsed_ms: u64) -> Option<LiveMark> {
+        Some(LiveMark {
+            output_tokens,
+            elapsed_ms,
+        })
+    }
+
+    #[test]
+    fn tokens_generated_by_the_same_request_are_progress() {
+        // o modelo pensando em silêncio: o motor não emite nada, mas o servidor gera
+        assert!(server_progressed(
+            mark(100, 5_000),
+            Some(&live("generating", 160, 6_000))
+        ));
+        // a mesma requisição, parada no mesmo número de tokens, não é progresso
+        assert!(!server_progressed(
+            mark(160, 6_000),
+            Some(&live("generating", 160, 7_000))
+        ));
+    }
+
+    #[test]
+    fn a_long_prompt_read_is_progress() {
+        assert!(server_progressed(
+            mark(0, 10_000),
+            Some(&live("prompt", 0, 11_000))
+        ));
+    }
+
+    #[test]
+    fn a_retry_loop_of_short_failing_calls_is_not_progress() {
+        // o OpenCode repetindo um estouro: cada chamada recomeça o tempo e não gera nada
+        assert!(!server_progressed(
+            mark(0, 800),
+            Some(&live("prompt", 0, 300))
+        ));
+        assert!(!server_progressed(
+            mark(0, 300),
+            Some(&live("prompt", 0, 600))
+        ));
+        // uma chamada nova que já gerou mais que a anterior também não é a mesma requisição
+        assert!(!server_progressed(
+            mark(50, 9_000),
+            Some(&live("generating", 80, 1_000))
+        ));
+        // sem requisição antes ou agora, nada a dizer
+        assert!(!server_progressed(
+            None,
+            Some(&live("generating", 10, 1_000))
+        ));
+        assert!(!server_progressed(mark(10, 1_000), None));
+    }
 
     fn event(kind: &str, payload: Value) -> EngineEvent {
         EngineEvent {

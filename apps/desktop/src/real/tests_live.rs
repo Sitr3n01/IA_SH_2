@@ -184,6 +184,7 @@ fn live_deps(out: &Path) -> Deps {
         memory_timeout: DEFAULT_DECIDE_TIMEOUT,
         permission_timeout: Duration::from_secs(120),
         agent_stall_timeout: super::agent::DEFAULT_STALL_TIMEOUT,
+        agent_idle_timeout: super::agent::DEFAULT_IDLE_TIMEOUT,
         // o teste não carrega, troca nem encerra nada no servidor
         server_control: Some(Arc::new(RecordingControl::default())),
     }
