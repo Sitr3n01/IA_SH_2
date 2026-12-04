@@ -3,3 +3,6 @@ target/
 /.spike/
 .tools/
 /dist/
+
+# Cópia temporária do central-mcp com o sufixo do alvo (scripts/instalador.ps1)
+/apps/desktop/binaries/

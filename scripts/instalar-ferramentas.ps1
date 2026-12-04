@@ -16,6 +16,11 @@ Instala em .tools, na raiz do repositório (onde o app procura em desenvolviment
 .EXAMPLE
 .\scripts\instalar-ferramentas.ps1 -Destino dist\IA_SH_2\.tools
 Instala ao lado do app empacotado.
+
+.EXAMPLE
+.\scripts\instalar-ferramentas.ps1 -Destino "$env:APPDATA\IA_SH_2\tools"
+Instala onde o app instalado (em %LOCALAPPDATA%\Programs) procura os adaptadores. Sem baixar de
+novo, o `atualizar.ps1 -Ferramentas` espelha o .tools do repositório para lá.
 #>
 [CmdletBinding()]
 param([string]$Destino = '')
