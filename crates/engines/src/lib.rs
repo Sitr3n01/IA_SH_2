@@ -6,6 +6,7 @@
 pub mod acp;
 pub mod catalog;
 pub mod claude_user;
+pub mod codex_catalog;
 pub mod launch;
 pub mod opencode;
 pub mod session;

@@ -15,6 +15,7 @@ use anyhow::Context;
 use crate::acp::AcpCommand;
 use crate::catalog::{EngineKind, launch_command};
 use crate::claude_user::{self, ClaudeUserConfig};
+use crate::codex_catalog::{CODEX_CATALOG_FILE, codex_model_catalog_json};
 use crate::opencode::{self, ProviderModel};
 
 /// Para onde o motor manda as chamadas de modelo.
@@ -149,8 +150,27 @@ pub fn claude_compact_window(compact: u64, context: u64, output: u64) -> Option<
     (window >= CLAUDE_COMPACT_WINDOW_FLOOR && window < context).then_some(window)
 }
 
+/// A configuração do Codex sem catálogo de modelos (o Codex avisa que não conhece o modelo).
 pub fn codex_config_toml(endpoint: &ModelEndpoint, cwd: &Path) -> String {
+    codex_config_toml_with_catalog(endpoint, cwd, None)
+}
+
+/// A configuração do Codex; com `catalog`, `model_catalog_json` aponta para o catálogo de
+/// modelos (veja [`crate::codex_catalog`]), e o aviso "Model metadata … not found" some.
+pub fn codex_config_toml_with_catalog(
+    endpoint: &ModelEndpoint,
+    cwd: &Path,
+    catalog: Option<&Path>,
+) -> String {
     let cwd = cwd.to_string_lossy();
+    let catalog = catalog
+        .map(|p| {
+            format!(
+                "model_catalog_json = \"{}\"\n",
+                toml_escape(&p.to_string_lossy())
+            )
+        })
+        .unwrap_or_default();
     // Para um modelo que não conhece, o Codex manda `reasoning.effort = "medium"` por conta
     // própria, e o edge recusa (400) qualquer esforço diferente de "none" a modelo sem a
     // capacidade `reasoning`. Sem esforço, portanto, pedimos "none" de forma explícita.
@@ -161,7 +181,7 @@ pub fn codex_config_toml(endpoint: &ModelEndpoint, cwd: &Path) -> String {
     format!(
         r#"model = "{model}"
 model_provider = "{provider}"
-web_search = "disabled"
+{catalog}web_search = "disabled"
 approval_policy = "on-request"
 sandbox_mode = "read-only"
 approvals_reviewer = "user"
@@ -332,7 +352,14 @@ pub fn isolated_command_with(
         EngineKind::Codex => {
             let dir = home.join("codex");
             std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join("config.toml"), codex_config_toml(endpoint, cwd))?;
+            // Sem o catálogo, o Codex não conhece o modelo local: avisa em toda resposta e
+            // manda o `apply_patch` pelo shell. O catálogo leva o modelo da sessão.
+            let catalog = std::path::absolute(dir.join(CODEX_CATALOG_FILE))?;
+            std::fs::write(&catalog, codex_model_catalog_json(endpoint))?;
+            std::fs::write(
+                dir.join("config.toml"),
+                codex_config_toml_with_catalog(endpoint, cwd, Some(&catalog)),
+            )?;
             // O adaptador abre em "agent" (Auto review: o próprio Codex aprova). "read-only"
             // manda toda escrita e todo acesso à rede para a aprovação do usuário.
             command.session_mode = Some("read-only".into());
@@ -452,6 +479,51 @@ mod tests {
             toml.find("model_auto_compact_token_limit").unwrap()
                 < toml.find("[model_providers").unwrap()
         );
+    }
+
+    #[test]
+    fn codex_toml_com_catalogo_aponta_para_ele_antes_das_tabelas() {
+        let catalog = Path::new(r"C:\casa\codex\model-catalog.json");
+        let toml = codex_config_toml_with_catalog(&profiled(), Path::new(r"C:\ws"), Some(catalog));
+        let parsed: toml::Table = toml.parse().expect("TOML válido");
+        assert_eq!(
+            parsed["model_catalog_json"].as_str(),
+            Some(r"C:\casa\codex\model-catalog.json")
+        );
+        assert!(toml.find("model_catalog_json").unwrap() < toml.find("[model_providers").unwrap());
+        // sem catálogo, a chave não existe
+        let sem = codex_config_toml(&profiled(), Path::new(r"C:\ws"));
+        assert!(!sem.contains("model_catalog_json"));
+    }
+
+    #[test]
+    fn codex_isolado_grava_o_catalogo_e_a_config_aponta_para_ele() {
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tools");
+        if crate::catalog::launch_command(EngineKind::Codex, &tools).is_none() {
+            eprintln!("codex-acp não instalado: teste pulado");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        isolated_command(
+            EngineKind::Codex,
+            &tools,
+            tmp.path(),
+            tmp.path(),
+            &profiled(),
+        )
+        .unwrap();
+        let dir = tmp.path().join("codex");
+        let config: toml::Table = std::fs::read_to_string(dir.join("config.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let catalog = Path::new(config["model_catalog_json"].as_str().unwrap());
+        assert!(catalog.is_absolute());
+        assert_eq!(catalog.file_name().unwrap(), "model-catalog.json");
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(catalog).unwrap()).unwrap();
+        assert_eq!(json["models"][0]["slug"], "m");
+        assert_eq!(json["models"][0]["context_window"], 131_072);
     }
 
     #[test]

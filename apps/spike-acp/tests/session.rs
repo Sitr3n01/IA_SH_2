@@ -31,14 +31,24 @@ async fn multi_turn(kind: EngineKind) {
 
     let stop = prompt(&session, kind, &format!("Primeiro turno {MARK_ONE}")).await;
     assert!(is_end_turn(&stop), "{}: stop = {stop}", kind.id());
-    let after_first = rig.agent_requests().len();
+    let after_first = rig
+        .agent_requests()
+        .iter()
+        .filter(|r| r.body["model"] == mock_llm::MODEL_ID)
+        .count();
     assert!(after_first >= 1);
 
     let stop = prompt(&session, kind, &format!("Segundo turno {MARK_TWO}")).await;
     assert!(is_end_turn(&stop), "{}: stop = {stop}", kind.id());
     assert_eq!(session.session_id(), id, "a sessão deve continuar a mesma");
 
-    let requests = rig.agent_requests();
+    // O Codex manda, à parte, um pedido para gerar o título da conversa com um modelo fixo dele
+    // (`gpt-5.6-luna`); ele pode chegar entre os turnos, então só contam os pedidos do modelo da sessão.
+    let requests: Vec<_> = rig
+        .agent_requests()
+        .into_iter()
+        .filter(|r| r.body["model"] == mock_llm::MODEL_ID)
+        .collect();
     assert!(
         requests.len() > after_first,
         "o segundo turno não chegou ao modelo"
