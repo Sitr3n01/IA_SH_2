@@ -11,6 +11,11 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
     - os commits do app;
     - o bundle de backup em `C:\IA\backup\git\`;
     - o mapeamento do servidor: um PR só integra tudo e espera o OK de push.
+  - **Tudo local antes** (decisão do dono): sem push e sem PR no servidor por enquanto.
+  - **Fase 1, no mesmo dia:**
+    - **Servidor novo:** commit local `fc23428` no `feat/roster-qwen4-20261204`, com o roster novo, o runtime b12973, o esforço do Qwen 4 no topo e a recusa por VRAM livre medida em vez do transbordo.
+    - **Deploy:** `C:\IA\Deploy-Canary-20261204.ps1`, com a prévia aprovada. **O dono aplica**, num PowerShell elevado, com `-Apply`.
+    - O detalhe está no plano (seção 6).
 - **Decisões do dono (03 e 04/12):**
   - **Ficam:** os Gemma 12B (QAT público, Uncensored e Coding-Monkey) e o gpt-oss-20b.
   - **Saem:**
@@ -548,6 +553,54 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Interface:** a seção "Conversas" na página do projeto, "Nova conversa" no projeto (o início abre com "Nova conversa em <projeto>") e "Mover para projeto" no menu da conversa.
 - **Testes:** `cargo test -p app-core conversations` (15, com a migração do v1) e `a_conversation_belongs_to_a_project_moves_and_outlives_it` no `desktop`.
 - **Ficou:** conferir no app Tauri. "Recentes" mostra todas as conversas, inclusive as dos projetos, e não diz qual é de qual projeto.
+
+## A26. Fase 2 do plano de migração: o app pronto para instalar
+- **Estado:** em andamento (04/12), sem commit. O plano está em [`PLANO-MIGRACAO-LANCAMENTO.md`](PLANO-MIGRACAO-LANCAMENTO.md), seção 3.2.
+- **Feito, contra o `mock-llm` e na prévia:**
+  - **Textos e demonstração ao roster novo:** o `api.js`, o `demo.rs` e o `painel.html` mostram o Gemma 12B QAT, o Qwen 4 35B e o gpt-oss 20B.
+  - **Erro do Codex como erro (A24.1):** uma resposta que é só o envelope de erro do edge vira `ChatEvent::Error { retract: true }`. A interface troca o texto pela mensagem, e a resposta não é gravada (`agent::engine_error_reply`).
+  - **Adaptadores com versão presa:** `ferramentas/package.json` e o lock, mais o `scripts/instalar-ferramentas.ps1` (`npm ci`). O script não rodou, porque baixa do npm.
+  - **O app sobe o monitor:** com o edge no ar e o monitor fora, o `ServerControl::ensure_monitor` sobe o `cia-monitor` sem janela, num job que fecha com o app, no máximo uma vez por minuto. Os falsos dos testes não sobem nada.
+  - **Linha de estado na resposta** (decisão do dono, 04/12):
+    - o evento `ChatEvent::Status` sai do `real/status.rs`, que lê o retrato do painel a cada segundo durante a rodada;
+    - as fases são `loading` (com a porcentagem), `reading`, `thinking`, `waiting` e `none`;
+    - na interface, uma linha no lugar dos três pontos.
+  - **Pasta de trabalho por projeto** (decisão do dono, 04/12):
+    - fica no `conversas.db`, esquema 3, tabela `project_folders`;
+    - comandos `project_workdir_get` e `project_workdir_set`;
+    - o agente usa a pasta do projeto da conversa antes da das configurações. A pasta entra na chave da sessão, então mover a conversa reabre o agente na pasta nova.
+  - **Projetos e botão da pasta** (decisões do dono, 04/12, aprovadas numa prévia):
+    - na barra lateral, cada projeto abre as conversas dele, com um +;
+    - a página do projeto foi para Configurações → Projetos, e um projeto é uma pasta: "Novo projeto" abre o seletor do Windows (`workdir_pick` com título);
+    - no modo agente, um botão ao lado do seletor de modo escolhe o projeto (`ui/pasta.js`).
+  - **"Não cabe agora" (A25, 3.2-5 e 7c):**
+    - o 503 `insufficient_capacity` vira `EdgeError::Capacity` com o texto do edge, e a rodada sai como `ChatEvent::Error { refusal: { model, fits } }`;
+    - `fits` é o degrau do veredicto do status quando o teto não cabe (`CapacityView::tier`);
+    - "Tentar com 512k" manda `ChatRequest { context, retry }`: o degrau vale só nesta rodada, e a mensagem repetida não é gravada de novo;
+    - a bandeja mostra o texto do edge como veio;
+    - o `mock-llm` ganhou `set_capacity_refusal`, só acrescentando.
+  - **Diagnóstico (3.2-3):**
+    - `real/diagnostics.rs` monta nove itens a partir de `system::System`, do retrato do servidor, das chaves e das configurações, e o comando é `diagnostics_run`;
+    - na interface (`ui/diagnostico.js`), o diagnóstico fica no topo de Modelos e agentes, e uma linha leva até ele na abertura, se faltar algo.
+  - **Início com o Windows (3.2-7):**
+    - `startup_get` e `startup_set` cuidam da chave `Run` do usuário, que abre o app com `--bandeja`, e desabilitam a bandeja antiga (`StartupApproved`, desfeito só se foi o app quem gravou);
+    - a janela nasce oculta e só aparece quando o app não foi aberto pelo logon;
+    - `start_server` (padrão ligado) faz o app subir o servidor ao abrir, se estiver instalado e parado.
+  - **Testes:**
+    - `desktop`: 160, com 15 novos (o erro do Codex, a ligação do monitor, a linha de estado, a pasta do projeto, a recusa com nova tentativa, o diagnóstico, a inicialização e o `system`);
+    - `app-core`: 78;
+    - `edge-client`: 25, com 1 novo;
+    - `clippy` e `fmt` limpos;
+    - a prévia conferida com a CSP do app, sem violações, com as capturas no `design/ahri/README.md`.
+  - **Instável sob carga, de antes:** o `an_idle_agent_session_is_closed_and_the_next_turn_gets_the_history` falhou uma vez com a suíte inteira e passou sozinho e na rodada seguinte. O prazo de 600 ms pode vencer antes da conferência.
+- **Ficou:**
+  - **Catálogo de modelos do Codex (A24.3):** vai para a fase 3, porque precisa do Codex e de um modelo reais.
+  - **Leitura com progresso exato** ("120 mil de 470 mil"): pede o edge expor o andamento da leitura do prompt (card S13 do servidor).
+  - **"Não cabe agora" no agente:** os motores falam com o edge direto, e a recusa chega como o erro do motor. Só o chat oferece "Tentar com".
+  - **Conferir no Windows real** (ação do dono): o seletor de pastas, a chave `Run`, a bandeja antiga desabilitada e o servidor subindo junto.
+  - **Instalador:** o `tauri-cli` pede o OK do dono para o download.
+  - **Versão 1.0.0** e a **conferência no app Tauri real**.
+- **Autorização:** não, para o código. O download do `tauri-cli` e o teste no app real pedem o OK do dono. Abrir o app real agora sobe o servidor (opção padrão), por isso um agente não o abre.
 
 ## Decisões que esperam o dono
 1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.

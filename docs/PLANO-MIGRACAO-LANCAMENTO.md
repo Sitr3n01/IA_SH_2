@@ -92,7 +92,7 @@ As marcas dizem o tamanho: **[P]** pequeno, **[M]** médio, **[G]** grande. "GPU
 | 5 | **Recusar em vez de transbordar (S12, parte 1):** admitir pela VRAM livre medida e devolver um motivo legível ("faltam 1,2 GiB; feche o navegador") | M | **sim**: é a maior causa de travadas |
 | 6 | **Correções do edge (S4):** prontidão pelo modelo em serviço (P5), orçamento de VRAM sem modelo (P6), desligamento que não é crash (P15) | P | não |
 | 7 | **Monitor e status (S5, S10):** quem ocupa a vaga, a fila, o degrau carregado e a recarga, que o app já sabe ler | P | não |
-| 8 | **O monitor sobe com o servidor:** tarefa ou filho do supervisor | P | sim (o app depende dele para RAM e "cabe / não cabe") |
+| 8 | **O monitor sobe com o servidor.** Em 04/12 passou à fase 2: o app sobe o `cia-monitor` sem janela, num job que fecha com ele | P | sim (o app depende dele para RAM e "cabe / não cabe") |
 | 9 | **Catálogos dos clientes regenerados** (Codex, OpenCode, Claude Desktop) e o roster do Eigent sem o HauhauCS | P | sim |
 | 10 | **Script de deploy novo** (prévia), que o dono aplica | P | sim |
 | 11 | **Limpeza (L1):** runtimes antigos e zips, `state\staging` velho, `C:\IA\.git` (21 GiB de blobs) | M | não |
@@ -107,11 +107,26 @@ As marcas dizem o tamanho: **[P]** pequeno, **[M]** médio, **[G]** grande. "GPU
 | 5 | **"Não cabe agora" (A25):** mostrar a recusa do item 3.1-5 com o motivo e o que fechar, e o modo (convivência ou dedicado) | P | sim |
 | 6 | **Achados da Fase 3 (A24):** o erro do Codex aparece como resposta; falta o catálogo de modelos do Codex na casa isolada; os 400 de 0 ms na rota Anthropic | M | sim (o 1 e o 2) |
 | 7 | **Início com o Windows:** o app sobe minimizado na bandeja e, se o dono quiser, inicia o servidor. O `cia-tray` sai do `Run` | P | sim |
+| 7b | **O monitor junto (veio da fase 1):** com o servidor no ar, o app sobe `cia-monitor.exe --environment canary`, sem `--open` e sem janela, num job que fecha com o app, se ninguém já serve a porta. Igual ao `OpenPanel` do `cia-tray` | P | sim |
+| 7c | **"Não cabe agora" com o texto do edge:** a recusa `insufficient_vram_now` chega com os números e o que fechar, na carga pela bandeja e no chat. O app mostra o texto como veio, e o status traz `free_vram_gib`, `adapter_vram_gib` e o degrau que cabe | P | sim |
 | 8 | **Conferência no app real:** o diálogo de pasta (A3), memória (A6/A20), conversas (A7), painel (A18), movimento (A19), barra de título (A20/A21), bandeja e uma ação de verdade (A22), projetos (A23), fechar para a bandeja e instância única | M | **sim** |
 | 9 | **Instalador:** NSIS por usuário (sem administrador) com o `tauri-cli`, o `central-mcp` como `externalBin` e o `modelos.toml` como recurso. O `.tools` fica fora (decisão 5) | M | sim |
 | 10 | **Versão 1.0.0 e atualização:** um `atualizar.ps1` que compila, instala e guarda a anterior para voltar, e um `CHANGELOG` | P | sim |
 | 11 | **Adaptadores com versão presa:** `package-lock` no `.tools` e a versão conferida no diagnóstico. Uma atualização do `claude-agent-acp` ou do `codex-acp` pode quebrar os motores | P | sim |
 | 12 | **Qwen 4 no app:** confirmar que os níveis de esforço (off, low, high, xhigh) e o "raciocínio desligado" vêm do bloco `cia` e aparecem certos, e que degraus de 512k e 1M não quebram o anel nem a poda do histórico | P | sim, para o Qwen 4 |
+
+**Andamento da fase 2 (04/12, sem commit; o card A26 do backlog tem os detalhes):**
+- **Feitos:** o 2, o 1 do 6 (o erro do Codex vira erro e não é gravado), o 7b e o 11 (o script de instalação existe, mas não rodou, porque baixa do npm).
+- **Em parte, o 4:** a linha de estado na resposta mostra "Carregando o modelo · N%", "Lendo o contexto", "Pensando" e "Na fila", com o tempo e a dica de Esc depois de 30 s. Faltam os tokens lidos de N, que pedem o card S13 do servidor.
+- **Novo, decisão do dono:** a pasta de trabalho por projeto, no cartão da página do projeto.
+- **Feitos depois (04/12, decisões 2, 6 e 7):**
+  - o 3 (diagnóstico), o 5 e o 7c ("Não cabe agora") e o 7 (início com o Windows e o servidor junto);
+  - também, a pedido do dono, os projetos na barra lateral e nas configurações, e o botão da pasta no modo agente.
+- **Faltam:**
+  - conferir o 3, o 5 e o 7 no Windows real, uma ação do dono;
+  - o 2 do 6 (o catálogo do Codex), que vai para a fase 3;
+  - o 8, o 9 e o 10;
+  - o 12, que só se confere com o Qwen 4 no servidor.
 
 ### 3.3 Validação com GPU (depois das fases 1 e 2, com o "start")
 1. **Fase B do roteiro:** o teste ao vivo do app contra o servidor novo (degraus, subida, amostragem, esforço).
@@ -141,13 +156,13 @@ As marcas dizem o tamanho: **[P]** pequeno, **[M]** médio, **[G]** grande. "GPU
 - **Existe:** tudo, provado na Fase A.
 - **Falta:**
   - a fila e a espera no próprio compositor (o edge já informa; hoje vão para a linha de avisos);
-  - a leitura longa visível (3.2-4).
+  - na leitura longa, os tokens lidos de N (3.2-4). A linha de estado já mostra a fase e o tempo.
 
 **4. Agente**
 - Escolher o motor e o modelo → pasta → pedido → permissões → concessão de memória → resultado. A sessão fecha depois de 15 min parada.
 - **Existe:** tudo, provado com o Gemma 12B.
 - **Falta:**
-  - o erro do Codex como erro e o catálogo do Codex (3.2-6);
+  - o catálogo do Codex (3.2-6). O erro do Codex já aparece como erro;
   - ver as ferramentas e permissões ao reabrir uma conversa antiga (depois do 1.0).
 
 **5. Contexto longo (novo, com o Qwen 4)**
@@ -188,7 +203,7 @@ As marcas dizem o tamanho: **[P]** pequeno, **[M]** médio, **[G]** grande. "GPU
 - o progresso da leitura longa;
 - o "não cabe agora".
 
-Pela regra do design (Ahri definida, só refino), elas entram nas superfícies que já existem: o diagnóstico em Configurações → Modelos e agentes, e os outros dois na linha de avisos e no estado do compositor. **O dono aprova onde cada uma fica.**
+Pela regra do design (Ahri definida, só refino), elas entram nas superfícies que já existem: o diagnóstico em Configurações → Modelos e agentes, e os outros dois na linha de avisos e no estado do compositor. **O dono aprova onde cada uma fica.** O progresso da leitura já tem lugar (decisão de 04/12): a linha de estado na resposta.
 
 **Depois do 1.0** (cada um vira card quando o dono pedir; nada de "Em breve" na interface):
 - **Anexos e imagens:** o Qwen 4 lê imagem e vídeo, mas isso pede o `mmproj` (0,9 GB) no servidor e o anexo no app.
@@ -218,6 +233,29 @@ Pela regra do design (Ahri definida, só refino), elas entram nas superfícies q
 3. Servidor: integrar os branches (S3) e fazer o push, na ordem do backlog.
 
 **Fase 1: backend novo** (sem GPU)
+
+> **Andamento (04/12): feita, falta só aplicar.** Commit local `fc23428` no branch `feat/roster-qwen4-20261204` do servidor (worktree `.claude/worktrees/roster-qwen4`), sem push.
+> - **Roster (3.1-2):**
+>   - os 7 modelos apagados viraram `retired`;
+>   - entrou o runtime `amd-rocm-b12973`;
+>   - entrou o Qwen 4 IQ3_XXS e IQ1_M, com degraus de 32k a 512k e 1M experimental, KV q4_0, capacidades desligadas e recursos estimados;
+>   - os degraus dos Gemma 12B que couberam na G1 ficaram com os números medidos.
+> - **Esforço no topo (3.1-3) e carga sob demanda (3.1-4):** `effort.via: top_level`, `load_mode`, `lazy_mode` e `native_context_tokens`.
+> - **Recusar em vez de transbordar (3.1-5):**
+>   - o runtime declara o teto medido, `usable_vram_mib` = 12.990 MiB (o adaptador transborda perto de 12,7 GiB, não nos 13,0 que a proposta estimou);
+>   - o edge só carrega se o degrau couber na VRAM livre medida na hora (com 0,5 GiB de folga) e, se não couber, recusa com os números e o que fechar;
+>   - o status e a bandeja caem para o maior degrau que cabe;
+>   - um modelo que já roda nunca é recusado;
+>   - para desligar sem deploy: `CIA_EDGE_VRAM_ADMISSION=off`.
+> - **Catálogos (3.1-9):** Codex e OpenCode regenerados; o perfil do Codex passa a usar o Gemma 4 12B QAT como agente.
+> - **O monitor (3.1-8) foi para a fase 2:** o app sobe o `cia-monitor` sem janela, num job que fecha com ele, como a bandeja do servidor faz com `--open`. Assim o servidor não muda até a decisão 2.
+> - **Verificação:**
+>   - `go vet` e `go test ./...` passam;
+>   - as 9 suítes de PowerShell da CI passam (manifest com 99 testes semânticos, geração com 37 testes de degrau, moldagem com 270 checagens);
+>   - os 5 autotestes Python passam;
+>   - 13 testes Go novos: 6 do esforço no topo, 7 da admissão pela VRAM.
+> - **Deploy:** `C:\IA\Deploy-Canary-20261204.ps1` (versão `v2-canary-20261204.1`), com binários compilados do `fc23428`. Os binários anteriores ficaram em `C:\IA\tmp\staging-e4d19f6`. **Quem aplica é o dono**, num PowerShell elevado, com `-Apply`. Ele substitui o de 03/12.
+
 1. Branch do roster de 04/12 sobre o topo integrado: os itens 3.1-2 a 3.1-5, 3.1-8 e 3.1-9.
 2. `go test`, os scripts da CI e os binários.
 3. Script de deploy canary, com prévia. **O dono aplica.**
@@ -246,12 +284,12 @@ Pela regra do design (Ahri definida, só refino), elas entram nas superfícies q
 
 ## 8. Decisões do dono
 1. ~~"Lançamento" é o 1.0 para uso diário nesta máquina, ou publicar para outras pessoas?~~ **Decidido em 04/12: é para o PC do dono.** Fica fora do escopo: licença, instalador assinado e o servidor instalável sem o `C:\IA`. A fase 0 começou no mesmo dia.
-2. **O IA_SH_2 vira a entrada única** e o `cia-tray` sai da inicialização? **Proposta:** sim, com uma ADR nova no servidor.
+2. ~~**O IA_SH_2 vira a entrada única** e o `cia-tray` sai da inicialização?~~ **Decidido em 04/12: sim.** A opção "Abrir o IA_SH_2 com o Windows" desabilita a bandeja antiga (falta a ADR no servidor).
 3. **Canary ou Final no lançamento?** **Proposta:** canary até a fase 3 passar, e Final depois, se houver disco.
 4. **Instalador:** NSIS por usuário com o `tauri-cli` (download), ou só a pasta do `empacotar.ps1`? **Proposta:** NSIS.
 5. **Adaptadores (`.tools`, ~1 GB) e o Node:** dentro do instalador, ou fora, com o diagnóstico mostrando o comando? **Proposta:** fora, com a versão presa.
-6. **O servidor sobe junto com o app?** **Proposta:** opção ligada por padrão.
-7. **Onde ficam o diagnóstico, o progresso da leitura e o "não cabe"** (seção 5)?
+6. ~~**O servidor sobe junto com o app?**~~ **Decidido em 04/12:** opção ligada por padrão.
+7. ~~**Onde ficam o diagnóstico e o "não cabe"** (seção 5)?~~ **Decidido em 04/12, depois de uma prévia:** o diagnóstico no topo de Configurações → Modelos e agentes, com uma linha no início quando algo falta. O "não cabe" fica na própria resposta, com o texto do edge e "Tentar com" o degrau que cabe. O progresso da leitura é a linha de estado na resposta.
 8. **Remoto do app:** GitHub privado ou só bundle local?
 9. **O Eigent continua no fluxo?** Se sim, troca o modelo dele e decide o patch S7.
-10. **O push e os PRs do servidor (S3)**, que destravam a fase 1.
+10. ~~O push e os PRs do servidor (S3)~~ **Decidido em 04/12: tudo local antes.** A fase 1 parte do `e4d19f6` num branch local, com commits locais e sem push. O PR público fica para depois, quando o dono quiser.

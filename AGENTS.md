@@ -17,6 +17,8 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
 ## Regras que não se negociam
 1. **GPU e servidor real só com o OK explícito do dono.** Não chame `127.0.0.1:18090/18091` nem o monitor em `18095`, não carregue modelos e não inicie `llama-server`. Os testes usam o `crates/mock-llm`. O dono revisa cada modelo antes de qualquer teste com GPU.
    - A bandeja do app tem botões que carregam modelos e iniciam ou encerram o servidor: são ações do dono, nunca de um agente. Nos testes, `Deps.server_control` é sempre o falso (`RecordingControl`); não rode o `InstalledControl`, o pipe `cia-local-ai-admin-*`, as tarefas agendadas nem o `cia-tray.exe`.
+   - Com "Iniciar o servidor junto" ligado (o padrão), o app real sobe o servidor ao abrir. Um agente não abre o app real: use `IA_SH_DEMO=1` ou a prévia da interface.
+   - A abertura com o Windows muda a chave `Run` do usuário e a aprovação da bandeja antiga: é ação do dono. Nos testes, `Deps.system` é sempre o falso (`FakeSystem`); o `WindowsSystem` lê e muda o registro de verdade.
    - O teste ao vivo (`apps/desktop/src/real/tests_live.rs`) fala com o servidor real e usa a GPU. Ele é `#[ignore]` e só começa com `IA_SH_LIVE=1`. Nunca defina essa variável: quem roda é o dono, seguindo `docs/ROTEIRO-TESTES-LLM.md`.
 2. **Git:** commit, push, criação de branch e merge só quando o dono pedir. Nunca reescreva histórico.
 3. **Downloads:** pacotes de build do crates.io são permitidos. Modelos, binários, adaptadores novos e instaladores pedem OK (diga o nome, a origem e o tamanho).
@@ -41,12 +43,17 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
      - cabeçalho só com o título;
      - seletores sem cápsula; o motor é o submenu "Motor" do menu de modelos (decisão do dono, 29/11);
      - barra lateral (Novo, Projetos, Recentes) com o rodapé compacto; ela recolhe e abre deslizando (decisão do dono, 29/11);
-     - a página de cada projeto lista as conversas dele; a conversa nasce no projeto ("Nova conversa" na página dele) ou é movida pelo menu dela; o projeto não entra no prompt (decisão do dono, 03/12);
+     - na barra lateral, cada projeto abre a lista das conversas dele, com um + para começar uma; "Recentes" fica com as conversas sem projeto (decisão do dono, 04/12);
+     - um projeto é uma pasta do computador: "Novo projeto" abre o seletor de pastas do Windows, e o projeto leva o nome da pasta. A página dele fica nas configurações (Ambiente → Projetos), com Sobre o projeto, Pasta de trabalho, Conversas, Memórias e Apagar. A conversa nasce no projeto (o + dele, o botão da pasta ou "Nova conversa" na página) ou é movida pelo menu dela; o projeto não entra no prompt (decisões do dono, 03/12 e 04/12);
+     - no modo agente, um botão à direita do seletor de modo mostra onde o agente trabalha e abre o menu dos projetos (busca, cada um com a pasta, "Sem projeto", "Novo projeto" e "Gerenciar projetos"). A pasta de cada projeto fica no `conversas.db`, fora da memória que os agentes leem; sem pasta, vale a padrão de Modelos e agentes (decisão do dono, 04/12);
+     - enquanto a resposta não mostra nada novo, uma linha discreta diz o que o servidor faz (carregando o modelo, lendo o contexto, pensando, na fila), no lugar dos três pontos (decisão do dono, 04/12);
+     - uma recusa por memória do servidor aparece na própria resposta: "Não cabe agora.", o texto do edge como veio e "Tentar com <o degrau que cabe>", que repete a mensagem só nesta rodada, sem gravá-la de novo (decisão do dono, 04/12);
      - a memória fica só nas configurações (Personalização → Sobre você; Memória → acesso, memórias salvas e histórico), sem página própria;
      - painel "Servidor" à direita, que abre e fecha deslizando, e, depois do modelo, a velocidade e o anel de contexto (o anel só mostra, não abre nada). O painel e a página completa só leem;
      - o IA_SH_2 na bandeja do Windows (decisão do dono, 29/11): um ícone abre uma janela pequena perto do relógio com a central do servidor, como a bandeja do servidor (`cia-tray`), no design do app. Ela carrega, troca e descarrega modelos, inicia e encerra o servidor e abre o Claude Desktop (`ui/bandeja.*`, `src/tray.rs`, `src/server_control.rs`). Clique direito: abrir o app, o painel do servidor e sair. Fechar a janela principal só a esconde: o app fica na bandeja, e "Sair" encerra; abrir de novo traz a janela (instância única; decisão do dono, 03/12);
      - menu do usuário só com Perfil, Painel do servidor (a página completa, só de leitura) e Todas as configurações;
-     - configurações só com Conta (o apelido), Preferências, Personalização, Memória e Modelos e agentes; compositor sem o botão + (decisão do dono, 29/11);
+     - configurações só com Conta (o apelido), Preferências, Personalização, Memória, Projetos e Modelos e agentes; compositor sem o botão + (decisão do dono, 29/11);
+     - Preferências tem "Ao ligar o computador": o app abre com o Windows, na bandeja, no lugar do `cia-tray` (decisão 2 do plano), e sobe o servidor junto, sem carregar modelo (decisão 6, ligado por padrão). Modelos e agentes começa pelo diagnóstico, com o conserto de cada item; na abertura, se faltar algo, uma linha discreta embaixo do compositor do início leva até ele (decisão 7; decisões do dono, 04/12);
      - nada de placeholder "Em breve" fora do roadmap: um recurso entra na interface quando tiver backend e card no backlog;
      - barra de título nativa do Windows, pintada nas cores do tema (DWM, `src/title_bar.rs`), sem o nome do app (só na barra de tarefas e no Alt+Tab).
    - **Cada refino:** registre-o no `design/ahri/README.md` com uma captura nova em `evidencias/`. Respeite a redução de movimento (`data-reduce-motion` e `prefers-reduced-motion`).
@@ -68,10 +75,12 @@ As decisões e a arquitetura estão em `docs/ARQUITETURA.md`. Os resultados fica
 ## Pré-requisitos locais
 - Rust 1.88 ou mais novo (o dono usa 1.99), alvo MSVC.
 - OpenCode no PATH ou no npm global: `%APPDATA%\npm\node_modules\opencode-ai\bin\opencode.exe`. Também pode vir de `IA_SH_OPENCODE`.
-- Adaptadores do Claude e do Codex em `.tools/`, que fica fora do git:
+- Adaptadores do Claude e do Codex em `.tools/`, que fica fora do git. As versões ficam presas em `ferramentas/package-lock.json` (desde 04/12: `claude-agent-acp` 0.113.0 e `codex-acp` 2.12.1, com o Codex 0.172.0). Instale com o script, que roda `npm ci` (baixa do npm, então só com o OK do dono):
   ```powershell
-  npm install --prefix .tools @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
+  .\scripts\instalar-ferramentas.ps1
   ```
+  Para atualizar um adaptador, mude a versão em `ferramentas/package.json`, gere o lock de novo e rode os testes dos motores (`cargo test -p spike-acp`).
+- Node.js 22 ou mais novo no PATH: os adaptadores rodam com `node`.
 - O WebView2 já vem no Windows 11.
 
 ## Como compilar e testar
