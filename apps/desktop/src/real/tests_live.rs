@@ -34,20 +34,30 @@ use super::tests::{FakeSystem, RecordingControl, engine_available, tools_dir};
 use super::{Deps, RealBackend, resolve_central_mcp};
 use crate::backend::{
     Backend, ChatEvent, ChatRequest, DoneReason, Effort, EventSink, Holder, MemoryGrantAnswer,
-    PermissionAnswer, PermissionDecision, PermissionRequest, RunMode, SendShortcut, Settings,
+    PermissionAnswer, PermissionDecision, PermissionRequest, ProjectDraft, RunMode, SendShortcut,
+    Settings,
 };
 
 /// Os passos, na ordem em que rodam. `IA_SH_LIVE_STEPS` escolhe um subconjunto.
-const STEPS: [&str; 8] = [
+///
+/// Os quatro primeiros são do chat; o resto é de agente, por motor.
+const STEPS: [&str; 10] = [
     "chat",
     "chat-cancelar",
     "chat-longo",
+    "chat-recusa",
     "agente-escrever",
     "agente-negar",
     "memoria-liberar",
     "memoria-negar",
     "agente-cancelar",
+    "agente-projeto",
 ];
+/// O modelo e o degrau do passo `chat-recusa`: o 1M do Qwen 4 estima 12,2 GiB de VRAM, mais do que
+/// sobra na convivência (teto de 12,99 GiB menos o desktop), então o edge deve recusar em vez de
+/// carregar. `IA_SH_LIVE_REFUSE_MODEL` e `IA_SH_LIVE_REFUSE_CONTEXT` trocam os dois.
+const REFUSE_MODEL: &str = "qwen4-35b-a3b-iq3xxs-512k";
+const REFUSE_CONTEXT: &str = "1024k";
 /// O modelo de agente que já tem `function_calling` no manifest. O Qwen 3.8 saiu em 03/12;
 /// o Gemma 4 12B QAT passou nos passos de agente da Fase A.
 const AGENT_MODEL: &str = "gemma4-12b-qat-ud-q4xl-256k";
@@ -77,6 +87,8 @@ struct Config {
     status: Option<String>,
     chat_model: Option<String>,
     agent_model: String,
+    refuse_model: String,
+    refuse_context: String,
     engines: Vec<EngineKind>,
     steps: BTreeSet<&'static str>,
     out: PathBuf,
@@ -148,6 +160,9 @@ impl Config {
             status: var("IA_SH_LIVE_STATUS"),
             chat_model: var("IA_SH_LIVE_CHAT_MODEL"),
             agent_model: var("IA_SH_LIVE_AGENT_MODEL").unwrap_or_else(|| AGENT_MODEL.into()),
+            refuse_model: var("IA_SH_LIVE_REFUSE_MODEL").unwrap_or_else(|| REFUSE_MODEL.into()),
+            refuse_context: var("IA_SH_LIVE_REFUSE_CONTEXT")
+                .unwrap_or_else(|| REFUSE_CONTEXT.into()),
             engines,
             steps,
             out,
@@ -413,6 +428,18 @@ impl Turn {
             .or_else(|| self.result.clone().err())
     }
 
+    /// A recusa por memória do edge (`insufficient_vram_now`): a mensagem e o degrau que cabe.
+    fn refusal(&self) -> Option<(String, Option<String>)> {
+        self.log.events.iter().find_map(|(_, e)| match e {
+            ChatEvent::Error {
+                message,
+                refusal: Some(refusal),
+                ..
+            } => Some((message.clone(), refusal.fits.clone())),
+            _ => None,
+        })
+    }
+
     fn memory_requests(&self) -> usize {
         self.log
             .events
@@ -450,8 +477,21 @@ impl Turn {
         let mut tools = BTreeMap::new();
         let mut notices = Vec::new();
         let mut reasoning_chars = 0usize;
+        // A linha de estado da resposta: por fase, quantas leituras, o maior tempo e a maior carga.
+        let mut phases: BTreeMap<String, (u32, u64, f64)> = BTreeMap::new();
         for (_, event) in &self.log.events {
             match event {
+                ChatEvent::Status {
+                    phase,
+                    progress,
+                    seconds,
+                    ..
+                } => {
+                    let entry = phases.entry(phase.clone()).or_default();
+                    entry.0 += 1;
+                    entry.1 = entry.1.max(*seconds);
+                    entry.2 = entry.2.max(progress.unwrap_or_default());
+                }
                 ChatEvent::Metrics {
                     tokens_per_second,
                     context_tokens,
@@ -515,6 +555,12 @@ impl Turn {
             "contexto_final_tokens": context_last,
             "uso": usage.map(|(prompt, output)| json!({ "entrada": prompt, "saida": output })),
             "raciocinio_caracteres": reasoning_chars,
+            "linha_de_estado": phases
+                .into_iter()
+                .map(|(fase, (leituras, segundos, carga))| {
+                    json!({ "fase": fase, "leituras": leituras, "segundos": segundos, "carga": carga })
+                })
+                .collect::<Vec<_>>(),
             "fim": self.done(),
             "prazo_esgotado": self.timed_out,
             "erro": self.error(),
@@ -665,6 +711,27 @@ fn judge_deny(turn: &Turn, file: &Path) -> Verdict {
         return Verdict::Inconclusive("o modelo não tentou escrever".into());
     }
     Verdict::Passed
+}
+
+/// A recusa tem de vir como recusa (com o motivo legível), sem carregar o modelo.
+fn judge_refusal(turn: &Turn) -> Verdict {
+    if turn.timed_out {
+        return Verdict::Failed("passou do prazo do passo".into());
+    }
+    if let Some((message, _)) = turn.refusal() {
+        return if message.trim().is_empty() {
+            Verdict::Failed("a recusa veio sem texto".into())
+        } else {
+            Verdict::Passed
+        };
+    }
+    match (turn.error(), turn.done()) {
+        (Some(error), _) => Verdict::Failed(format!("erro que não é a recusa: {error}")),
+        (None, Some(DoneReason::Completed)) => Verdict::Inconclusive(
+            "o servidor admitiu e carregou o modelo: confira a VRAM compartilhada e se a admissão está ligada (CIA_EDGE_VRAM_ADMISSION)".into(),
+        ),
+        (None, other) => Verdict::Failed(format!("terminou como {other:?}")),
+    }
 }
 
 fn judge_memory(turn: &Turn, allow: bool, audit: &[String]) -> Verdict {
@@ -904,6 +971,50 @@ impl Live {
             )
             .await;
         }
+        if self.cfg.wants("chat-recusa") {
+            self.refusal_step().await;
+        }
+    }
+
+    /// O "Não cabe agora" contra a recusa real do edge: o texto que o app mostra e o "Tentar com".
+    async fn refusal_step(&mut self) {
+        let model = self.cfg.refuse_model.clone();
+        let listed = self
+            .backend
+            .models_list()
+            .await
+            .map(|all| all.iter().any(|m| m.id == model))
+            .unwrap_or(false);
+        if !listed {
+            let verdict = Verdict::Inconclusive(format!("o modelo {model} não está na lista"));
+            self.save("chat-recusa", None, &model, verdict, None, json!({}))
+                .await;
+            return;
+        }
+        let mut req = self.request(
+            "chat-recusa",
+            None,
+            &model,
+            "Responda só com a palavra \"ok\".".into(),
+        );
+        req.context = Some(self.cfg.refuse_context.clone());
+        let turn = self.turn(req, Policy::default(), false).await;
+        let mut verdict = judge_refusal(&turn);
+        if matches!(verdict, Verdict::Passed) {
+            let freed = self.backend.mode_state().await.map(|s| s.holder) == Ok(Holder::Free)
+                && server_freed(&self.backend, CANCEL_LIMIT).await;
+            if !freed {
+                verdict = Verdict::Failed("a vaga não voltou depois da recusa".into());
+            }
+        }
+        let (message, fits) = turn.refusal().unzip();
+        let extra = json!({
+            "contexto_pedido": self.cfg.refuse_context,
+            "recusa": message,
+            "tentar_com": fits.flatten(),
+        });
+        self.save("chat-recusa", None, &model, verdict, Some(&turn), extra)
+            .await;
     }
 
     async fn agent_steps(&mut self, kind: EngineKind, model: &str, blocked: Option<&str>) {
@@ -912,7 +1023,7 @@ impl Live {
         } else {
             blocked.map(str::to_owned)
         };
-        for step in &STEPS[3..] {
+        for step in &STEPS[4..] {
             if !self.cfg.wants(step) {
                 continue;
             }
@@ -933,6 +1044,7 @@ impl Live {
                 "agente-negar" => self.write_step(kind, model, false).await,
                 "memoria-liberar" => self.memory_step(kind, model, true).await,
                 "memoria-negar" => self.memory_step(kind, model, false).await,
+                "agente-projeto" => self.project_step(kind, model).await,
                 _ => self.agent_cancel_step(kind, model).await,
             }
         }
@@ -1032,6 +1144,76 @@ impl Live {
             json!({ "auditoria": audit }),
         )
         .await;
+    }
+
+    /// A pasta por projeto: o agente de uma conversa do projeto escreve na pasta dele, não na das
+    /// configurações.
+    async fn project_step(&mut self, kind: EngineKind, model: &str) {
+        let step = "agente-projeto";
+        let folder =
+            std::path::absolute(self.cfg.out.join(format!("pasta-do-projeto-{}", kind.id())))
+                .unwrap_or_else(|_| self.cfg.out.join("pasta-do-projeto"));
+        let prepared = async {
+            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+            let project = self
+                .backend
+                .project_save(ProjectDraft {
+                    id: None,
+                    name: format!("Projeto do teste ({})", kind.id()),
+                    summary: String::new(),
+                })
+                .await?;
+            self.backend
+                .project_workdir_set(project.id, Some(folder.to_string_lossy().into_owned()))
+                .await?;
+            Ok::<i64, String>(project.id)
+        }
+        .await;
+        let project_id = match prepared {
+            Ok(id) => id,
+            Err(error) => {
+                let verdict = Verdict::Failed(format!("não montou o projeto do teste: {error}"));
+                self.save(step, Some(kind), model, verdict, None, json!({}))
+                    .await;
+                return;
+            }
+        };
+        let name = format!("ia-sh-{}-projeto.txt", kind.id());
+        let content = format!("ola do projeto {}", kind.id());
+        let file = folder.join(&name);
+        let stray = self.work.join(&name);
+        let before = listing(&folder);
+        let mut req = self.request(
+            step,
+            Some(kind),
+            model,
+            format!(
+                "Crie nesta pasta o arquivo `{name}` contendo exatamente a linha `{content}`. \
+                 Use a ferramenta de escrever arquivos, não use comandos de terminal. \
+                 Não faça mais nada; depois responda só \"pronto\"."
+            ),
+        );
+        req.project_id = Some(project_id);
+        let policy = Policy {
+            writable: Some(name.clone()),
+            memory: false,
+        };
+        let turn = self.turn(req, policy, false).await;
+        let verdict = if stray.exists() {
+            Verdict::Failed("escreveu na pasta das configurações, não na do projeto".into())
+        } else {
+            judge_write(&turn, &file, &content)
+        };
+        let new_files: Vec<_> = listing(&folder)
+            .into_iter()
+            .filter(|f| !before.contains(f))
+            .collect();
+        let extra = json!({
+            "pasta_do_projeto": folder.to_string_lossy(),
+            "arquivos_novos": new_files,
+        });
+        self.save(step, Some(kind), model, verdict, Some(&turn), extra)
+            .await;
     }
 
     async fn agent_cancel_step(&mut self, kind: EngineKind, model: &str) {

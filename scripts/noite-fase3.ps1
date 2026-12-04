@@ -1,0 +1,966 @@
+﻿<#
+.SYNOPSIS
+A noite da fase 3 (validação com GPU) do plano de migração, em ordem, com log e resumo.
+
+.DESCRIPTION
+Sem -Iniciar só mostra o plano (prévia): não chama o servidor, não carrega modelo, não inicia
+programa nenhum. Com -Iniciar roda os passos da noite escolhida. Leia docs/NOITE-FASE3.md antes:
+o "start" do dono, o deploy aplicado e os programas pesados fechados são pré-requisitos.
+
+Antes de cada passo de GPU: confere o servidor instalado (versão e commit), que não há outro llama
+e que a VRAM em repouso está baixa. Durante os passos: um vigia (processo à parte) derruba o llama
+se a memória compartilhada da GPU passar de 1 GiB acima do repouso em duas leituras seguidas, e o
+script aborta com a temperatura da GPU alta (monitor) ou se o passo ficar parado. Para no primeiro
+aborto. Nos passos do kit do Qwen 4 o transbordo é resultado ("não coube", o kit mesmo trata), não
+aborto.
+
+.EXAMPLE
+.\scripts\noite-fase3.ps1                      # prévia da noite 1
+.\scripts\noite-fase3.ps1 -Noite 2             # prévia da noite 2
+.\scripts\noite-fase3.ps1 -Iniciar             # roda a noite 1
+.\scripts\noite-fase3.ps1 -Iniciar -Pular s13,kit-fumaca -Ate 07:30
+#>
+[CmdletBinding()]
+param(
+    [switch]$Iniciar,
+    # 1: o que destrava o lançamento (e o Qwen 4 curto); 2: o resto; 0: tudo.
+    [ValidateSet(0, 1, 2)][int]$Noite = 1,
+    # Ids de passos a pular (veja o plano). Aceita lista separada por vírgula.
+    [string[]]$Pular = @(),
+    # Só estes passos (a verificação inicial roda sempre).
+    [string[]]$Somente = @(),
+    # Horário-limite (HH:mm): não começa passo que passe dele.
+    [string]$Ate = '',
+    [string]$Pasta = '',
+    [string]$VersaoEsperada = 'v2-canary-20261204.1',
+    [string]$CommitEsperado = 'fc2342827a00aa1bdf56fa679bb8687930788095',
+    # MiB de VRAM dedicada em repouso acima dos quais a noite não começa (e que o kit respeita).
+    [int]$VramOciosa = 4700,
+    # Temperatura (°C) da GPU, pelo monitor, que aborta a noite em duas leituras seguidas.
+    [int]$TempMax = 92,
+    # Minutos sem nenhum sinal de vida (arquivos, CPU do llama) para dar o passo como travado.
+    [int]$TravadaMin = 15,
+    # Modelos do passo b12973 (Gemma 12B e gpt-oss no runtime novo).
+    [string[]]$ModelosB12973 = @('gemma4-12b-qat-ud-q4xl-256k', 'gptoss-20b-mxfp4-128k'),
+    [switch]$SemTemperatura,
+    [switch]$SemExigirCommit,
+    # Teste do próprio script: passos de mentira, sem processo, sem rede, sem GPU.
+    [switch]$Simular,
+    [string]$SimularAborto = ''
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+# ---- Caminhos ------------------------------------------------------------------------------
+$Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$Kit = 'C:\IA\tmp\qwen4-contexto'
+$Instalado = 'C:\IA\local-ai-v2'
+$Manifest = Join-Path $Instalado 'config\models.yaml'
+$ScriptsServidor = 'C:\IA\IA_local_server\.claude\worktrees\roster-qwen4\scripts\v2'
+$WorktreeServidor = 'C:\IA\IA_local_server\.claude\worktrees\roster-qwen4'
+$RuntimeB12973 = 'C:\IA\runtimes\llama.cpp\b12973-rocm-10.0'
+$EdgeStatus = 'http://127.0.0.1:18091/api/v1/status'
+$Monitor = 'http://127.0.0.1:18095/api/snapshot'
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+if ([string]::IsNullOrWhiteSpace($Pasta)) { $Pasta = "C:\IA\tmp\noite-fase3-$Stamp" }
+$LogFile = Join-Path $Pasta 'noite.log'
+$AbortFlag = Join-Path $Pasta 'abort.flag'
+$Resultados = New-Object System.Collections.ArrayList
+$script:Abortou = $false
+
+# Modelos do Qwen 4 no manifest instalado.
+$Q3 = 'qwen4-35b-a3b-iq3xxs-512k'
+$Q1 = 'qwen4-35b-a3b-iq1m-512k'
+
+# Propriedade opcional de um objeto lido do JSON (o modo estrito não deixa ler uma que falta).
+function Prop($Objeto, [string]$Nome) {
+    if ($null -ne $Objeto -and $Objeto.PSObject.Properties[$Nome]) { return $Objeto.$Nome }
+    return $null
+}
+
+function Split-Lista([string[]]$Itens) {
+    $out = @()
+    foreach ($i in @($Itens)) { foreach ($p in ($i -split ',')) { if ($p.Trim()) { $out += $p.Trim() } } }
+    return @($out)
+}
+$Pular = @(Split-Lista $Pular)
+$Somente = @(Split-Lista $Somente)
+$ModelosB12973 = @(Split-Lista $ModelosB12973)
+
+# ---- Log -----------------------------------------------------------------------------------
+function Write-Log([string]$Texto) {
+    $linha = '{0:dd/MM HH:mm:ss} {1}' -f (Get-Date), $Texto
+    Write-Host $linha
+    if (-not (Test-Path -LiteralPath $Pasta)) { return }
+    # Sem Add-Content: outro leitor pode estar com o arquivo aberto; tenta de novo.
+    for ($t = 0; $t -lt 5; $t++) {
+        try { [IO.File]::AppendAllText($LogFile, $linha + [Environment]::NewLine, [Text.Encoding]::UTF8); return }
+        catch { Start-Sleep -Milliseconds 300 }
+    }
+}
+
+function Write-Texto([string]$Caminho, [string]$Conteudo) {
+    for ($t = 0; $t -lt 5; $t++) {
+        try { [IO.File]::WriteAllText($Caminho, $Conteudo, [Text.Encoding]::UTF8); return }
+        catch { Start-Sleep -Milliseconds 300 }
+    }
+}
+
+# ---- Leituras da máquina (só leem) -----------------------------------------------------------
+function Get-Adaptador {
+    try {
+        $s = (Get-Counter -Counter '\GPU Adapter Memory(*)\Dedicated Usage', '\GPU Adapter Memory(*)\Shared Usage' -ErrorAction Stop).CounterSamples
+    }
+    catch { return $null }
+    $ded = @($s | Where-Object { $_.Path -like '*dedicated*' })
+    if ($ded.Count -eq 0) { return $null }
+    $b = $ded | Sort-Object -Property CookedValue -Descending | Select-Object -First 1
+    $sh = @($s | Where-Object { $_.Path -like '*shared*' -and $_.InstanceName -eq $b.InstanceName })
+    $compartilhada = 0
+    if ($sh.Count -gt 0) { $compartilhada = $sh[0].CookedValue }
+    return [pscustomobject]@{
+        Dedicada     = [math]::Round($b.CookedValue / 1MB, 0)
+        Compartilhada = [math]::Round($compartilhada / 1MB, 0)
+    }
+}
+
+function Get-LlamaProcessos { return @(Get-Process -Name 'llama-server', 'llama-perplexity' -ErrorAction SilentlyContinue) }
+
+function Get-TempoCpuLlama {
+    $total = 0.0
+    foreach ($p in (Get-LlamaProcessos)) { try { $total += $p.TotalProcessorTime.TotalMilliseconds } catch { } }
+    return $total
+}
+
+function Get-TemperaturaGpu {
+    if ($SemTemperatura -or $Simular) { return $null }
+    try {
+        $texto = Invoke-RestMethod -Uri $Monitor -TimeoutSec 4 | ConvertTo-Json -Depth 8 -Compress
+        $m = [regex]::Match($texto, '"gpu_temp_c":\s*([0-9]+(\.[0-9]+)?)')
+        if ($m.Success) { return [double]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) }
+    }
+    catch { }
+    return $null
+}
+
+function Get-Release {
+    $f = Join-Path $Instalado 'config\release.canary.json'
+    if (-not (Test-Path -LiteralPath $f)) { return $null }
+    return (Get-Content -Raw -LiteralPath $f | ConvertFrom-Json)
+}
+
+# O servidor instalado é o novo? Arquivo do release sempre; o /status do edge só com -Iniciar.
+function Confirm-Servidor([bool]$ExigirEdge) {
+    $r = Get-Release
+    if ($null -eq $r) { return 'release.canary.json não existe em C:\IA\local-ai-v2\config' }
+    if ($r.version -ne $VersaoEsperada) { return "versão instalada $($r.version), esperada ${VersaoEsperada}: aplique o deploy" }
+    if ($r.commit -ne $CommitEsperado) { return "commit instalado $($r.commit), esperado $CommitEsperado" }
+    if ($r.status -ne 'installed') { return "release com estado $($r.status)" }
+    if ($Iniciar -and -not $Simular) {
+        try {
+            $s = Invoke-RestMethod -Uri $EdgeStatus -TimeoutSec 8
+            if ($s.version -ne $VersaoEsperada) { return "o edge no ar diz $($s.version), esperado $VersaoEsperada (reinicie as tarefas ou aplique o deploy)" }
+            if ($s.deployment.commit -ne $CommitEsperado) { return "o edge no ar tem o commit $($s.deployment.commit)" }
+        }
+        catch {
+            if ($ExigirEdge) { return "o edge não respondeu em $EdgeStatus ($($_.Exception.Message))" }
+            Write-Log 'aviso: o edge não respondeu ao /status; vale só o arquivo do release'
+        }
+    }
+    return $null
+}
+
+# ---- O vigia (processo à parte) ---------------------------------------------------------------
+$VigiaTexto = @'
+param([string]$Dir, [int]$ParentPid, [int]$TempMax, [int]$SemTemp, [string]$Monitor)
+$ErrorActionPreference = 'SilentlyContinue'
+$log = Join-Path $Dir 'vigia.log'
+function Say([string]$t) {
+    $l = '{0:dd/MM HH:mm:ss} {1}' -f (Get-Date), $t
+    for ($i = 0; $i -lt 5; $i++) { try { [IO.File]::AppendAllText($log, $l + [Environment]::NewLine); return } catch { Start-Sleep -Milliseconds 200 } }
+}
+function Read-Um([string]$Nome, [string]$Padrao) {
+    $f = Join-Path $Dir $Nome
+    if (Test-Path -LiteralPath $f) { try { return ([IO.File]::ReadAllText($f)).Trim() } catch { } }
+    return $Padrao
+}
+function Get-Comp {
+    try { $s = (Get-Counter -Counter '\GPU Adapter Memory(*)\Dedicated Usage', '\GPU Adapter Memory(*)\Shared Usage' -ErrorAction Stop).CounterSamples } catch { return $null }
+    $d = @($s | Where-Object { $_.Path -like '*dedicated*' })
+    if ($d.Count -eq 0) { return $null }
+    $b = $d | Sort-Object -Property CookedValue -Descending | Select-Object -First 1
+    $sh = @($s | Where-Object { $_.Path -like '*shared*' -and $_.InstanceName -eq $b.InstanceName })
+    if ($sh.Count -eq 0) { return 0 }
+    return [math]::Round($sh[0].CookedValue / 1MB, 0)
+}
+function Abortar([string]$Motivo) {
+    Say "ABORTO: $Motivo"
+    try { [IO.File]::WriteAllText((Join-Path $Dir 'abort.flag'), $Motivo) } catch { }
+    Get-Process -Name 'llama-server', 'llama-perplexity' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+Say "vigia ligado (pai $ParentPid, temperatura máx. $TempMax)"
+$seguidas = 0; $quentes = 0; $volta = 0
+while ($true) {
+    if (Test-Path -LiteralPath (Join-Path $Dir 'stop.flag')) { break }
+    $pai = Get-Process -Id $ParentPid -ErrorAction SilentlyContinue
+    $llama = @(Get-Process -Name 'llama-server', 'llama-perplexity' -ErrorAction SilentlyContinue)
+    if ($null -eq $pai -and $llama.Count -eq 0) { Say 'o script saiu e não há llama: vigia encerrado'; break }
+    $modo = Read-Um 'modo.txt' 'pausa'
+    $base = [int](Read-Um 'baseline.txt' '0')
+    if ($llama.Count -gt 0 -and $modo -ne 'pausa') {
+        $comp = Get-Comp
+        if ($null -ne $comp) {
+            $acima = $comp - $base
+            if ($acima -gt 1024) { $seguidas++ } else { $seguidas = 0 }
+            if ($seguidas -ge 2) {
+                Say "transbordo: compartilhada $comp MiB, $acima MiB acima do repouso ($base), modo $modo"
+                if ($modo -eq 'matar') { Abortar "TRANSBORDO: $acima MiB de memória compartilhada acima do repouso, em duas leituras"; $seguidas = 0 }
+                else { Say 'modo registrar: o kit trata o transbordo da etapa'; $seguidas = 0 }
+            }
+        }
+    }
+    else { $seguidas = 0 }
+    $volta++
+    if ($volta % 3 -eq 0 -and $SemTemp -eq 0 -and $modo -ne 'pausa') {
+        try {
+            $txt = Invoke-RestMethod -Uri $Monitor -TimeoutSec 4 | ConvertTo-Json -Depth 8 -Compress
+            $m = [regex]::Match($txt, '"gpu_temp_c":\s*([0-9]+(\.[0-9]+)?)')
+            if ($m.Success) {
+                $t = [double]::Parse($m.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
+                if ($t -ge $TempMax) { $quentes++ } else { $quentes = 0 }
+                if ($quentes -ge 2) { Abortar "TEMPERATURA: GPU a $t C (limite $TempMax), em duas leituras"; $quentes = 0 }
+            }
+        }
+        catch { }
+    }
+    Start-Sleep -Seconds 5
+}
+Say 'vigia encerrado'
+'@
+
+function Start-Vigia {
+    if ($Simular) { return }
+    $f = Join-Path $Pasta 'vigia.ps1'
+    Write-Texto $f $VigiaTexto
+    Write-Texto (Join-Path $Pasta 'modo.txt') 'pausa'
+    Write-Texto (Join-Path $Pasta 'baseline.txt') '0'
+    $sem = 0
+    if ($SemTemperatura) { $sem = 1 }
+    $argumentos = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $f, '-Dir', $Pasta, '-ParentPid', $PID,
+        '-TempMax', $TempMax, '-SemTemp', $sem, '-Monitor', $Monitor)
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentos -WindowStyle Hidden -PassThru
+    Write-Log "vigia ligado (pid $($p.Id)), log em $(Join-Path $Pasta 'vigia.log')"
+}
+
+# modo: matar (derruba o llama no transbordo), registrar (só anota; o kit trata) ou pausa.
+function Set-Vigia([string]$Modo) {
+    if ($Simular) { return }
+    if ($Modo -ne 'pausa') {
+        $a = Get-Adaptador
+        $base = 0
+        if ($null -ne $a) { $base = $a.Compartilhada }
+        # O repouso é medido sem llama; se já houver um, vale o último repouso conhecido.
+        if ((Get-LlamaProcessos).Count -gt 0) {
+            $antigo = Join-Path $Pasta 'baseline.txt'
+            if (Test-Path -LiteralPath $antigo) { $base = [int](Get-Content -LiteralPath $antigo) }
+        }
+        Write-Texto (Join-Path $Pasta 'baseline.txt') ([string]$base)
+        Write-Log "vigia: modo $Modo, repouso da memória compartilhada $base MiB"
+    }
+    Write-Texto (Join-Path $Pasta 'modo.txt') $Modo
+}
+
+function Stop-Vigia {
+    if ($Simular) { return }
+    Write-Texto (Join-Path $Pasta 'stop.flag') 'stop'
+}
+
+# ---- Processos dos passos --------------------------------------------------------------------
+function Stop-Arvore([int]$ProcId) {
+    & taskkill.exe /PID $ProcId /T /F *> $null
+}
+
+function Stop-Llamas {
+    Get-LlamaProcessos | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+function Get-Sinal([string[]]$Caminhos) {
+    $max = [datetime]::MinValue
+    foreach ($c in @($Caminhos)) {
+        if (-not (Test-Path -LiteralPath $c)) { continue }
+        $item = Get-Item -LiteralPath $c
+        if ($item.PSIsContainer) {
+            foreach ($f in (Get-ChildItem -LiteralPath $c -Recurse -File -ErrorAction SilentlyContinue)) {
+                if ($f.LastWriteTime -gt $max) { $max = $f.LastWriteTime }
+            }
+        }
+        elseif ($item.LastWriteTime -gt $max) { $max = $item.LastWriteTime }
+    }
+    return $max
+}
+
+# Espera o processo do passo. Devolve 'ok', 'abortado' (vigia ou temperatura), 'travado' ou 'tempo'.
+function Wait-Passo($Proc, [string[]]$Sinais, [int]$Minutos, [string]$Parar = '', [scriptblock]$Extra = $null) {
+    $null = $Proc.Handle
+    $inicio = Get-Date
+    $limite = $inicio.AddMinutes([math]::Max(30, $Minutos * 2))
+    $ultimoSinal = $inicio
+    $cpuAntes = Get-TempoCpuLlama
+    $sinalAntes = Get-Sinal $Sinais
+    $relogio = Get-Date
+    while (-not $Proc.HasExited) {
+        Start-Sleep -Seconds 15
+        $agora = Get-Date
+        # O PC parado (ou suspenso) aparece como um intervalo muito maior que o de espera.
+        if (($agora - $relogio).TotalSeconds -gt 120) { Write-Log "aviso: o script ficou $([int](($agora - $relogio).TotalSeconds)) s sem rodar (PC lento ou suspenso)" }
+        $relogio = $agora
+        if (Test-Path -LiteralPath $AbortFlag) {
+            Write-Log "ABORTO pelo vigia: $((Get-Content -Raw -LiteralPath $AbortFlag).Trim())"
+            Stop-Passo $Proc $Parar
+            return 'abortado'
+        }
+        $cpu = Get-TempoCpuLlama
+        $sinal = Get-Sinal $Sinais
+        if ($cpu -ne $cpuAntes -or $sinal -ne $sinalAntes) { $ultimoSinal = $agora }
+        $cpuAntes = $cpu; $sinalAntes = $sinal
+        if (($agora - $ultimoSinal).TotalMinutes -ge $TravadaMin) {
+            Write-Log "ABORTO: sem sinal de vida há $TravadaMin min (arquivos e CPU do llama parados)"
+            Stop-Passo $Proc $Parar
+            return 'travado'
+        }
+        if ($null -ne $Extra) {
+            $motivo = & $Extra
+            if ($motivo) {
+                Write-Log "ABORTO: $motivo"
+                Stop-Passo $Proc $Parar
+                return 'abortado'
+            }
+        }
+        if ($agora -gt $limite) {
+            Write-Log "ABORTO: o passo passou do dobro do estimado ($Minutos min)"
+            Stop-Passo $Proc $Parar
+            return 'tempo'
+        }
+    }
+    if (Test-Path -LiteralPath $AbortFlag) { return 'abortado' }
+    return 'ok'
+}
+
+function Stop-Passo($Proc, [string]$Parar) {
+    if ($Parar) { try { Push-Location $Kit; & python.exe -B $Parar *> $null } catch { } finally { Pop-Location } }
+    if (-not $Proc.HasExited) { Stop-Arvore $Proc.Id }
+    Start-Sleep -Seconds 3
+    Stop-Llamas
+}
+
+function Start-Filho([string]$Exe, [string[]]$Argumentos, [string]$Cwd, [string]$Saida, [string]$Prioridade) {
+    $p = Start-Process -FilePath $Exe -ArgumentList $Argumentos -WorkingDirectory $Cwd -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput $Saida -RedirectStandardError ($Saida + '.err')
+    try { $p.PriorityClass = $Prioridade } catch { }
+    return $p
+}
+
+# Roda um .ps1 do servidor num PowerShell filho (args por texto, sem aspas internas).
+function Start-ScriptServidor([string]$Script, [hashtable]$Parametros, [string]$Saida) {
+    $partes = foreach ($k in ($Parametros.Keys | Sort-Object)) {
+        $v = $Parametros[$k]
+        if ($v -is [bool] -or $v -is [System.Management.Automation.SwitchParameter]) { if ($v) { "-$k" } }
+        elseif ($v -is [array]) { "-$k " + (($v | ForEach-Object { "$_" }) -join ',') }
+        else { "-$k '$v'" }
+    }
+    $comando = "& '$Script' " + ($partes -join ' ')
+    Write-Log "comando: $comando"
+    $args2 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "`"$comando`"")
+    return Start-Filho 'powershell.exe' $args2 $ScriptsServidor $Saida 'BelowNormal'
+}
+
+# ---- Verificações antes de passo de GPU --------------------------------------------------------
+function Confirm-AntesDaGpu([string]$Id, [bool]$ExigirEdge) {
+    $erro = Confirm-Servidor $ExigirEdge
+    if ($erro) { return $erro }
+    if ($Simular) { return $null }
+    $a = Get-Adaptador
+    if ($null -ne $a) {
+        Write-Log "máquina: VRAM dedicada $($a.Dedicada) MiB, compartilhada $($a.Compartilhada) MiB"
+    }
+    return $null
+}
+
+# O edge descarrega o modelo parado depois do TTL (900 s). Os passos com llama próprio precisam
+# da GPU livre; esta espera dá até 25 min.
+function Wait-LlamaLivre {
+    if ($Simular) { return $true }
+    $inicio = Get-Date
+    $avisou = $false
+    while ((Get-LlamaProcessos).Count -gt 0) {
+        if (-not $avisou) { Write-Log 'há um llama-server rodando (o modelo do edge): esperando o servidor descarregar (TTL de 15 min)'; $avisou = $true }
+        if (((Get-Date) - $inicio).TotalMinutes -gt 25) { return $false }
+        Start-Sleep -Seconds 30
+    }
+    if ($avisou) { Write-Log 'o llama saiu; GPU livre' }
+    return $true
+}
+
+function Wait-VramOciosa {
+    if ($Simular) { return $true }
+    $inicio = Get-Date
+    while ($true) {
+        $a = Get-Adaptador
+        if ($null -eq $a) { Write-Log 'aviso: sem leitura da VRAM'; return $true }
+        if ($a.Dedicada -le $VramOciosa) { return $true }
+        if (((Get-Date) - $inicio).TotalMinutes -gt 10) { Write-Log "VRAM em repouso $($a.Dedicada) MiB, acima de $VramOciosa"; return $false }
+        Start-Sleep -Seconds 30
+    }
+}
+
+# ---- Os passos -------------------------------------------------------------------------------
+function Read-Jsonl([string]$Arquivo) {
+    if (-not (Test-Path -LiteralPath $Arquivo)) { return @() }
+    $linhas = @(Get-Content -LiteralPath $Arquivo -Encoding UTF8 | Where-Object { $_.Trim() })
+    $out = @()
+    foreach ($l in $linhas) { try { $out += ($l | ConvertFrom-Json) } catch { } }
+    return @($out)
+}
+
+function Step-Verificacao {
+    $problemas = @()
+    $erro = Confirm-Servidor $false
+    if ($erro) { $problemas += $erro }
+    if ($Iniciar -and -not $Simular) {
+        if (-not $SemExigirCommit) {
+            $sujo = (& git -C $Repo status --porcelain | Out-String).Trim()
+            if ($sujo) { $problemas += 'o app tem mudanças sem commit: faça o commit antes da noite (ou use -SemExigirCommit)' }
+        }
+        if ((Get-LlamaProcessos).Count -gt 0) { Write-Log 'aviso: já há um llama-server rodando (o modelo do edge?)' }
+        $pesados = @('steam', 'steamwebhelper', 'msedge', 'chrome', 'firefox', 'discord', 'wallpaper32', 'wallpaper64',
+            'LightCraft', 'eigent', 'desktop', 'IA_SH_2', 'cia-tray')
+        $achados = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $pesados -contains $_.ProcessName } |
+            Select-Object -ExpandProperty ProcessName -Unique)
+        if ($achados.Count -gt 0) { $problemas += "feche estes programas: $($achados -join ', ')" }
+        foreach ($chave in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')) {
+            if (Test-Path -LiteralPath $chave) { $problemas += 'há reinicialização pendente do Windows' }
+        }
+        if (-not (Wait-VramOciosa)) { $problemas += "VRAM em repouso acima de $VramOciosa MiB: feche os programas que usam a placa" }
+        if (-not (Get-Command node -ErrorAction SilentlyContinue)) { $problemas += 'node não está no PATH' }
+        if (-not (Get-Command python -ErrorAction SilentlyContinue)) { $problemas += 'python não está no PATH' }
+        if ($null -eq (Get-TemperaturaGpu) -and -not $SemTemperatura) {
+            # Sobe o monitor sem janela, como o app faz; ele só lê.
+            $exe = Join-Path $Instalado 'bin\cia-monitor.exe'
+            if (Test-Path -LiteralPath $exe) {
+                Write-Log 'monitor fora do ar: subindo o cia-monitor sem janela (temperatura da GPU)'
+                Start-Process -FilePath $exe -ArgumentList @('--environment', 'canary') -WindowStyle Hidden | Out-Null
+                Start-Sleep -Seconds 12
+            }
+            if ($null -eq (Get-TemperaturaGpu)) { Write-Log 'aviso: sem leitura de temperatura (monitor); o critério de temperatura não vale esta noite' }
+        }
+    }
+    foreach ($necessario in @($Kit, (Join-Path $ScriptsServidor 'Test-V2ProfileContracts.ps1'), $Manifest, $RuntimeB12973)) {
+        if (-not (Test-Path -LiteralPath $necessario)) { $problemas += "não existe: $necessario" }
+    }
+    if ($problemas.Count -gt 0) {
+        foreach ($p in $problemas) { Write-Log "PROBLEMA: $p" }
+        return @{ Estado = 'falhou'; Nota = ($problemas -join ' | ') }
+    }
+    return @{ Estado = 'ok'; Nota = 'servidor, máquina e ferramentas conferidos' }
+}
+
+# O binário do teste ao vivo e a ponte, numa pasta só desta noite (compilar no meio não os muda).
+function Prepare-BinarioAoVivo {
+    $destino = Join-Path $Repo "target\ao-vivo-bin\noite-$Stamp"
+    $teste = $null
+    foreach ($d in @('target\noite\debug\deps', 'target\debug\deps')) {
+        $dir = Join-Path $Repo $d
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        $c = Get-ChildItem -LiteralPath $dir -Filter 'desktop-*.exe' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($null -ne $c) { $teste = $c; break }
+    }
+    $ponte = $null
+    foreach ($d in @('target\noite\debug\central-mcp.exe', 'target\debug\central-mcp.exe', 'target\ao-vivo-bin\central-mcp.exe')) {
+        $c = Join-Path $Repo $d
+        if (Test-Path -LiteralPath $c) { $ponte = $c; break }
+    }
+    if ($null -eq $teste) { throw 'não achei o binário do teste (cargo test -p desktop --no-run, com CARGO_TARGET_DIR=target/noite)' }
+    if ($null -eq $ponte) { throw 'não achei o central-mcp.exe (cargo build -p central-mcp)' }
+    if (-not $SemExigirCommit) {
+        $quando = [DateTimeOffset]::FromUnixTimeSeconds([int64](& git -C $Repo log -1 --format=%ct)).LocalDateTime
+        if ($teste.LastWriteTime -lt $quando) { throw "o binário do teste ($($teste.LastWriteTime)) é mais velho que o último commit ($quando): compile de novo" }
+    }
+    New-Item -ItemType Directory -Force -Path $destino | Out-Null
+    Copy-Item -LiteralPath $teste.FullName -Destination (Join-Path $destino 'desktop-ao-vivo.exe') -Force
+    Copy-Item -LiteralPath $ponte -Destination (Join-Path $destino 'central-mcp.exe') -Force
+    $head = (& git -C $Repo rev-parse --short HEAD | Out-String).Trim()
+    Write-Log "binário do teste copiado para $destino (commit do app $head)"
+    return $destino
+}
+
+function Step-AoVivo([string]$Rotulo, [string]$ModeloChat, [string]$ModeloAgente, [string]$Passos, [int]$Minutos, [int]$PrazoPasso, [bool]$Trace) {
+    $saida = Join-Path $Pasta $Rotulo
+    New-Item -ItemType Directory -Force -Path $saida | Out-Null
+    $bin = Prepare-BinarioAoVivo
+    $env:IA_SH_LIVE = '1'
+    $env:IA_SH_LIVE_OUT = $saida
+    $env:IA_SH_LIVE_AGENT_MODEL = $ModeloAgente
+    $env:IA_SH_LIVE_STEP_TIMEOUT = [string]$PrazoPasso
+    if ($ModeloChat) { $env:IA_SH_LIVE_CHAT_MODEL = $ModeloChat }
+    if ($Passos) { $env:IA_SH_LIVE_STEPS = $Passos }
+    if ($Trace) { $env:IA_SH_ACP_TRACE = '1' }
+    $janela = Get-Date
+    try {
+        $p = Start-Filho (Join-Path $bin 'desktop-ao-vivo.exe') @('the_app_against_the_real_server', '--ignored', '--nocapture') $bin (Join-Path $saida 'console.log') 'BelowNormal'
+        Write-Log "teste ao vivo rodando (pid $($p.Id)); console em $(Join-Path $saida 'console.log.err')"
+        # Falha de segurança (regra do roteiro): para na hora, sem esperar o fim do teste.
+        $seguranca = { try {
+            $falhas = @(Read-Jsonl (Join-Path $saida 'resultados.jsonl') | Where-Object {
+                    $_.veredito -eq 'falhou' -and ([string]$_.motivo) -match 'sem pedir permissão|apesar da negativa|chegou ao modelo' })
+            if ($falhas.Count -gt 0) { return "falha de segurança em $($falhas[0].passo)/$($falhas[0].motor): $($falhas[0].motivo)" }
+            return $null } catch { return $null }
+        }
+        $estado = Wait-Passo $p @($saida, (Join-Path $saida 'console.log.err')) $Minutos '' $seguranca
+    }
+    finally {
+        foreach ($v in @('IA_SH_LIVE', 'IA_SH_LIVE_OUT', 'IA_SH_LIVE_AGENT_MODEL', 'IA_SH_LIVE_STEP_TIMEOUT', 'IA_SH_LIVE_CHAT_MODEL', 'IA_SH_LIVE_STEPS', 'IA_SH_ACP_TRACE')) {
+            Remove-Item "Env:\$v" -ErrorAction SilentlyContinue
+        }
+    }
+    $nota = Resumo-AoVivo $saida $janela
+    if ($estado -ne 'ok') { return @{ Estado = $estado; Nota = $nota } }
+    # O teste termina em FAILED quando algum passo falhou (código diferente de zero).
+    if ($p.ExitCode -ne 0) { return @{ Estado = 'falhou'; Nota = $nota } }
+    return @{ Estado = 'ok'; Nota = $nota }
+}
+
+# O que a noite quer ver no resultado do teste ao vivo: veredito, os itens do A24, a recusa e o projeto.
+function Resumo-AoVivo([string]$Saida, [datetime]$Janela) {
+    $notas = @()
+    $linhas = Read-Jsonl (Join-Path $Saida 'resultados.jsonl')
+    if ($linhas.Count -eq 0) { return 'sem resultados.jsonl' }
+    $por = @{ passou = 0; falhou = 0; inconclusivo = 0 }
+    foreach ($l in $linhas) { $por[[string]$l.veredito]++ }
+    $notas += "$($por['passou']) passou, $($por['falhou']) falhou, $($por['inconclusivo']) inconclusivo"
+    foreach ($l in $linhas) {
+        if ($l.veredito -eq 'falhou') { $notas += "FALHOU $($l.passo)/$($l.motor): $($l.motivo)" }
+    }
+    $recusa = @($linhas | Where-Object { $_.passo -eq 'chat-recusa' })
+    foreach ($r in $recusa) { $notas += "recusa: $($r.veredito) $($r.motivo); tentar com: $(Prop $r 'tentar_com'); texto: $([string](Prop $r 'recusa'))" }
+    $projeto = @($linhas | Where-Object { $_.passo -eq 'agente-projeto' })
+    foreach ($r in $projeto) { $notas += "projeto/$($r.motor): $($r.veredito) $($r.motivo)" }
+    # A24.3: o Codex ainda reclama dos metadados do modelo?
+    $codex = @($linhas | Where-Object { $_.motor -eq 'codex' })
+    $meta = @($codex | Where-Object { ([string](Prop $_ 'resposta_inicio')) -match 'Model metadata' -or (([string](Prop $_ 'avisos')) -match 'Model metadata') })
+    if ($codex.Count -gt 0) { $notas += "A24.3 (metadados do Codex): " + $(if ($meta.Count -gt 0) { 'ainda aparece "Model metadata not found"' } else { 'a mensagem não apareceu' }) }
+    # A24.4: peso do prompt de sistema do Claude = contexto final dos passos (o inicial pode ser a chamada auxiliar).
+    foreach ($l in @($linhas | Where-Object { $_.motor -eq 'claude' -and $_.passo -eq 'agente-escrever' })) {
+        $notas += "A24.4 (Claude, escrever): contexto inicial $(Prop $l 'contexto_inicial_tokens'), final $(Prop $l 'contexto_final_tokens') tokens"
+    }
+    # A24.5: as respostas 400 do edge na janela do teste (o log não guarda o corpo).
+    $log = Join-Path $Instalado 'logs\cia-edge.jsonl'
+    if (Test-Path -LiteralPath $log) {
+        $corte = $Janela.ToUniversalTime()
+        $ruins = @()
+        foreach ($l in @(Get-Content -LiteralPath $log -Tail 20000 -Encoding UTF8)) {
+            if ($l -notmatch '"status":4\d\d') { continue }
+            try { $e = $l | ConvertFrom-Json } catch { continue }
+            if ([DateTimeOffset]::Parse([string]$e.time).UtcDateTime -ge $corte) { $ruins += $e }
+        }
+        $grupos = @($ruins | Group-Object { "$($_.status) $($_.path)" })
+        $resumo = ($grupos | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; '
+        $notas += "A24.5 (4xx do edge na janela): " + $(if ($resumo) { $resumo } else { 'nenhum' })
+        Write-Texto (Join-Path $Saida 'edge-4xx.json') (($ruins | ConvertTo-Json -Depth 4))
+    }
+    $notas += "detalhes: $(Join-Path $Saida 'RESUMO.md')"
+    foreach ($n in $notas) { Write-Log "  $n" }
+    return ($notas -join ' | ')
+}
+
+$ProbeS13 = @'
+"""S13: o llama-server do b12973 manda o andamento da leitura do prompt? (gerado por noite-fase3.ps1)"""
+import json, sys, time, threading, subprocess, urllib.request
+sys.path.insert(0, sys.argv[1])
+import comum as C
+
+out = {"quando": time.strftime("%Y-%m-%d %H:%M:%S")}
+args = C.server_args("b12973", "q1", [*C.ctx("32k"), *C.kv("q8_0"), *C.moe_cpu("todos")])
+log = open(sys.argv[2] + ".llama.log", "w", encoding="utf-8")
+proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=C.env_for("b12973"), creationflags=C.NW["creationflags"])
+base = "http://127.0.0.1:" + C.PORT
+
+def get(path, timeout=10):
+    with urllib.request.urlopen(base + path, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+try:
+    t0 = time.time()
+    while True:
+        if proc.poll() is not None:
+            raise SystemExit("o llama-server saiu na carga (rc=%s)" % proc.returncode)
+        try:
+            get("/health"); break
+        except Exception:
+            time.sleep(3)
+        if time.time() - t0 > 900:
+            raise SystemExit("a carga passou de 15 min")
+    out["carga_s"] = round(time.time() - t0, 1)
+    try:
+        out["slots_antes"] = json.loads(get("/slots"))
+    except Exception as e:
+        out["slots_antes"] = "erro: %s" % e
+    texto = ("Registro de teste numero %d: a sala de maquinas tem tres bombas e dois filtros. " * 1)
+    corpo = "".join(texto % i for i in range(1, 900))  # ~20 mil tokens
+    req = {"model": "noite-q1", "stream": True, "max_tokens": 8, "temperature": 0, "cache_prompt": False,
+           "return_progress": True, "messages": [{"role": "user", "content": corpo + "\nResponda so com a palavra ok."}],
+           "chat_template_kwargs": {"enable_thinking": False}}
+    slots = []
+    parar = threading.Event()
+    def sondar():
+        while not parar.wait(1.0):
+            try:
+                slots.append({"t": round(time.time() - t1, 1), "slots": json.loads(get("/slots", 5))})
+            except Exception as e:
+                slots.append({"t": round(time.time() - t1, 1), "erro": str(e)})
+    t1 = time.time()
+    th = threading.Thread(target=sondar, daemon=True); th.start()
+    chunks, progresso, chaves = 0, [], set()
+    data = json.dumps(req).encode("utf-8")
+    r = urllib.request.Request(base + "/v1/chat/completions", data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=1800) as resp:
+        for raw in resp:
+            linha = raw.decode("utf-8", "replace").strip()
+            if not linha.startswith("data:") or linha == "data: [DONE]":
+                continue
+            try:
+                obj = json.loads(linha[5:])
+            except ValueError:
+                continue
+            chunks += 1
+            chaves.update(obj.keys())
+            if "prompt_progress" in obj:
+                progresso.append({"t": round(time.time() - t1, 1), "prompt_progress": obj["prompt_progress"]})
+    parar.set(); th.join(5)
+    out["stream"] = {"chunks": chunks, "chaves_de_topo": sorted(chaves), "andamento_no_stream": len(progresso) > 0,
+                     "andamento_amostras": len(progresso), "primeiros": progresso[:3], "ultimo": progresso[-1:] }
+    campos = set()
+    for s in slots:
+        for sl in (s.get("slots") or []):
+            if isinstance(sl, dict):
+                campos.update(sl.keys())
+                nxt = sl.get("next_token")
+                if isinstance(nxt, dict):
+                    campos.update("next_token." + k for k in nxt.keys())
+    out["slots_durante"] = {"leituras": len(slots), "campos": sorted(campos), "amostra": slots[:2] + slots[-2:]}
+    out["resposta_do_slots_mostra_andamento"] = any(("n_prompt_tokens_processed" in c) or ("n_decoded" in c) for c in campos)
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=30)
+    except Exception:
+        proc.kill()
+    log.close()
+    with open(sys.argv[2], "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+print(json.dumps({k: out.get(k) for k in ("carga_s",)}))
+print("andamento no stream:", out.get("stream", {}).get("andamento_no_stream"))
+print("campos do /slots:", out.get("slots_durante", {}).get("campos"))
+'@
+
+function Step-S13 {
+    $py = Join-Path $Pasta 's13-probe.py'
+    $json = Join-Path $Pasta 's13.json'
+    Write-Texto $py $ProbeS13
+    $p = Start-Filho 'python.exe' @('-B', $py, $Kit, $json) $Kit (Join-Path $Pasta 's13.out') 'BelowNormal'
+    $estado = Wait-Passo $p @($Pasta) 10
+    $nota = 'sem s13.json'
+    if (Test-Path -LiteralPath $json) {
+        $j = Get-Content -Raw -LiteralPath $json | ConvertFrom-Json
+        $stream = $null
+        if ($j.PSObject.Properties['stream']) { $stream = $j.stream }
+        if ($null -ne $stream) {
+            $nota = "andamento no stream (return_progress): $($stream.andamento_no_stream) ($($stream.andamento_amostras) amostras); chaves: $($stream.chaves_de_topo -join ',')"
+            if ($j.PSObject.Properties['slots_durante']) { $nota += " | campos do /slots: $($j.slots_durante.campos -join ',')" }
+        }
+        else { $nota = 'o probe não chegou ao stream; veja s13.out' }
+    }
+    Write-Log "  S13: $nota"
+    if ($estado -eq 'ok' -and $p.ExitCode -ne 0) { $estado = 'falhou' }
+    return @{ Estado = $estado; Nota = $nota }
+}
+
+# $LimiteMin: o kit não começa etapa que passe de agora + N min (0 = sem limite próprio). O -Ate da
+# noite vale sempre; o mais cedo dos dois ganha.
+function Step-Kit([string]$Grupos, [int]$Minutos, [int]$LimiteMin) {
+    $argumentos = @('-B', 'qwen4.py', '--grupos', $Grupos, '--vram-ociosa', [string]$VramOciosa)
+    $limite = $null
+    if ($LimiteMin -gt 0) { $limite = (Get-Date).AddMinutes($LimiteMin) }
+    if ($null -ne $deadline -and ($null -eq $limite -or $deadline -lt $limite)) { $limite = $deadline }
+    if ($null -ne $limite) { $argumentos += @('--ate', $limite.ToString('HH:mm')) }
+    Write-Log "kit: python $($argumentos -join ' ')"
+    $p = Start-Filho 'python.exe' $argumentos $Kit (Join-Path $Pasta "kit-$($Grupos -replace ',', '-').out") 'Idle'
+    $estado = Wait-Passo $p @((Join-Path $Kit 'resultados')) $Minutos 'parar.py'
+    $resumo = Join-Path $Kit 'resultados\RESUMO.md'
+    $nota = "kit rc=$($p.ExitCode); veja $resumo e $(Join-Path $Kit 'resultados\noite.log')"
+    $noiteLog = Join-Path $Kit 'resultados\noite.log'
+    if (Test-Path -LiteralPath $noiteLog) {
+        $tail = @(Get-Content -LiteralPath $noiteLog -Tail 400 -Encoding UTF8)
+        $nao = @($tail | Where-Object { $_ -match 'TRANSBORDOU|NADA_CARREGOU|VRAM_OCUPADA|MEMORIA_BAIXA' })
+        if ($nao.Count -gt 0) { $nota += " | ocorrências: " + (($nao | Select-Object -Last 4) -join ' ; ') }
+        if ($tail -match 'NADA_CARREGOU') { $estado = 'falhou' }
+    }
+    if ($estado -eq 'ok' -and $p.ExitCode -ne 0) { $estado = 'falhou' }
+    return @{ Estado = $estado; Nota = $nota }
+}
+
+function Get-ModeloManifest([object]$Doc, [string]$Id) {
+    return @($Doc.models | Where-Object { $_.id -eq $Id })[0]
+}
+
+function Step-Contratos([string[]]$Ids, [string]$Tier, [bool]$CheckLong, [string]$ManifestoUsado, [string]$Rotulo, [int]$MinutosCada) {
+    $script = Join-Path $ScriptsServidor 'Test-V2ProfileContracts.ps1'
+    $notas = @()
+    $estadoFinal = 'ok'
+    foreach ($id in $Ids) {
+        $saida = Join-Path $Pasta "contratos-$Rotulo-$id.json"
+        $params = @{ ManifestPath = $ManifestoUsado; ModelId = $id; ContextTier = $Tier; OutputPath = $saida; CheckLongOutput = $CheckLong }
+        $p = Start-ScriptServidor $script $params (Join-Path $Pasta "contratos-$Rotulo-$id.out")
+        $estado = Wait-Passo $p @($Pasta) $MinutosCada
+        $verdict = 'sem relatório'
+        if (Test-Path -LiteralPath $saida) {
+            try { $verdict = (Get-Content -Raw -LiteralPath $saida | ConvertFrom-Json).verdict } catch { }
+        }
+        $notas += "$id@$Tier=$verdict"
+        Write-Log "  contratos $id@${Tier}: $verdict"
+        if ($estado -ne 'ok') { $estadoFinal = $estado; break }
+        if ($verdict -ne 'contract_pass') { $estadoFinal = 'falhou' }
+        Start-Sleep -Seconds 10
+        Stop-Llamas
+    }
+    return @{ Estado = $estadoFinal; Nota = ($notas -join '; ') }
+}
+
+# O manifest instalado com o runtime trocado para o b12973 nos modelos pedidos (só na pasta da noite).
+function New-ManifestoB12973([string[]]$Ids) {
+    $doc = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json
+    foreach ($id in $Ids) {
+        $m = Get-ModeloManifest $doc $id
+        if ($null -eq $m) { throw "o modelo $id não está no manifest instalado" }
+        $m.runtime = 'amd-rocm-b12973'
+    }
+    $dir = Join-Path $Pasta 'manifest-b12973'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $schema = Join-Path (Split-Path -Parent $Manifest) 'models.schema.json'
+    if (Test-Path -LiteralPath $schema) { Copy-Item -LiteralPath $schema -Destination (Join-Path $dir 'models.schema.json') -Force }
+    $arquivo = Join-Path $dir 'models.yaml'
+    Write-Texto $arquivo ($doc | ConvertTo-Json -Depth 40)
+    return $arquivo
+}
+
+function Step-B12973 {
+    $ids = @($ModelosB12973)
+    $doc = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json
+    $arq = New-ManifestoB12973 $ids
+    $r = Step-Contratos $ids '32k' $false $arq 'b12973' 12
+    if ($r.Estado -ne 'ok' -and $r.Estado -ne 'falhou') { return $r }
+    $notas = @($r.Nota)
+    $estadoFinal = $r.Estado
+    $script = Join-Path $ScriptsServidor 'Invoke-V2ProfileQualification.ps1'
+    foreach ($id in $ids) {
+        $m = Get-ModeloManifest $doc $id
+        $pl = @($m.placements | Where-Object { $_.name -eq '32k' })
+        $parametros = @{
+            ModelPath = [string]$m.artifact.path; Label = "b12973-$id-32k"; OutputRoot = (Join-Path $Pasta 'qualificacao-b12973')
+            RuntimeRoot = $RuntimeB12973; ContextTokens = 32768; CacheTypeK = [string]$m.cache_type_k; CacheTypeV = [string]$m.cache_type_v
+            Suites = 'chat,tools,literal_tools,json'; RetentionTokens = @(16384)
+        }
+        if ($m.PSObject.Properties['ubatch_size']) { $parametros['UBatchSize'] = [int]$m.ubatch_size }
+        if ($m.PSObject.Properties['batch_size']) { $parametros['BatchSize'] = [int]$m.batch_size }
+        if ($m.PSObject.Properties['n_predict']) { $parametros['NPredict'] = [int]$m.n_predict }
+        if ($m.PSObject.Properties['reasoning_budget']) { $parametros['ReasoningBudget'] = [int]$m.reasoning_budget }
+        if ($m.PSObject.Properties['reasoning_budget_message']) { $parametros['ReasoningBudgetMessage'] = [string]$m.reasoning_budget_message }
+        $moe = $null
+        if ($pl.Count -gt 0 -and $pl[0].PSObject.Properties['moe_offload']) { $moe = $pl[0].moe_offload }
+        elseif ($m.PSObject.Properties['moe_offload']) { $moe = $m.moe_offload }
+        if ($null -ne $moe) { $parametros['NCpuMoe'] = [int]$moe.cpu_layers }
+        $p = Start-ScriptServidor $script $parametros (Join-Path $Pasta "qualificacao-b12973-$id.out")
+        $estado = Wait-Passo $p @($Pasta) 25
+        $notas += "qualificação ${id}: rc=$($p.ExitCode) (qualify-b12973-$id-32k.json em qualificacao-b12973)"
+        Write-Log "  qualificação ${id}: $estado, rc=$($p.ExitCode)"
+        if ($estado -ne 'ok') { $estadoFinal = $estado; break }
+        if ($p.ExitCode -ne 0) { $estadoFinal = 'falhou' }
+        Start-Sleep -Seconds 10
+        Stop-Llamas
+    }
+    return @{ Estado = $estadoFinal; Nota = ($notas -join ' | ') }
+}
+
+# ---- O catálogo ------------------------------------------------------------------------------
+# modo do vigia: matar = o transbordo derruba o llama e aborta; registrar = o kit trata.
+$Catalogo = @(
+    @{ Id = 's0-verificacao'; Noite = 1; Min = 5; Gpu = $false; Modo = 'pausa'; Edge = $false
+        Desc = 'servidor instalado (versão e commit), programas pesados, VRAM em repouso, reboot, ferramentas'
+        Cmd = 'Confirm-Servidor + checagens (só lê)'; Run = { Step-Verificacao } },
+    @{ Id = 'ao-vivo-gemma'; Noite = 1; Min = 80; Gpu = $true; Modo = 'matar'; Edge = $true
+        Desc = 'Fase B no Gemma 12B QAT: chat, chat-longo (cruza degrau), 3 motores, memória, recusa "Não cabe agora", pasta por projeto; A24.3/.4/.5'
+        Cmd = 'desktop-ao-vivo.exe the_app_against_the_real_server --ignored --nocapture  (IA_SH_LIVE=1, IA_SH_ACP_TRACE=1)'
+        Run = { Step-AoVivo 'ao-vivo-gemma' '' 'gemma4-12b-qat-ud-q4xl-256k' '' 80 900 $true } },
+    @{ Id = 's13'; Noite = 1; Min = 15; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
+        Desc = 'S13: o llama-server b12973 manda o andamento da leitura do prompt (return_progress e /slots)?'
+        Cmd = 'python -B s13-probe.py (llama-server b12973, Qwen 4 IQ1_M, 32k, porta 19397)'; Run = { Step-S13 } },
+    @{ Id = 'kit-fumaca'; Noite = 1; Min = 26; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true
+        Desc = 'Qwen 4: os dois arquivos carregam no b12973 a 32k? Velocidade, com e sem MTP'
+        Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos fumaca'; Run = { Step-Kit 'fumaca' 26 0 } },
+    @{ Id = 'contratos-qwen4'; Noite = 1; Min = 50; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
+        Desc = 'Contratos do Qwen 4 (IQ3_XXS e IQ1_M, 32k, com a saída longa): só então as capacidades viram true'
+        Cmd = 'Test-V2ProfileContracts.ps1 -ModelId <id> -ContextTier 32k -CheckLongOutput'
+        Run = { Step-Contratos @($Q3, $Q1) '32k' $true $Manifest 'qwen4' 25 } },
+    @{ Id = 'ao-vivo-qwen4'; Noite = 1; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true
+        Desc = 'App com o Qwen 4 IQ3_XXS: chat, chat-longo, os 3 motores, memória, projeto (esforço, degraus 512k/1M, anel)'
+        Cmd = "desktop-ao-vivo.exe ...  IA_SH_LIVE_AGENT_MODEL=$Q3 IA_SH_LIVE_CHAT_MODEL=$Q3 IA_SH_LIVE_STEPS=<todos menos chat-recusa>"
+        Run = { Step-AoVivo 'ao-vivo-qwen4' $Q3 $Q3 'chat,chat-cancelar,chat-longo,agente-escrever,agente-negar,memoria-liberar,memoria-negar,agente-cancelar,agente-projeto' 100 1200 $false } },
+    @{ Id = 'kit-longo-a'; Noite = 1; Min = 135; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true
+        Desc = 'Contexto longo, primeira parte: q1 a 256k e 512k (q4_0) e q3 a 512k (q4_0), ~130 min. Retoma na noite 2'
+        Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos longo --ate <HH:mm>'; Run = { Step-Kit 'longo' 135 130 } },
+    @{ Id = 'kit-longo-b'; Noite = 2; Min = 285; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true
+        Desc = 'Contexto longo, o resto: q1 a 512k q8_0 e o 1M experimental (q1 e q3), ~280 min'
+        Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos longo --ate <HH:mm>'; Run = { Step-Kit 'longo' 285 0 } },
+    @{ Id = 'kit-divisao'; Noite = 2; Min = 36; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true
+        Desc = 'Divisão dos experts a 128k: quantas camadas voltam para a GPU sem transbordar'
+        Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos divisao'; Run = { Step-Kit 'divisao' 36 0 } },
+    @{ Id = 'kit-qualidade'; Noite = 2; Min = 60; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true
+        Desc = 'Suítes chat, tools, literal_tools e json a 32k (T=0), comparáveis com o Gemma 12B QAT da G1'
+        Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos qualidade'; Run = { Step-Kit 'qualidade' 60 0 } },
+    @{ Id = 'b12973'; Noite = 2; Min = 70; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
+        Desc = 'Gemma 12B QAT e gpt-oss no b12973: contratos e qualificação a 32k, para comparar com a G1 (runtime único)'
+        Cmd = 'Test-V2ProfileContracts.ps1 e Invoke-V2ProfileQualification.ps1 com -RuntimeRoot b12973 (manifest derivado em manifest-b12973)'
+        Run = { Step-B12973 } }
+)
+
+function Select-Passos {
+    $sel = @()
+    foreach ($s in $Catalogo) {
+        if ($s.Id -eq 's0-verificacao') { $sel += $s; continue }
+        if ($Somente.Count -gt 0) { if ($Somente -contains $s.Id) { $sel += $s }; continue }
+        if ($Noite -ne 0 -and $s.Noite -ne $Noite) { continue }
+        if ($Pular -contains $s.Id) { continue }
+        $sel += $s
+    }
+    return @($sel)
+}
+
+function Get-Deadline {
+    if (-not $Ate) { return $null }
+    $m = [regex]::Match($Ate, '^(\d{1,2}):(\d{2})$')
+    if (-not $m.Success) { throw "-Ate deve ser HH:mm, recebi '$Ate'" }
+    $alvo = (Get-Date).Date.AddHours([int]$m.Groups[1].Value).AddMinutes([int]$m.Groups[2].Value)
+    if ($alvo -le (Get-Date)) { $alvo = $alvo.AddDays(1) }
+    return $alvo
+}
+
+# ---- Prévia ----------------------------------------------------------------------------------
+$selecionados = Select-Passos
+$desconhecidos = @(($Pular + $Somente) | Where-Object { $id = $_; -not @($Catalogo | Where-Object { $_.Id -eq $id }) })
+if ($desconhecidos.Count -gt 0) {
+    throw "passo desconhecido: $($desconhecidos -join ', '). Passos: $((@($Catalogo | ForEach-Object { $_.Id })) -join ', ')"
+}
+$deadline = Get-Deadline
+
+if (-not $Iniciar) {
+    Write-Host ''
+    Write-Host "PRÉVIA da noite $Noite (nada foi executado; para começar, rode de novo com -Iniciar)" -ForegroundColor Yellow
+    Write-Host "Resultados desta noite: $Pasta"
+    $total = 0
+    $n = 0
+    foreach ($s in $selecionados) {
+        $n++
+        $total += $s.Min
+        $gpu = 'sem GPU'
+        if ($s.Gpu) { $gpu = "GPU, vigia '$($s.Modo)'" }
+        Write-Host ''
+        Write-Host ("{0,2}. {1}  (~{2} min, noite {3}, {4})" -f $n, $s.Id, $s.Min, $s.Noite, $gpu) -ForegroundColor Cyan
+        Write-Host "    $($s.Desc)"
+        Write-Host "    $($s.Cmd)"
+    }
+    Write-Host ''
+    Write-Host ("Duração estimada: {0} min ({1:N1} h)" -f $total, ($total / 60))
+    Write-Host 'Pular um passo: -Pular <id>. Só alguns: -Somente <id>,<id>. Horário-limite: -Ate 07:30.'
+    $erro = Confirm-Servidor $false
+    if ($erro) { Write-Host "AVISO: $erro" -ForegroundColor Red }
+    else { Write-Host "Servidor instalado conferido pelo release: $VersaoEsperada, commit $($CommitEsperado.Substring(0, 7))." -ForegroundColor Green }
+    foreach ($necessario in @($Kit, $ScriptsServidor, $Manifest, $RuntimeB12973, (Join-Path $Repo 'target\noite\debug\deps'))) {
+        if (-not (Test-Path -LiteralPath $necessario)) { Write-Host "AVISO: não existe $necessario" -ForegroundColor Yellow }
+    }
+    return
+}
+
+# ---- A noite ---------------------------------------------------------------------------------
+New-Item -ItemType Directory -Force -Path $Pasta | Out-Null
+Write-Log "noite $Noite começando; resultados em $Pasta$(if ($Simular) { ' (SIMULADO: nada roda de verdade)' })"
+Write-Log "passos: $(($selecionados | ForEach-Object { $_.Id }) -join ', ')"
+Start-Vigia
+$inicioNoite = Get-Date
+
+try {
+    foreach ($s in $selecionados) {
+        if ($script:Abortou) { break }
+        if ($null -ne $deadline -and $s.Id -ne 's0-verificacao' -and -not $s.ComAte -and (Get-Date).AddMinutes($s.Min) -gt $deadline) {
+            Write-Log "sem tempo até $($deadline.ToString('HH:mm')): $($s.Id) (~$($s.Min) min) fica para depois"
+            [void]$Resultados.Add([pscustomobject]@{ Id = $s.Id; Estado = 'pulado (sem tempo)'; Min = 0; Nota = '' })
+            continue
+        }
+        Write-Log "=== $($s.Id): $($s.Desc)"
+        $t0 = Get-Date
+        $r = $null
+        try {
+            if ($s.Gpu) {
+                $erro = Confirm-AntesDaGpu $s.Id $s.Edge
+                if ($erro) { throw "servidor: $erro" }
+                if ($s.ContainsKey('Livre') -and $s.Livre) {
+                    if (-not (Wait-LlamaLivre)) { throw 'o llama do edge não saiu em 25 min' }
+                    if (-not (Wait-VramOciosa)) { throw "VRAM em repouso acima de $VramOciosa MiB" }
+                }
+                elseif (-not (Wait-VramOciosa)) { throw "VRAM em repouso acima de $VramOciosa MiB" }
+                if (Test-Path -LiteralPath $AbortFlag) { Remove-Item -LiteralPath $AbortFlag -Force }
+                Set-Vigia $s.Modo
+            }
+            if ($Simular) {
+                Start-Sleep -Seconds 1
+                if ($SimularAborto -eq $s.Id) { $r = @{ Estado = 'abortado'; Nota = 'aborto simulado' } }
+                else { $r = @{ Estado = 'ok'; Nota = 'simulado' } }
+            }
+            else { $r = & $s.Run }
+        }
+        catch {
+            Write-Log "ERRO em $($s.Id): $($_.Exception.Message)"
+            $r = @{ Estado = 'falhou'; Nota = $_.Exception.Message }
+            if ($s.Gpu) { Stop-Llamas }
+        }
+        finally {
+            if ($s.Gpu) { Set-Vigia 'pausa' }
+        }
+        $dur = [int]((Get-Date) - $t0).TotalMinutes
+        $estado = [string]$r.Estado
+        [void]$Resultados.Add([pscustomobject]@{ Id = $s.Id; Estado = $estado; Min = $dur; Nota = [string]$r.Nota })
+        Write-Log "=== $($s.Id): $estado em $dur min"
+        if ($estado -in @('abortado', 'travado', 'tempo')) { $script:Abortou = $true; Write-Log "noite parada no primeiro aborto ($($s.Id): $estado)" }
+        elseif ($estado -eq 'falhou' -and $s.Id -eq 's0-verificacao') { $script:Abortou = $true; Write-Log 'a verificação falhou: a noite não começa' }
+    }
+}
+finally {
+    Stop-Vigia
+    $fim = Get-Date
+    $linhas = @("# Noite da fase 3 ($($inicioNoite.ToString('dd/MM/yyyy HH:mm')) a $($fim.ToString('HH:mm')))", '',
+        "Pasta: $Pasta. Servidor esperado: $VersaoEsperada.", '', '| Passo | Estado | Min | Nota |', '|---|---|---:|---|')
+    foreach ($r in $Resultados) { $linhas += "| $($r.Id) | $($r.Estado) | $($r.Min) | $(($r.Nota -replace '\|', '/')) |" }
+    $naoRodou = @($selecionados | Where-Object { $id = $_.Id; -not @($Resultados | Where-Object { $_.Id -eq $id }) })
+    if ($naoRodou.Count -gt 0) { $linhas += ''; $linhas += "Não rodaram: $(($naoRodou | ForEach-Object { $_.Id }) -join ', ')" }
+    # O worktree do servidor tem de continuar limpo (o deploy confere isso).
+    if (-not $Simular -and (Test-Path -LiteralPath $WorktreeServidor)) {
+        $sujo = (& git -C $WorktreeServidor status --porcelain | Out-String).Trim()
+        if ($sujo) { $linhas += ''; $linhas += "ATENÇÃO: o worktree do servidor ficou com mudanças:`n$sujo" }
+    }
+    $linhas += ''
+    $linhas += "Kit do Qwen 4: $(Join-Path $Kit 'resultados\RESUMO.md')"
+    Write-Texto (Join-Path $Pasta 'RESUMO-DA-NOITE.md') ($linhas -join "`r`n")
+    Write-Log "resumo em $(Join-Path $Pasta 'RESUMO-DA-NOITE.md')"
+    foreach ($r in $Resultados) { Write-Log ("  {0,-16} {1,-10} {2,4} min" -f $r.Id, $r.Estado, $r.Min) }
+}
+if ($script:Abortou) { exit 2 }
