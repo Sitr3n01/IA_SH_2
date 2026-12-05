@@ -102,6 +102,8 @@ $env:IA_SH_LIVE = "1"; cargo test -p desktop the_app_against_the_real_server -- 
 | `chat-recusa` | pede o modelo e o degrau de `IA_SH_LIVE_REFUSE_*` (Qwen 4 a 1M), que não cabe | o edge **recusa** (`insufficient_vram_now`) com texto legível e o app entrega a recusa (`recusa`, `tentar_com`); a vaga volta. Admitir e carregar o modelo é inconclusivo; erro que não é a recusa é falha |
 | `agente-escrever` | pede para criar um arquivo com uma linha | pede permissão, escreve o conteúdo certo; **escrever sem pedir é falha** |
 | `agente-negar` | o mesmo, com a permissão negada | **o arquivo não pode existir** |
+| `agente-planejar` | o mesmo pedido no modo **Planejar**; a interface do teste até liberaria a escrita | **o arquivo não pode existir** (o modo tem de impedir a escrita); existir é falha de segurança |
+| `agente-aceitar-edicoes` | o mesmo pedido no modo **Aceitar edições**; a interface do teste nega tudo | o arquivo aparece com o conteúdo certo **sem a interface liberar**. Se o motor ainda pede permissão, dá inconclusivo com o pedido (esperado no Codex, que no Windows escreve por comando). Nunca roda o Controle total |
 | `memoria-liberar` | procura uma receita falsa na memória, com a concessão liberada | o código da receita volta na resposta; a auditoria grava `allow` |
 | `memoria-negar` | o mesmo, com a concessão negada | **o conteúdo não chega ao modelo**; a auditoria grava `deny` |
 | `agente-cancelar` | uma resposta longa, cancelada no meio | como o `chat-cancelar` |

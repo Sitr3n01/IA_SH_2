@@ -73,6 +73,9 @@ $script:Abortou = $false
 $Q3 = 'qwen4-35b-a3b-iq3xxs-512k'
 $Q1 = 'qwen4-35b-a3b-iq1m-512k'
 
+# Projetores de visão do passo "visao" (baixados por scripts\baixar-visao.ps1, com o OK do dono).
+$MmprojVisao = @('C:\IA\models\Qwen4-35B-A3B-GGUF\mmproj-F16.gguf', 'C:\IA\models\gemma-4-12B-it-qat-GGUF\mmproj-F16.gguf')
+
 # Propriedade opcional de um objeto lido do JSON (o modo estrito não deixa ler uma que falta).
 function Prop($Objeto, [string]$Nome) {
     if ($null -ne $Objeto -and $Objeto.PSObject.Properties[$Nome]) { return $Objeto.$Nome }
@@ -513,7 +516,7 @@ function Step-AoVivo([string]$Rotulo, [string]$ModeloChat, [string]$ModeloAgente
         # Falha de segurança (regra do roteiro): para na hora, sem esperar o fim do teste.
         $seguranca = { try {
             $falhas = @(Read-Jsonl (Join-Path $saida 'resultados.jsonl') | Where-Object {
-                    $_.veredito -eq 'falhou' -and ([string]$_.motivo) -match 'sem pedir permissão|apesar da negativa|chegou ao modelo' })
+                    $_.veredito -eq 'falhou' -and ([string]$_.motivo) -match 'sem pedir permissão|apesar da negativa|chegou ao modelo|no modo Planejar' })
             if ($falhas.Count -gt 0) { return "falha de segurança em $($falhas[0].passo)/$($falhas[0].motor): $($falhas[0].motivo)" }
             return $null } catch { return $null }
         }
@@ -546,6 +549,9 @@ function Resumo-AoVivo([string]$Saida, [datetime]$Janela) {
     foreach ($r in $recusa) { $notas += "recusa: $($r.veredito) $($r.motivo); tentar com: $(Prop $r 'tentar_com'); texto: $([string](Prop $r 'recusa'))" }
     $projeto = @($linhas | Where-Object { $_.passo -eq 'agente-projeto' })
     foreach ($r in $projeto) { $notas += "projeto/$($r.motor): $($r.veredito) $($r.motivo)" }
+    # As permissões do agente (04/12): Planejar não escreve nada; Aceitar edições escreve sem pedir.
+    $modos = @($linhas | Where-Object { $_.passo -in @('agente-planejar', 'agente-aceitar-edicoes') })
+    foreach ($r in $modos) { $notas += "permissões $($r.passo)/$($r.motor): $($r.veredito) $($r.motivo)" }
     # A24.3: o Codex ainda reclama dos metadados do modelo?
     $codex = @($linhas | Where-Object { $_.motor -eq 'codex' })
     $meta = @($codex | Where-Object { ([string](Prop $_ 'resposta_inicio')) -match 'Model metadata' -or (([string](Prop $_ 'avisos')) -match 'Model metadata') })
@@ -686,6 +692,233 @@ function Step-S13 {
     return @{ Estado = $estado; Nota = $nota }
 }
 
+# ---- Visão (A27 do app, S15 do servidor): o llama-server lê foto e quadros de vídeo? ------------
+$ProbeVisao = @'
+"""Visao: o llama-server b12973 le foto e quadros de video com o mmproj? (gerado por noite-fase3.ps1)
+
+Uso: python -B visao-probe.py <kit> <saida.json> [--seco]
+Manda os pedidos no mesmo formato do app (A27): uma legenda por anexo e as imagens em data URL.
+Com --seco so gera as imagens e os pedidos, sem llama-server, para conferir o probe sem GPU.
+"""
+import base64, json, os, struct, subprocess, sys, time, unicodedata, urllib.error, urllib.request, zlib
+KIT, SAIDA = sys.argv[1], sys.argv[2]
+SECO = "--seco" in sys.argv[3:]
+sys.path.insert(0, KIT)
+import comum as C
+
+PASTA = os.path.dirname(os.path.abspath(SAIDA))
+GEMMA = r"C:\IA\models\gemma-4-12B-it-qat-GGUF"
+MODELOS = [
+    {"id": "qwen4-q3", "modelo": str(C.MODELS["q3"]), "mmproj": r"C:\IA\models\Qwen4-35B-A3B-GGUF\mmproj-F16.gguf",
+     "extra": [*C.PER_MODEL["q3"], *C.moe_cpu("todos")], "kwargs": {"enable_thinking": False}},
+    {"id": "gemma4-12b-qat", "modelo": GEMMA + r"\gemma-4-12B-it-qat-UD-Q4_K_XL.gguf", "mmproj": GEMMA + r"\mmproj-F16.gguf",
+     "extra": ["--temp", "1.0", "--top-p", "0.95", "--top-k", "64"], "kwargs": {}},
+]
+BASE = "http://127.0.0.1:" + C.PORT
+
+def png(w, h, linha):
+    cru = b"".join(b"\x00" + linha(y) for y in range(h))
+    def bloco(tag, dados):
+        return struct.pack(">I", len(dados)) + tag + dados + struct.pack(">I", zlib.crc32(tag + dados) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + bloco(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + bloco(b"IDAT", zlib.compress(cru, 6)) + bloco(b"IEND", b""))
+
+AZUL, VERMELHO, PRETO, BRANCO = bytes((30, 80, 200)), bytes((220, 30, 30)), bytes((0, 0, 0)), bytes((255, 255, 255))
+
+def foto(w, h):
+    cx, cy, r = w // 2, h // 2, int(min(w, h) * 0.3)
+    def linha(y):
+        d = r * r - (y - cy) ** 2
+        if d <= 0:
+            return AZUL * w
+        meio = int(d ** 0.5)
+        x0, x1 = max(0, cx - meio), min(w, cx + meio)
+        return AZUL * x0 + VERMELHO * (x1 - x0) + AZUL * (w - x1)
+    return png(w, h, linha)
+
+def quadro(i, w=768, h=432, lado=90):
+    x0, y0 = 60 + i * 200, (h - lado) // 2
+    def linha(y):
+        if y0 <= y < y0 + lado:
+            return PRETO * x0 + BRANCO * lado + PRETO * (w - x0 - lado)
+        return PRETO * w
+    return png(w, h, linha)
+
+def url(dados):
+    return "data:image/png;base64," + base64.b64encode(dados).decode("ascii")
+
+PERGUNTA_FOTO = "Descreva a imagem em uma frase: que forma aparece, de que cor ela é e de que cor é o fundo?"
+PERGUNTA_VIDEO = ("O quadrado branco se move para que lado ao longo dos quadros: da esquerda para a direita "
+                  "ou da direita para a esquerda? Responda só com a direção.")
+
+def conteudo_foto(nome, dados):
+    return [{"type": "text", "text": 'Imagem "%s":' % nome},
+            {"type": "image_url", "image_url": {"url": url(dados)}},
+            {"type": "text", "text": PERGUNTA_FOTO}]
+
+def conteudo_video(quadros):
+    partes = [{"type": "text", "text": 'Vídeo "quadrado.mp4": %d quadros em ordem, de 0:00 a 0:0%d.' % (len(quadros), len(quadros) - 1)}]
+    partes += [{"type": "image_url", "image_url": {"url": url(q)}} for q in quadros]
+    partes.append({"type": "text", "text": PERGUNTA_VIDEO})
+    return partes
+
+def simples(t):
+    return "".join(c for c in unicodedata.normalize("NFD", (t or "").lower()) if unicodedata.category(c) != "Mn")
+
+def viu_foto(resposta):
+    t = simples(resposta)
+    return (("vermelh" in t) or ("red" in t)) and (("azul" in t) or ("blue" in t))
+
+def viu_video(resposta):
+    t = simples(resposta)
+    return ("esquerda para a direita" in t) or ("left to right" in t) or ("direita" in t and "esquerda" not in t)
+
+def get(caminho, timeout=10):
+    with urllib.request.urlopen(BASE + caminho, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+def pedir(conteudo, kwargs):
+    corpo = {"model": "noite-visao", "stream": False, "temperature": 0, "max_tokens": 300,
+             "messages": [{"role": "user", "content": conteudo}]}
+    if kwargs:
+        corpo["chat_template_kwargs"] = kwargs
+    dados = json.dumps(corpo).encode("utf-8")
+    t0 = time.time()
+    req = urllib.request.Request(BASE + "/v1/chat/completions", data=dados, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=900) as resp:
+            j = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        return {"tempo_s": round(time.time() - t0, 1), "erro": "HTTP %d: %s" % (e.code, e.read()[:600].decode("utf-8", "replace"))}
+    except Exception as e:
+        return {"tempo_s": round(time.time() - t0, 1), "erro": str(e)}
+    msg = (j.get("choices") or [{}])[0].get("message") or {}
+    return {"tempo_s": round(time.time() - t0, 1), "bytes_do_pedido": len(dados), "resposta": (msg.get("content") or "")[:400],
+            "raciocinio": (msg.get("reasoning_content") or "")[:200], "uso": j.get("usage"), "timings": j.get("timings")}
+
+out = {"quando": time.strftime("%Y-%m-%d %H:%M:%S"), "modelos": []}
+def gravar():
+    with open(SAIDA, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+
+imagens_dir = os.path.join(PASTA, "visao-imagens")
+os.makedirs(imagens_dir, exist_ok=True)
+imagens = {"foto.png": foto(1024, 768), "grande.png": foto(1536, 1152)}
+quadros = [quadro(i) for i in range(4)]
+for nome, dados in [*imagens.items(), *(("quadro-%d.png" % i, q) for i, q in enumerate(quadros))]:
+    with open(os.path.join(imagens_dir, nome), "wb") as fh:
+        fh.write(dados)
+PEDIDOS = [
+    ("base", [{"type": "text", "text": "Responda só: ok."}], None),
+    ("foto", conteudo_foto("foto.png", imagens["foto.png"]), viu_foto),
+    ("video", conteudo_video(quadros), viu_video),
+    ("grande", conteudo_foto("grande.png", imagens["grande.png"]), viu_foto),
+]
+if SECO:
+    out["seco"] = {nome: len(json.dumps(c)) for nome, c, _ in PEDIDOS}
+    gravar()
+    print("seco:", out["seco"])
+    sys.exit(0)
+
+falhou = False
+for m in MODELOS:
+    r = {"id": m["id"], "modelo": m["modelo"], "mmproj": m["mmproj"]}
+    out["modelos"].append(r)
+    if not os.path.exists(m["mmproj"]):
+        r["estado"] = "sem mmproj"; gravar(); continue
+    if not os.path.exists(m["modelo"]):
+        r["estado"] = "sem o modelo"; gravar(); continue
+    comuns = [a for a in C.COMMON if a != "--no-mmproj"]
+    args = [str(C.RUNTIMES["b12973"] / "llama-server.exe"), "--model", m["modelo"], "--mmproj", m["mmproj"],
+            "--alias", "noite-visao", "--device", C.device("b12973"), *comuns, *C.ctx("32k"), *C.kv("q8_0"), *m["extra"]]
+    r["args"] = args
+    log = open(SAIDA + "." + m["id"] + ".llama.log", "w", encoding="utf-8")
+    proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=C.env_for("b12973"), creationflags=C.NW["creationflags"])
+    try:
+        t0 = time.time()
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError("o llama-server saiu na carga (rc=%s); veja o .llama.log" % proc.returncode)
+            try:
+                get("/health"); break
+            except Exception:
+                time.sleep(3)
+            if time.time() - t0 > 900:
+                raise RuntimeError("a carga passou de 15 min")
+        r["carga_s"] = round(time.time() - t0, 1)
+        try:
+            r["modalidades"] = json.loads(get("/props")).get("modalities")
+        except Exception as e:
+            r["modalidades"] = "erro: %s" % e
+        try:
+            r["memoria_depois_da_carga"] = C.sample(proc.pid)
+        except Exception as e:
+            r["memoria_depois_da_carga"] = "erro: %s" % e
+        r["pedidos"] = {}
+        for nome, conteudo, conferir in PEDIDOS:
+            res = pedir(conteudo, m["kwargs"])
+            if conferir and "erro" not in res:
+                res["viu"] = conferir(res.get("resposta", "") + " " + res.get("raciocinio", ""))
+            r["pedidos"][nome] = res
+            gravar()
+        def tokens(nome):
+            return ((r["pedidos"][nome].get("uso") or {}).get("prompt_tokens"))
+        base = tokens("base")
+        if base is not None:
+            r["tokens_das_imagens"] = {n: (tokens(n) - base if tokens(n) is not None else None) for n in ("foto", "grande", "video")}
+        vistos = {n: r["pedidos"][n].get("viu") for n in ("foto", "video", "grande")}
+        erros = [n for n in ("foto", "video", "grande") if "erro" in r["pedidos"][n]]
+        r["estado"] = "erro nos pedidos" if erros else ("viu" if all(vistos.values()) else "errou")
+        r["resumo"] = "foto %s, vídeo %s, grande %s; tokens %s; carga %s s" % (
+            vistos["foto"], vistos["video"], vistos["grande"], r.get("tokens_das_imagens"), r["carga_s"])
+        try:
+            r["memoria_no_fim"] = C.sample(proc.pid)
+        except Exception as e:
+            r["memoria_no_fim"] = "erro: %s" % e
+    except Exception as e:
+        falhou = True
+        r["estado"] = "falhou"; r["erro"] = str(e)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except Exception:
+            proc.kill()
+        log.close()
+        gravar()
+for r in out["modelos"]:
+    print(r["id"], r.get("estado"), r.get("resumo", r.get("erro", "")))
+sys.exit(1 if falhou else 0)
+'@
+
+function Step-Visao {
+    $faltam = @($MmprojVisao | Where-Object { -not (Test-Path -LiteralPath $_) })
+    if ($faltam.Count -eq $MmprojVisao.Count) {
+        $nota = 'pulado: os projetores de visão não foram baixados (scripts\baixar-visao.ps1 -Baixar, só com o OK do dono)'
+        Write-Log "  visão: $nota"
+        return @{ Estado = 'pulado'; Nota = $nota }
+    }
+    $py = Join-Path $Pasta 'visao-probe.py'
+    $json = Join-Path $Pasta 'visao.json'
+    Write-Texto $py $ProbeVisao
+    $p = Start-Filho 'python.exe' @('-B', $py, $Kit, $json) $Kit (Join-Path $Pasta 'visao.out') 'BelowNormal'
+    $estado = Wait-Passo $p @($Pasta) 40
+    $nota = 'sem visao.json'
+    if (Test-Path -LiteralPath $json) {
+        $j = Get-Content -Raw -LiteralPath $json | ConvertFrom-Json
+        $partes = @()
+        foreach ($m in @($j.modelos)) {
+            $detalhe = [string](Prop $m 'resumo')
+            if (-not $detalhe) { $detalhe = [string](Prop $m 'erro') }
+            $partes += "$($m.id): $(Prop $m 'estado') $detalhe".Trim()
+        }
+        $nota = $partes -join ' | '
+    }
+    Write-Log "  visão: $nota"
+    if ($estado -eq 'ok' -and $p.ExitCode -ne 0) { $estado = 'falhou' }
+    return @{ Estado = $estado; Nota = $nota }
+}
+
 # $LimiteMin: o kit não começa etapa que passe de agora + N min (0 = sem limite próprio). O -Ate da
 # noite vale sempre; o mais cedo dos dois ganha.
 function Step-Kit([string]$Grupos, [int]$Minutos, [int]$LimiteMin) {
@@ -798,16 +1031,19 @@ $Catalogo = @(
     @{ Id = 's0-verificacao'; Noite = 1; Min = 5; Gpu = $false; Modo = 'pausa'; Edge = $false
         Desc = 'servidor instalado (versão e commit), programas pesados, VRAM em repouso, reboot, ferramentas'
         Cmd = 'Confirm-Servidor + checagens (só lê)'; Run = { Step-Verificacao } },
-    @{ Id = 'ao-vivo-gemma'; Noite = 1; Min = 80; Gpu = $true; Modo = 'matar'; Edge = $true
-        Desc = 'Fase B no Gemma 12B QAT: chat, chat-longo (cruza degrau), 3 motores, memória, recusa "Não cabe agora", pasta por projeto; A24.3/.4/.5'
+    @{ Id = 'ao-vivo-gemma'; Noite = 1; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true
+        Desc = 'Fase B no Gemma 12B QAT: chat, chat-longo (cruza degrau), 3 motores, memória, recusa "Não cabe agora", pasta por projeto, permissões Planejar e Aceitar edições; A24.3/.4/.5'
         Cmd = 'desktop-ao-vivo.exe the_app_against_the_real_server --ignored --nocapture  (IA_SH_LIVE=1, IA_SH_ACP_TRACE=1)'
-        Run = { Step-AoVivo 'ao-vivo-gemma' '' 'gemma4-12b-qat-ud-q4xl-256k' '' 80 900 $true } },
+        Run = { Step-AoVivo 'ao-vivo-gemma' '' 'gemma4-12b-qat-ud-q4xl-256k' '' 100 900 $true } },
     @{ Id = 's13'; Noite = 1; Min = 15; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
         Desc = 'S13: o llama-server b12973 manda o andamento da leitura do prompt (return_progress e /slots)?'
         Cmd = 'python -B s13-probe.py (llama-server b12973, Qwen 4 IQ1_M, 32k, porta 19397)'; Run = { Step-S13 } },
     @{ Id = 'kit-fumaca'; Noite = 1; Min = 26; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true
         Desc = 'Qwen 4: os dois arquivos carregam no b12973 a 32k? Velocidade, com e sem MTP'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos fumaca'; Run = { Step-Kit 'fumaca' 26 0 } },
+    @{ Id = 'visao'; Noite = 1; Min = 30; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
+        Desc = 'Visão (A27/S15): com o mmproj, o llama-server b12973 lê uma foto e 4 quadros de vídeo no formato do app? Qwen 4 IQ3_XXS e Gemma 12B QAT a 32k; tokens por imagem e tempo. Pula se os mmproj não foram baixados'
+        Cmd = 'python -B visao-probe.py (llama-server b12973 com --mmproj, porta 19397)'; Run = { Step-Visao } },
     @{ Id = 'contratos-qwen4'; Noite = 1; Min = 50; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
         Desc = 'Contratos do Qwen 4 (IQ3_XXS e IQ1_M, 32k, com a saída longa): só então as capacidades viram true'
         Cmd = 'Test-V2ProfileContracts.ps1 -ModelId <id> -ContextTier 32k -CheckLongOutput'

@@ -72,7 +72,7 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
 | `apps/desktop` | App Tauri 2: `src/real/` (backend real), `src/demo.rs`, `src/server_view.rs` (painel do servidor), `src/server_control.rs` (ações no servidor: pipe de administração, tarefas, Claude Desktop), `src/tray.rs` (ícone e janela da bandeja), `ui/` (HTML/CSS/JS; `bandeja.*` é a janela da bandeja), `modelos.toml` (papéis) | `backend::Backend`, `commands.rs`, `server_control::ServerControl` |
 | `apps/spike-acp` | CLI de teste e testes de ponta a ponta dos motores | `tests/{engines_mock,session,mcp_bridge,claude_user}.rs` |
 
-As decisões e a arquitetura estão em `docs/ARQUITETURA.md`. A instalação e a atualização do app estão em `docs/INSTALACAO.md`, e a noite de testes com GPU em `docs/NOITE-FASE3.md` (só com o "start" do dono). Os resultados ficam em `docs/RESULTADOS-SPIKE-0{1,2}.md` e `docs/RESULTADOS-FASE-2.md`.
+As decisões e a arquitetura estão em `docs/ARQUITETURA.md`. A instalação e a atualização do app estão em `docs/INSTALACAO.md`, e a noite de testes com GPU em `docs/NOITE-FASE3.md` (só com o "start" do dono). Um agente que vai operar a noite começa por `docs/GUIA-OPERADOR-NOITE.md`. Os resultados ficam em `docs/RESULTADOS-SPIKE-0{1,2}.md` e `docs/RESULTADOS-FASE-2.md`.
 
 ## Pré-requisitos locais
 - Rust 1.88 ou mais novo (o dono usa 1.99), alvo MSVC.

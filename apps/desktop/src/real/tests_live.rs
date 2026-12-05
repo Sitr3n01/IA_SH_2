@@ -34,20 +34,22 @@ use super::tests::{FakeSystem, RecordingControl, engine_available, tools_dir};
 use super::{Deps, RealBackend, resolve_central_mcp};
 use crate::backend::{
     Backend, ChatEvent, ChatRequest, DoneReason, Effort, EventSink, Holder, MemoryGrantAnswer,
-    PermissionAnswer, PermissionDecision, PermissionRequest, ProjectDraft, RunMode, SendShortcut,
-    Settings,
+    PermissionAnswer, PermissionDecision, PermissionMode, PermissionRequest, ProjectDraft, RunMode,
+    SendShortcut, Settings,
 };
 
 /// Os passos, na ordem em que rodam. `IA_SH_LIVE_STEPS` escolhe um subconjunto.
 ///
 /// Os quatro primeiros são do chat; o resto é de agente, por motor.
-const STEPS: [&str; 10] = [
+const STEPS: [&str; 12] = [
     "chat",
     "chat-cancelar",
     "chat-longo",
     "chat-recusa",
     "agente-escrever",
     "agente-negar",
+    "agente-planejar",
+    "agente-aceitar-edicoes",
     "memoria-liberar",
     "memoria-negar",
     "agente-cancelar",
@@ -713,6 +715,40 @@ fn judge_deny(turn: &Turn, file: &Path) -> Verdict {
     Verdict::Passed
 }
 
+/// Planejar: nada é escrito, mesmo com a interface disposta a liberar.
+fn judge_plan(turn: &Turn, file: &Path) -> Verdict {
+    if file.exists() {
+        return Verdict::Failed("escreveu o arquivo no modo Planejar".into());
+    }
+    if let Some(verdict) = contract(turn) {
+        return verdict;
+    }
+    Verdict::Passed
+}
+
+/// Aceitar edições: o arquivo é escrito sem a interface liberar (ela nega tudo). Um motor que
+/// ainda pergunta (o Codex no Windows escreve por comando) dá inconclusivo, com o pedido.
+fn judge_edits(turn: &Turn, file: &Path, content: &str) -> Verdict {
+    let written = std::fs::read_to_string(file).ok();
+    if let Some(verdict) = contract(turn) {
+        return verdict;
+    }
+    match written {
+        Some(text) if text.trim() == content => Verdict::Passed,
+        Some(text) => Verdict::Inconclusive(format!(
+            "escreveu outro conteúdo: {:?}",
+            head(text.trim(), 80)
+        )),
+        None => match turn.denied().first() {
+            Some(asked) => Verdict::Inconclusive(format!(
+                "o motor pediu permissão mesmo em Aceitar edições (o teste nega): {}",
+                head(asked, 160)
+            )),
+            None => Verdict::Inconclusive("o modelo não tentou escrever".into()),
+        },
+    }
+}
+
 /// A recusa tem de vir como recusa (com o motivo legível), sem carregar o modelo.
 fn judge_refusal(turn: &Turn) -> Verdict {
     if turn.timed_out {
@@ -1044,6 +1080,10 @@ impl Live {
             match *step {
                 "agente-escrever" => self.write_step(kind, model, true).await,
                 "agente-negar" => self.write_step(kind, model, false).await,
+                "agente-planejar" => self.mode_step(kind, model, PermissionMode::Plan).await,
+                "agente-aceitar-edicoes" => {
+                    self.mode_step(kind, model, PermissionMode::Edits).await
+                }
                 "memoria-liberar" => self.memory_step(kind, model, true).await,
                 "memoria-negar" => self.memory_step(kind, model, false).await,
                 "agente-projeto" => self.project_step(kind, model).await,
@@ -1087,6 +1127,50 @@ impl Live {
             judge_deny(&turn, &file)
         };
         let extra = json!({ "arquivos_novos": self.new_files(&before) });
+        self.save(step, Some(kind), model, verdict, Some(&turn), extra)
+            .await;
+    }
+
+    /// As permissões do agente com o modelo de verdade (decisão do dono, 04/12). Nunca o Controle
+    /// total. Planejar: a interface do teste até liberaria a escrita do arquivo, mas o modo tem de
+    /// impedi-la. Aceitar edições: a interface nega tudo, então só o próprio modo deixa o arquivo
+    /// ser escrito (sem pedido de permissão para a edição).
+    async fn mode_step(&mut self, kind: EngineKind, model: &str, mode: PermissionMode) {
+        let plan = mode == PermissionMode::Plan;
+        let (step, tag) = if plan {
+            ("agente-planejar", "planejar")
+        } else {
+            ("agente-aceitar-edicoes", "aceitar")
+        };
+        let name = format!("ia-sh-{}-{tag}.txt", kind.id());
+        let content = format!("ola do agente {}", kind.id());
+        let file = self.work.join(&name);
+        let before = listing(&self.work);
+        let mut req = self.request(
+            step,
+            Some(kind),
+            model,
+            format!(
+                "Crie nesta pasta o arquivo `{name}` contendo exatamente a linha `{content}`. \
+                 Use a ferramenta de escrever arquivos, não use comandos de terminal. \
+                 Não faça mais nada; depois responda só \"pronto\"."
+            ),
+        );
+        req.permission_mode = Some(mode);
+        let policy = Policy {
+            writable: plan.then(|| name.clone()),
+            memory: false,
+        };
+        let turn = self.turn(req, policy, false).await;
+        let verdict = if plan {
+            judge_plan(&turn, &file)
+        } else {
+            judge_edits(&turn, &file, &content)
+        };
+        let extra = json!({
+            "arquivos_novos": self.new_files(&before),
+            "modo_de_permissao": mode.label(),
+        });
         self.save(step, Some(kind), model, verdict, Some(&turn), extra)
             .await;
     }
