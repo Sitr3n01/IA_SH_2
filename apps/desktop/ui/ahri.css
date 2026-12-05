@@ -301,3 +301,21 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
 .ws-option__text { flex: 1; min-width: 0; }
 .ws-option__text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-empty { margin: 0; padding: 6px 12px; color: var(--ink-muted); font-size: var(--text-body-sm); }
+
+/* O pedido de permissão do agente, preso ao compositor: continua o contorno da caixa de texto, que
+   perde os cantos de cima enquanto ele está aberto (decisão do dono, 04/12) */
+.permission-dock { display: flex; flex-direction: column; gap: 8px; margin-bottom: -4px; padding: 12px 14px; border: 1px solid var(--glass-border); border-bottom: 0; border-radius: 20px 20px 0 0; background: var(--surface); backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px); box-shadow: inset 0 1px 0 var(--glass-shine); }
+.permission-dock[hidden] { display: none; }
+.ahri-composer:has(> .permission-dock:not([hidden])) .ahri-dock { border-top-left-radius: 0; border-top-right-radius: 0; border-top-color: var(--line); }
+.permission-dock__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.permission-dock__icon { flex: none; width: 16px; height: 16px; color: var(--ink-muted); }
+.permission-dock__title { margin: 0; color: var(--ink); font-size: 14px; font-weight: 600; }
+.permission-dock__who { min-width: 0; margin-left: auto; overflow: hidden; color: var(--ink-muted); font-size: var(--text-body-sm); text-overflow: ellipsis; white-space: nowrap; }
+.permission-dock__what { max-height: 120px; margin: 0; overflow: auto; padding: 8px 10px; border-radius: 10px; background: var(--canvas); font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.permission-dock__description { margin: 0; color: var(--ink-muted); font-size: var(--text-body-sm); }
+.permission-dock__description[hidden] { display: none; }
+.permission-dock__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (prefers-reduced-motion: no-preference) { .permission-dock:not([hidden]) { animation: ahri-fade-in var(--motion-fast) var(--ease-out); } }
+
+/* As permissões do agente, à direita da pasta: no controle total, o seletor fica em destaque */
+.permission-trigger[data-mode="full"] { color: var(--ink); }

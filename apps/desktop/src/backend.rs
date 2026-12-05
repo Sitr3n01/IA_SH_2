@@ -20,6 +20,11 @@ use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+/// Quanto o agente pode fazer sem perguntar: `ask`, `edits`, `plan` ou `full` no JSON (decisão do
+/// dono, 04/12). O padrão é perguntar. O tipo mora no crate dos motores, que sabe o que cada um
+/// entende por cada modo; as concessões de memória são pedidas em qualquer modo.
+pub use engines::PermissionMode;
+
 /// Configurações do usuário (as mesmas da tela de configurações).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +57,9 @@ pub struct Settings {
     /// O Claude importa as skills e os hooks do usuário para a pasta do app (padrão: ligado).
     #[serde(default = "default_true")]
     pub claude_load_user_config: bool,
+    /// Modo de permissão do agente (padrão: perguntar). Cada mensagem pode pedir outro só para ela.
+    #[serde(default)]
+    pub agent_permission_mode: PermissionMode,
     /// Ao abrir, o app sobe o servidor se ele estiver parado (padrão: ligado).
     #[serde(default = "default_true")]
     pub start_server: bool,
@@ -612,6 +620,9 @@ pub struct ChatRequest {
     /// a escolha guardada do modelo.
     #[serde(default)]
     pub context: Option<String>,
+    /// Modo de permissão só desta mensagem (modo agente); `None` usa o das configurações.
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
     /// Repete a última mensagem do usuário, que ficou guardada sem resposta (depois de uma
     /// recusa): ela não é gravada de novo.
     #[serde(default)]

@@ -102,6 +102,7 @@
           <div class="pg-composer__bar composer-controls">
             <button type="button" class="pg-chip model-trigger mode-trigger" id="home-mode" data-composer-mode data-mode="Chat" popovertarget="mode-menu" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-label="Escolher modo: Chat"><span class="mode-name">Chat</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <button type="button" class="pg-chip model-trigger workspace-trigger" id="home-workspace" data-workspace popovertarget="workspace-menu" aria-haspopup="menu" aria-controls="workspace-menu" aria-expanded="false" aria-label="Pasta de trabalho" hidden><svg class="pg-icon workspace-trigger__icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="workspace-name">Pasta</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+            <button type="button" class="pg-chip model-trigger workspace-trigger permission-trigger" id="home-permission" data-permission-chip popovertarget="permission-mode-menu" aria-haspopup="menu" aria-controls="permission-mode-menu" aria-expanded="false" aria-label="Permissões do agente: Perguntar" hidden><svg class="pg-icon workspace-trigger__icon" aria-hidden="true"><use href="#i-lock"/></svg><span class="permission-mode-name">Perguntar</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <span class="composer-spacer"></span>
             <button type="button" class="pg-chip model-trigger" id="home-model" popovertarget="model-menu" aria-haspopup="menu" aria-controls="model-menu" aria-expanded="false" aria-label="Escolher modelo: Gemma 12B QAT"><span class="model-name">Gemma 12B QAT</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <span class="gen-speed" data-gen-speed hidden></span>
@@ -115,15 +116,6 @@
       </section>
       <section class="agent view content-column" data-view="agente" hidden aria-label="Agente">
         <div class="activity-stack"></div>
-        <section class="pg-ask" id="permission-section" aria-labelledby="permission-title" hidden>
-          <div class="permission-heading"><span class="permission-icon"><svg class="pg-icon" aria-hidden="true"><use href="#i-terminal"/></svg></span><div><h2 class="pg-ask__title" id="permission-title">Posso executar este comando?</h2><p class="pg-ask__who">OpenCode · Qwen 4 35B · no projeto IA_SH_2</p></div><span class="pg-tool__status" id="permission-state" data-state="waiting" role="status"><svg class="pg-icon" aria-hidden="true"><use href="#i-clock"/></svg><span>Aguardando você</span></span></div>
-          <pre class="pg-ask__what">cargo test --workspace</pre>
-          <p class="permission-description">Executa os testes do projeto. O resultado aparece nesta conversa.</p>
-          <div id="permission-actions"><div class="pg-ask__actions"><button class="pg-btn pg-btn--filled" data-permission="once">Permitir uma vez</button><button class="pg-btn" data-permission="deny">Negar</button></div>
-            <details class="permission-options"><summary>Opções de autorização<svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary><div class="permission-options__body"><p class="permission-description">Somente <strong>cargo test --workspace</strong>, no projeto <strong>IA_SH_2</strong>, com o motor selecionado. A regra vale até esta sessão do agente terminar.</p><button class="pg-btn" data-permission="session">Permitir nesta sessão</button></div></details>
-          </div>
-          <div id="permission-result" class="permission-description" role="status" hidden></div>
-        </section>
       </section>
       <section class="server-page view content-column" data-view="servidor" hidden aria-labelledby="srv-title">
         <div class="srv-intro"><h1 id="srv-title">Painel do servidor</h1></div>
@@ -143,6 +135,12 @@
     <div class="conversation-footer" id="conversation-footer" hidden>
         <form class="pg-composer ahri-composer" id="thread-form">
           <label class="sr-only" for="thread-input">Mensagem</label>
+          <div class="permission-dock" id="permission-section" role="group" aria-labelledby="permission-title" hidden>
+            <div class="permission-dock__head"><svg class="pg-icon permission-dock__icon" aria-hidden="true"><use href="#i-terminal"/></svg><p class="permission-dock__title" id="permission-title">Posso executar este comando?</p><span class="permission-dock__who" id="permission-who"></span></div>
+            <pre class="permission-dock__what" id="permission-what"></pre>
+            <p class="permission-dock__description" id="permission-description"></p>
+            <div class="permission-dock__actions"><button type="button" class="pg-btn" data-permission="deny">Negar</button><button type="button" class="pg-btn" data-permission="session" id="permission-session">Permitir nesta sessão</button><button type="button" class="pg-btn pg-btn--filled" data-permission="once">Permitir uma vez</button></div>
+          </div>
           <div class="ahri-dock">
             <div class="ahri-input-row">
               <textarea class="pg-composer__input" id="thread-input" rows="1" placeholder="Continue a conversa"></textarea>
@@ -153,6 +151,7 @@
           <div class="pg-composer__bar composer-controls">
             <button type="button" class="pg-chip model-trigger mode-trigger" id="thread-mode" data-composer-mode data-mode="Chat" popovertarget="mode-menu" aria-haspopup="menu" aria-controls="mode-menu" aria-expanded="false" aria-label="Escolher modo: Chat"><span class="mode-name">Chat</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <button type="button" class="pg-chip model-trigger workspace-trigger" id="thread-workspace" data-workspace popovertarget="workspace-menu" aria-haspopup="menu" aria-controls="workspace-menu" aria-expanded="false" aria-label="Pasta de trabalho" hidden><svg class="pg-icon workspace-trigger__icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="workspace-name">Pasta</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+            <button type="button" class="pg-chip model-trigger workspace-trigger permission-trigger" id="thread-permission" data-permission-chip popovertarget="permission-mode-menu" aria-haspopup="menu" aria-controls="permission-mode-menu" aria-expanded="false" aria-label="Permissões do agente: Perguntar" hidden><svg class="pg-icon workspace-trigger__icon" aria-hidden="true"><use href="#i-lock"/></svg><span class="permission-mode-name">Perguntar</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <span class="composer-spacer"></span>
             <button type="button" class="pg-chip model-trigger" id="thread-model" popovertarget="model-menu" aria-haspopup="menu" aria-controls="model-menu" aria-expanded="false" aria-label="Escolher modelo: Gemma 12B QAT"><span class="model-name">Gemma 12B QAT</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
             <span class="gen-speed" data-gen-speed hidden></span>
@@ -216,6 +215,13 @@
   <div class="account-menu__divider" role="separator"></div>
   <button type="button" class="composer-menu__option ws-option" role="menuitem" data-workspace-new tabindex="-1"><span class="ws-option__icon" aria-hidden="true"><svg class="pg-icon"><use href="#i-plus"/></svg></span><span class="ws-option__text">Novo projeto<small>A partir de uma pasta do computador</small></span></button>
   <button type="button" class="composer-menu__option ws-option" role="menuitem" data-workspace-manage tabindex="-1"><span class="ws-option__icon" aria-hidden="true"><svg class="pg-icon"><use href="#i-sliders"/></svg></span><span class="ws-option__text">Gerenciar projetos</span></button>
+</div>
+<div id="permission-mode-menu" class="composer-menu permission-mode-menu" popover="auto" role="menu" aria-label="Permissões do agente">
+  <div class="composer-menu__heading" role="presentation">Permissões do agente</div>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-permission-mode="ask" tabindex="-1"><span>Perguntar<small>Pede antes de editar ou rodar comandos.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="edits" tabindex="-1"><span>Aceitar edições<small>Edita os arquivos da pasta sem perguntar; comandos ainda perguntam.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="plan" tabindex="-1"><span>Planejar<small>Só lê e planeja; não edita nada.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="full" tabindex="-1"><span>Controle total<small>Edita e roda comandos sem perguntar, fora da pasta e com internet. Pode ler a memória sem pedir.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
 </div>
 <div id="model-menu" class="composer-menu" data-align="end" popover="auto" role="menu" aria-label="Escolher modelo">
   <button type="button" class="composer-menu__option submenu-trigger" id="model-engine" role="menuitem" popovertarget="engine-menu" aria-haspopup="menu" aria-controls="engine-menu" aria-expanded="false" aria-label="Motor: OpenCode" tabindex="-1"><span>Motor<small id="model-engine-hint">Usado no modo agente</small></span><span class="submenu-value"><span class="engine-name">OpenCode</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>

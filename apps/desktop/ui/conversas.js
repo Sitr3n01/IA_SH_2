@@ -124,7 +124,16 @@
     const groups = projects().map(projectGroup);
     projectList.replaceChildren(...(groups.length ? groups : [h("p", { class: "nav-empty", text: "Nenhum projeto ainda." })]));
     markCurrentRoute();
+    markRunning();
   }
+  /** A conversa que está respondendo (chat ou agente) ganha três pontos animados à direita do nome. */
+  function markRunning() {
+    nav.querySelectorAll(".conv-busy").forEach(mark => mark.remove());
+    if (!activeRun) return;
+    const link = nav.querySelector(`[data-conversation="${CSS.escape(activeRun.conversationId)}"] .pg-nav__item`);
+    if (link) link.append(h("span", { class: "conv-busy", role: "img", "aria-label": "Respondendo" }));
+  }
+  document.addEventListener("ia:run", markRunning);
   function projectGroup(project) {
     const open = expanded.has(project.id);
     const items = conversations.filter(c => c.projectId === project.id);
@@ -158,7 +167,7 @@
     }
     const route = routeOf(conversation.id);
     const link = h("a", { class: "pg-nav__item", href: "#" + route, "data-chat-route": route, title: conversation.title },
-      conversation.mode === "agent" && icon("#i-agent"), h("span", { class: "pg-nav__text", text: conversation.title }));
+      h("span", { class: "pg-nav__text", text: conversation.title }));
     const more = h("button", { type: "button", class: "pg-icon-btn conv-more", "aria-label": "Ações da conversa " + conversation.title,
       "aria-haspopup": "menu", "aria-expanded": "false" }, icon("#i-more"));
     more.addEventListener("click", () => openMenu(conversation.id, more));

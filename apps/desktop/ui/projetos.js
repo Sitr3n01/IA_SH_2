@@ -241,7 +241,6 @@
     K.setState(convState, "");
     list.forEach(c => {
       const link = h("a", { class: "prj-conv", href: "#c-" + c.id },
-        c.mode === "agent" && icon("#i-agent"),
         h("span", { class: "prj-conv__title", text: c.title }),
         h("time", { class: "prj-conv__when", datetime: new Date(c.updatedAt).toISOString(), title: "Última mensagem em " + K.formatTime(c.updatedAt), text: K.whenText(c.updatedAt) }));
       link.addEventListener("click", () => dialog.close()); // a conversa abre atrás das configurações

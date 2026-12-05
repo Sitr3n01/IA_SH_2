@@ -9,6 +9,8 @@ let modelsLoaded = false;
 let savedSettings = null;
 let activeRun = null;
 let pendingPermissionId = null;
+// O modo de permissão do agente: ask, edits, plan ou full (pasta.js mostra e troca; o padrão é perguntar)
+let agentPermissionMode = "ask";
 let pendingMemoryId = null;
 let memoryDialogForRequest = false; // as configurações abriram só para o pedido de memória
 let memoryWhoBefore = null;          // a frase do acesso antes do motivo do pedido
@@ -35,7 +37,8 @@ function currentSettings() {
     experimentalEffort: document.querySelector("#experimental-effort").checked,
     agentWorkdir: document.querySelector("#agent-workdir").value.trim(),
     claudeLoadUserConfig: document.querySelector("#claude-user-config").checked,
-    startServer: document.querySelector("#start-server").checked
+    startServer: document.querySelector("#start-server").checked,
+    agentPermissionMode
   };
 }
 /** Grava as configurações; a promessa diz se deu certo. */
@@ -59,6 +62,8 @@ function applySettings(s) {
   document.dispatchEvent(new CustomEvent("ia:workspace")); // o botão da pasta (pasta.js) mostra a padrão
   document.querySelector("#claude-user-config").checked = s.claudeLoadUserConfig !== false;
   document.querySelector("#start-server").checked = s.startServer !== false;
+  agentPermissionMode = s.agentPermissionMode || "ask";
+  document.dispatchEvent(new CustomEvent("ia:permission-mode"));
   const engineSelect = document.querySelector("#engine-select");
   const engine = Object.keys(engineIds).find(name => engineIds[name] === s.engine);
   if (engine) engineSelect.value = engine;
@@ -136,6 +141,8 @@ function setRunning(running) {
   // Parar ocupa o lugar de Enviar enquanto há resposta, para a barra do compositor não quebrar linha.
   document.querySelectorAll(".pg-composer__stop").forEach(button => { button.hidden = !running; });
   document.querySelectorAll(".pg-composer__send").forEach(button => { button.hidden = running; });
+  // a barra lateral marca a conversa que está respondendo (conversas.js)
+  document.dispatchEvent(new CustomEvent("ia:run"));
 }
 function stopRun() { if (activeRun) Api.chatCancel(activeRun.id).catch(failure); }
 document.querySelectorAll(".pg-composer__stop").forEach(button => button.addEventListener("click", stopRun));
@@ -154,15 +161,18 @@ function startRun({ mode, route, conversationId, text, target, projectId = null,
   run.target.dataset.waiting = "true"; // três pontos até chegar texto, raciocínio ou ferramenta
   if (mode === "agent") {
     document.querySelector(".activity-stack").replaceChildren();
-    document.querySelector("#permission-section").hidden = true;
+    hidePermission();
   }
   const req = {
     runId: run.id, mode, conversationId, text, effort, model: model.id, projectId, context, retry,
+    permissionMode: mode === "agent" ? agentPermissionMode : null,
     engine: mode === "agent" ? (engineIds[document.querySelector("#engine-select").value] || "opencode") : null,
     history: []
   };
   Api.chatSend(req, event => handleChatEvent(run, event)).catch(failure).finally(() => {
     delete run.target.dataset.waiting; hideRunStatus(run);
+    // a rodada acabou: um pedido sem resposta não vale mais
+    if (run.mode === "agent") hidePermission();
     if (activeRun === run) { activeRun = null; setRunning(false); }
     pollModeState();
     refreshConversations();
@@ -316,30 +326,39 @@ document.addEventListener("keydown", event => {
   stopRun();
 });
 
-/* ---- Permissão do agente ---- */
+/* ---- Permissão do agente: um painel preso ao compositor, que continua o contorno da caixa de texto ---- */
+const permissionDock = document.querySelector("#permission-section");
 function showPermission(request) {
   pendingPermissionId = request.id;
   // o pedido aparece na conversa do agente: se o usuário foi para outra tela, volta para ela
   if (activeRun && activeRun.route !== activeRoute) navigate(activeRun.route);
-  document.querySelector("#permission-section").hidden = false;
-  resetPermission();
   document.querySelector("#permission-title").textContent = request.title;
-  document.querySelector(".permission-heading .pg-ask__who").textContent = request.who;
-  document.querySelector(".pg-ask__what").textContent = request.command;
-  document.querySelector(".permission-description").textContent = request.description;
-  document.querySelector(".permission-options__body .permission-description").replaceChildren(
-    "Somente ", Object.assign(document.createElement("strong"), { textContent: request.command }),
-    ", neste projeto, com o motor selecionado. A regra vale até esta sessão do agente terminar.");
-  document.querySelector("#permission-title").scrollIntoView({ block: "nearest" });
+  document.querySelector("#permission-who").textContent = request.who;
+  document.querySelector("#permission-what").textContent = request.command;
+  const description = document.querySelector("#permission-description");
+  description.textContent = request.description || "";
+  description.hidden = !request.description;
+  document.querySelector("#permission-session").title =
+    `Só ${request.command}, neste projeto e com este motor, até a sessão do agente terminar.`;
+  permissionDock.hidden = false;
+  // sem roubar o foco de quem está escrevendo uma instrução
+  if (!document.activeElement || !document.activeElement.matches("textarea, input")) {
+    permissionDock.querySelector('[data-permission="once"]').focus();
+  }
+  keepScrolledDown();
 }
-document.querySelectorAll("[data-permission]").forEach(el => el.addEventListener("click", () => {
+function hidePermission() {
+  pendingPermissionId = null;
+  const hadFocus = permissionDock.contains(document.activeElement);
+  permissionDock.hidden = true;
+  if (hadFocus) threadInput.focus();
+}
+permissionDock.querySelectorAll("[data-permission]").forEach(el => el.addEventListener("click", () => {
   const decision = el.dataset.permission;
   if (pendingPermissionId) Api.permissionAnswer(pendingPermissionId, decision).catch(failure);
-  pendingPermissionId = null;
-  // o painel.js mostra o texto de demonstração; aqui entra o texto verdadeiro
-  const result = document.querySelector("#permission-result");
-  result.textContent = decision === "deny" ? "Negado. O agente foi informado e não executou a ação."
-    : decision === "session" ? "Permitido para esta sessão do agente." : "Permitido uma vez.";
+  hidePermission();
+  toast(decision === "deny" ? "Negado: o agente não executou a ação."
+    : decision === "session" ? "Permitido nesta sessão do agente." : "Permitido uma vez.");
 }));
 
 /* ---- Pedido de memória ---- */

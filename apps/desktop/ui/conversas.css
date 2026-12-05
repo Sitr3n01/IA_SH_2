@@ -39,3 +39,14 @@ button.nav-label-link { border: 0; background: transparent; text-align: left; cu
 @media (hover: none), (max-width: 760px) { .prj-add { opacity: 1; } }
 .nav-sublist { padding-left: 16px; }
 .nav-sublist[hidden] { display: none; }
+
+/* A conversa que está respondendo: os mesmos três pontos da resposta, à direita do nome, no lugar do botão
+   de ações; passar o mouse (ou o foco do teclado) troca os pontos pelo botão (decisão do dono, 04/12) */
+.conv-busy { position: absolute; top: 50%; right: 7px; width: 22px; height: 8px; translate: 0 -50%; background: radial-gradient(circle, var(--ink-muted) 2.2px, transparent 2.7px) 0 50% / 7.5px 8px repeat-x; opacity: .7; pointer-events: none; animation: ahri-thinking 1.3s ease-in-out infinite; }
+.conv-row:has(.conv-busy) .conv-more { opacity: 0; }
+.conv-row:has(.conv-busy):is(:hover, :has(:focus-visible)) .conv-more, .conv-row:has(.conv-busy) .conv-more[aria-expanded="true"] { opacity: 1; }
+.conv-row:is(:hover, :has(:focus-visible)) .conv-busy, .conv-row:has(.conv-more[aria-expanded="true"]) .conv-busy { visibility: hidden; }
+@media (hover: none), (max-width: 760px) {
+  .conv-row:has(.conv-busy) .conv-more { opacity: 1; }
+  .conv-busy, .conv-row:is(:hover, :has(:focus-visible)) .conv-busy { right: 36px; visibility: visible; }
+}

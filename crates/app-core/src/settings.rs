@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use engines::catalog::EngineKind;
+use engines::permission::PermissionMode;
 use serde::{Deserialize, Serialize};
 
 /// Nível de esforço do modelo.
@@ -74,6 +75,9 @@ pub struct Settings {
     pub agent_workdir: Option<PathBuf>,
     /// O motor Claude carrega suas skills e hooks do usuário.
     pub claude_load_user_config: bool,
+    /// Quanto o agente pode fazer sem perguntar (decisão do dono, 04/12). O padrão é perguntar;
+    /// cada mensagem pode pedir outro modo só para ela.
+    pub agent_permission_mode: PermissionMode,
     /// Ao abrir, o app sobe o servidor se ele estiver parado (decisão do dono, 04/12: ligado
     /// por padrão). Nenhum modelo carrega por isso.
     pub start_server: bool,
@@ -95,6 +99,7 @@ impl Default for Settings {
             monitor_url: None,
             agent_workdir: None,
             claude_load_user_config: true,
+            agent_permission_mode: PermissionMode::Ask,
             start_server: true,
             send_shortcut: SendShortcut::default(),
             reduced_motion: false,
@@ -347,6 +352,7 @@ mod tests {
         assert_eq!(s.effort, Effort::Medium);
         assert!(!s.experimental_effort);
         assert!(s.claude_load_user_config);
+        assert_eq!(s.agent_permission_mode, PermissionMode::Ask);
         assert!(s.start_server, "o servidor sobe junto por padrão");
         assert_eq!(s.send_shortcut, SendShortcut::Enter);
         assert!(!s.reduced_motion);
@@ -377,6 +383,7 @@ mod tests {
             monitor_url: Some("http://127.0.0.1:19005".into()),
             agent_workdir: Some(PathBuf::from(r"C:\work\proj")),
             claude_load_user_config: false,
+            agent_permission_mode: PermissionMode::Edits,
             start_server: false,
             send_shortcut: SendShortcut::CtrlEnter,
             reduced_motion: true,
@@ -392,6 +399,37 @@ mod tests {
         assert!(loaded.warning.is_none());
         let text = fs::read_to_string(store.path()).unwrap();
         assert!(text.contains("send_shortcut = \"ctrl_enter\""), "{text}");
+        assert!(text.contains("agent_permission_mode = \"edits\""), "{text}");
+    }
+
+    #[test]
+    fn modo_de_permissao_ausente_ou_invalido_volta_a_perguntar() {
+        let (_tmp, store) = store();
+        fs::create_dir_all(&store.dir).unwrap();
+        fs::write(store.path(), "reduced_motion = true\n").unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.settings.agent_permission_mode, PermissionMode::Ask);
+        assert!(loaded.warning.is_none(), "arquivo antigo não avisa");
+        // "auto" não existe: só o campo volta ao padrão, e o aviso diz qual foi
+        fs::write(
+            store.path(),
+            "agent_permission_mode = \"auto\"\nreduced_motion = true\n",
+        )
+        .unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.settings.agent_permission_mode, PermissionMode::Ask);
+        assert!(loaded.settings.reduced_motion);
+        assert!(
+            loaded
+                .warning
+                .expect("deve avisar")
+                .contains("agent_permission_mode")
+        );
+        fs::write(store.path(), "agent_permission_mode = \"full\"\n").unwrap();
+        assert_eq!(
+            store.load().settings.agent_permission_mode,
+            PermissionMode::Full
+        );
     }
 
     #[test]

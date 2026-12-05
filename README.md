@@ -15,7 +15,7 @@ Estado atual (28/11): fase 2 pronta contra um LLM falso, sem GPU. Já existem o 
 - A CLI recusa o motor, a sondagem o mostra como desativado e os testes dele são pulados.
 - Para reativar, defina `IA_SH_ENABLE_HERMES=1`.
 
-Regra de segurança: o app sempre abre a sessão no modo que pergunta ao usuário. Os agentes só leem a memória pessoal com uma concessão sua, pedida a cada leitura. Claude abre em `default` e Codex em `read-only`. Se o motor não oferecer o modo pedido, a rodada falha em vez de seguir num modo mais permissivo.
+Regra de segurança: o agente trabalha no modo de permissão que você escolhe ao lado da pasta (Perguntar, Aceitar edições, Planejar ou Controle total); o padrão é Perguntar, com o Claude em `default` e o Codex em `read-only`. Os agentes só leem a memória pessoal pela ponte com uma concessão sua, pedida a cada leitura, mas no Controle total o motor pode abrir o arquivo da memória direto. Se o motor não oferecer o modo pedido, a rodada falha em vez de seguir num modo mais permissivo.
 
 ## Estrutura
 | Caminho | O que é |

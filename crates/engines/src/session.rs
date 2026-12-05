@@ -130,6 +130,29 @@ pub struct SessionInfo {
     pub session_mode_applied: Option<String>,
 }
 
+/// O motor não oferece o modo de sessão que o app exige: a sessão não abre, em vez de seguir
+/// num modo mais permissivo. Chega a quem chamou `AgentSession::start` dentro do `anyhow::Error`
+/// (`downcast_ref`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModeUnavailable {
+    /// O id do modo pedido (`bypassPermissions`).
+    pub wanted: String,
+    /// Os ids que o motor ofereceu.
+    pub offered: Vec<String>,
+}
+
+impl std::fmt::Display for ModeUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "o motor não oferece o modo de sessão {:?}; modos: {:?}",
+            self.wanted, self.offered
+        )
+    }
+}
+
+impl std::error::Error for ModeUnavailable {}
+
 enum Cmd {
     Prompt {
         text: String,
@@ -187,6 +210,8 @@ impl AgentSession {
         });
 
         let session_mode = command.session_mode.clone();
+        let mode_error: Arc<Mutex<Option<ModeUnavailable>>> = Arc::new(Mutex::new(None));
+        let mode_error_sink = mode_error.clone();
         let cwd = cfg.cwd.clone();
         let mcp_servers: Vec<McpServer> = cfg
             .mcp_servers
@@ -283,12 +308,18 @@ impl AgentSession {
                                 .any(|mode| mode.id.to_string() == *wanted)
                         });
                         if !offered {
-                            return Err(agent_client_protocol::Error::internal_error().data(
-                                Value::String(format!(
-                                    "o motor não oferece o modo de sessão {wanted:?}; modos: {:?}",
-                                    serde_json::to_value(&session.modes).unwrap_or(Value::Null)
-                                )),
-                            ));
+                            let missing = ModeUnavailable {
+                                wanted: wanted.clone(),
+                                offered: session.modes.as_ref().map_or_else(Vec::new, |m| {
+                                    m.available_modes
+                                        .iter()
+                                        .map(|mode| mode.id.to_string())
+                                        .collect()
+                                }),
+                            };
+                            let data = Value::String(missing.to_string());
+                            *mode_error_sink.lock().expect("mode lock") = Some(missing);
+                            return Err(agent_client_protocol::Error::internal_error().data(data));
                         }
                         connection
                             .send_request(SetSessionModeRequest::new(
@@ -325,11 +356,15 @@ impl AgentSession {
             }),
             Err(_) => {
                 // O ator terminou antes de abrir a sessão: o erro está no resultado dele.
+                let missing = mode_error.lock().expect("mode lock").take();
                 let reason = match task.await {
                     Ok(Ok(())) => "o agente encerrou antes de abrir a sessão".to_string(),
                     Ok(Err(err)) => err.to_string(),
                     Err(join) => format!("a tarefa da sessão falhou: {join}"),
                 };
+                if let Some(missing) = missing {
+                    return Err(anyhow::Error::new(missing));
+                }
                 Err(anyhow::anyhow!(
                     "a sessão ACP não abriu: {reason}\n--- stderr do agente (fim) ---\n{}",
                     stderr.lock().expect("stderr lock").join("\n")

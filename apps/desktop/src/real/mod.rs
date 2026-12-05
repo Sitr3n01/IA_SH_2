@@ -33,6 +33,8 @@ mod tests_live;
 #[cfg(test)]
 mod tests_memory;
 #[cfg(test)]
+mod tests_permissions;
+#[cfg(test)]
 mod tests_profiles;
 #[cfg(test)]
 mod tests_qwen4;
@@ -617,6 +619,7 @@ fn settings_to_ui(s: &settings::Settings) -> Settings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
         claude_load_user_config: s.claude_load_user_config,
+        agent_permission_mode: s.agent_permission_mode,
         start_server: s.start_server,
     }
 }
@@ -639,6 +642,7 @@ fn apply_ui(
     s.experimental_effort = ui.experimental_effort;
     s.engine = ui.engine.clone();
     s.claude_load_user_config = ui.claude_load_user_config;
+    s.agent_permission_mode = ui.agent_permission_mode;
     s.start_server = ui.start_server;
     let pick = |value: &str| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
     s.chat_model = pick(&ui.model);

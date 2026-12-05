@@ -7,10 +7,12 @@
  * as mesmas funções devolvem dados de demonstração iguais aos do protótipo.
  *
  * Contrato (JSON em camelCase, espelhando src/backend.rs):
- *   Settings    { nickname, fullName, sendShortcut: "enter"|"ctrl-enter", reduceMotion, model (chat), agentModel, engine, effort, agentWorkdir, claudeLoadUserConfig, startServer }
+ *   Settings    { nickname, fullName, sendShortcut: "enter"|"ctrl-enter", reduceMotion, model (chat), agentModel, engine, effort, agentWorkdir, claudeLoadUserConfig, startServer,
+ *                 agentPermissionMode: "ask"|"edits"|"plan"|"full" }
  *   ModelInfo   { id, name, description, agentCapable, role: "chat"|"agent"|"both" }
  *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, projectId|null (só na 1ª mensagem),
- *                 context|null (degrau só desta rodada), retry (repete a última mensagem, já guardada), history }
+ *                 context|null (degrau só desta rodada), retry (repete a última mensagem, já guardada),
+ *                 permissionMode: "ask"|"edits"|"plan"|"full"|null (só no agente; null usa o das configurações), history }
  *               (o backend monta o histórico pelo banco das conversas e ignora `history`; mande [])
  *   Conversas guardadas (conversas.db; só texto, nunca na memória pessoal):
  *   ConversationSummary { id, title, mode: "chat"|"agent", engine|null, model|null, projectId|null, createdAt, updatedAt (ms Unix) }
@@ -120,11 +122,12 @@
   const demoDefaults = {
     nickname: "Usuário", fullName: "", sendShortcut: "enter", reduceMotion: false,
     model: "gemma-12b-qat", agentModel: "gemma-12b-qat", engine: "opencode", effort: "medium", experimentalEffort: false, agentWorkdir: "", claudeLoadUserConfig: true,
-    startServer: true
+    startServer: true, agentPermissionMode: "ask"
   };
   const demoChatAnswer = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui, com a mesma tipografia e os controles desta conversa.";
   const demoAgentAnswer = "Vou conferir a organização do projeto e validar os testes. Antes de executar um comando, peço a sua permissão.";
   const demoCancelled = new Set();
+  let demoPermissionWait = null; // a rodada do agente espera a resposta do pedido de permissão
   const demoProjectFolders = new Map([[1, "C:\\Users\\você\\Documents\\IA_SH_2"]]); // pasta de cada projeto, só em RAM
   /* O diagnóstico e a abertura com o Windows, de mentira: faltam os adaptadores, e a pasta padrão
      vem das configurações (o "Escolher…" do diagnóstico a resolve). */
@@ -452,10 +455,12 @@
     }
     demoRecord(req, "assistant", reply.trim());
     finish();
-    if (agent) {
+    // no controle total, o agente não pergunta; nos outros modos, a rodada espera a resposta
+    if (agent && req.permissionMode !== "full") {
       onEvent({ type: "permissionRequest", id: "demo-permission", title: "Posso executar este comando?",
-        command: "cargo test --workspace", description: "Executa os testes do projeto. O resultado aparece nesta conversa.",
-        who: "Agente · no projeto IA_SH_2" });
+        command: "cargo test --workspace", description: "Executa os testes do projeto.",
+        who: "OpenCode · no projeto IA_SH_2" });
+      await new Promise(resolve => { demoPermissionWait = resolve; });
     } else if (/mem[óo]ria/i.test(req.text)) {
       onEvent({ type: "memoryGrantRequest", id: "demo-memory", scopes: ["profile", "projects"],
         reason: "O modelo pediu contexto sobre você para responder melhor." });
@@ -598,7 +603,11 @@
     },
     /** Interrompe uma resposta em andamento. */
     chatCancel(runId) {
-      if (!inTauri) { demoCancelled.add(runId); return Promise.resolve(); }
+      if (!inTauri) {
+        demoCancelled.add(runId);
+        if (demoPermissionWait) { demoPermissionWait("deny"); demoPermissionWait = null; }
+        return Promise.resolve();
+      }
       return call("chat_cancel", { runId });
     },
     /** Identificador de uma conversa nova (a interface o gera; o backend cria a conversa no primeiro envio). */
@@ -661,7 +670,11 @@
     /** Avisos de inicialização (cada um sai uma vez). */
     noticesTake: async () => inTauri ? call("notices_take") : [],
     /** Resposta a um pedido de permissão do agente: decision = "once" | "session" | "deny". */
-    permissionAnswer: (requestId, decision) => inTauri ? call("permission_answer", { answer: { requestId, decision } }) : Promise.resolve(),
+    permissionAnswer: (requestId, decision) => {
+      if (inTauri) return call("permission_answer", { answer: { requestId, decision } });
+      if (demoPermissionWait) { demoPermissionWait(decision); demoPermissionWait = null; }
+      return Promise.resolve();
+    },
     /** Resposta a um pedido de memória: scopes = os trechos liberados (vazio = negado). */
     memoryGrantAnswer: (requestId, scopes) => inTauri ? call("memory_grant_answer", { answer: { requestId, scopes } }) : Promise.resolve(),
 

@@ -863,6 +863,7 @@ impl Live {
             text,
             project_id: None,
             context: None,
+            permission_mode: None,
             retry: false,
             history: Vec::new(),
         }
@@ -1480,6 +1481,7 @@ async fn the_app_against_the_real_server() {
         experimental_effort: false,
         agent_workdir: work.to_string_lossy().into_owned(),
         claude_load_user_config: false,
+        agent_permission_mode: crate::backend::PermissionMode::Ask,
         start_server: false,
     };
     backend

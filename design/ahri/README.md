@@ -325,6 +325,55 @@ Pedido do dono: tirar os textos que só repetem o que a tela já mostra.
 
 ![Conversa do agente sem cabeçalho nem nota](evidencias/conversa-do-agente-enxuta.jpg)
 
+## Refino: sem o raio, com pontos na conversa que responde (04/12/2026)
+
+- O ícone de raio das conversas do agente saiu da barra lateral e da página do projeto: todas as conversas aparecem do mesmo jeito.
+- A conversa que está respondendo, chat ou agente, mostra os mesmos três pontos animados da resposta à direita do nome, no lugar do botão de ações. Passar o mouse (ou o foco do teclado) troca os pontos pelo botão. Com a redução de movimento, os pontos ficam parados.
+- Conferido na prévia: os pontos aparecem com a rodada e somem quando ela termina, inclusive quando o agente espera uma permissão.
+
+![A conversa que responde, com os três pontos](evidencias/barra-lateral-respondendo.png)
+
+## Refino: a permissão presa ao compositor e as permissões do agente (04/12/2026)
+
+Pedidos do dono no QA de 04/12.
+- **O pedido de permissão saiu da conversa e foi para o compositor:**
+  - ele aparece logo acima da caixa de texto, na mesma largura e com o mesmo contorno, e a caixa perde os cantos de cima enquanto ele está aberto;
+  - traz o título, o motor e o projeto, o comando, a descrição e três botões numa linha: "Negar", "Permitir nesta sessão" (o alcance da regra vai no título do botão) e "Permitir uma vez";
+  - responder fecha o painel e mostra um aviso curto;
+  - o painel também fecha quando a rodada termina;
+  - o estado "Aguardando você" e as "Opções de autorização" saíram.
+- **Permissões do agente, à direita da pasta** (só no modo agente):
+  - quatro modos: Perguntar (o padrão), Aceitar edições, Planejar e Controle total;
+  - a escolha fica nas configurações e vale para as próximas mensagens;
+  - no Controle total, o seletor fica em destaque e um aviso confirma a troca.
+
+  Cada motor traduz o modo para o dele:
+
+  | Modo | Claude | Codex | OpenCode |
+  |---|---|---|---|
+  | Perguntar | `default` (Manual) | `read-only` | edit e bash perguntam, webfetch negado |
+  | Aceitar edições | `acceptEdits` | `workspace-write` | edit liberado, bash pergunta |
+  | Planejar | `plan` | `read-only`, com as edições negadas pelo app | edit negado, bash pergunta |
+  | Controle total | `bypassPermissions` | `agent-full-access` (sem sandbox, com internet) | tudo liberado |
+
+  O "Auto review" do Codex e o "Auto" do Claude, em que o próprio motor aprova, não entram. As concessões de memória continuam pedidas em qualquer modo.
+
+  Limites que os testes mostraram:
+  - **Mudar o modo troca a sessão.** A próxima mensagem leva o histórico reinjetado.
+  - **Planejar:** o app nega sozinho os pedidos de edição, de apagar e de mover, e avisa.
+  - **Codex no Windows:** ele escreve por comandos do PowerShell, e não por edição. Por isso:
+    - em "Aceitar edições" ele ainda pergunta, porque a sandbox do Windows não está ligada na casa isolada;
+    - em "Planejar", esses comandos vão para o dono decidir.
+  - **OpenCode:** ele não tem modo de sessão; tudo vem da config.
+  - **Controle total não contém o agente:** nos três motores, o agente pode abrir o arquivo da memória direto, sem a concessão da ponte. O texto do modo diz isso.
+- Conferido na prévia nos temas claro e escuro, sem erro no console.
+
+![Permissões do agente](evidencias/permissoes-do-agente-menu.jpg)
+
+![O pedido de permissão preso ao compositor](evidencias/permissao-no-compositor.jpg)
+
+![O pedido no tema escuro](evidencias/permissao-no-compositor-escuro.jpg)
+
 ## Evidências
 
 Versão atual:

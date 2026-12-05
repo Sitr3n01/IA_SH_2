@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::acp::AcpCommand;
 use crate::launch::{CLIENT_HEADER, CLIENT_LABEL};
+use crate::permission::PermissionMode;
 
 pub const PROVIDER_ID: &str = "ia-sh-2";
 
@@ -69,7 +70,7 @@ pub struct ProviderModel {
 }
 
 /// Configuração mínima do OpenCode: um único provedor e um único modelo, com edição e
-/// shell pedindo permissão e acesso à web negado. Toda requisição leva `X-CIA-Client` e os
+/// shell pedindo permissão e acesso à web negado (o modo padrão, perguntar). Toda requisição leva `X-CIA-Client` e os
 /// cabeçalhos extras (`X-CIA-Context`, `X-CIA-Sampling`).
 ///
 /// O OpenCode não manda `temperature` nem `top_p`: o modelo é declarado sem `temperature`
@@ -79,6 +80,11 @@ pub struct ProviderModel {
 /// (o `compaction.auto` fica ligado). Para compactar em `compact_tokens`, o `limit.input` vira
 /// `compact_tokens + reserved`, nunca acima de `limit.context`.
 pub fn config_for(model: &ProviderModel) -> Value {
+    config_for_mode(model, PermissionMode::Ask)
+}
+
+/// Como [`config_for`], com as permissões do modo escolhido (`permission` do OpenCode).
+pub fn config_for_mode(model: &ProviderModel, mode: PermissionMode) -> Value {
     let mut headers = serde_json::Map::new();
     headers.insert(CLIENT_HEADER.into(), json!(CLIENT_LABEL));
     for (name, value) in &model.extra_headers {
@@ -114,7 +120,7 @@ pub fn config_for(model: &ProviderModel) -> Value {
                 }
             }
         },
-        "permission": { "edit": "ask", "bash": "ask", "webfetch": "deny" },
+        "permission": mode.opencode_permissions(),
         "mcp": {}
     });
     if let Some(effort) = &model.effort {
@@ -194,6 +200,32 @@ mod tests {
         assert_eq!(c["permission"]["edit"], "ask");
         assert_eq!(c["permission"]["bash"], "ask");
         assert_eq!(c["permission"]["webfetch"], "deny");
+    }
+
+    #[test]
+    fn config_leva_as_permissoes_do_modo() {
+        let ask = config_for(&model());
+        assert_eq!(
+            ask["permission"],
+            config_for_mode(&model(), PermissionMode::Ask)["permission"]
+        );
+        let edits = config_for_mode(&model(), PermissionMode::Edits);
+        assert_eq!(edits["permission"]["edit"], "allow");
+        assert_eq!(edits["permission"]["bash"], "ask");
+        assert_eq!(edits["permission"]["webfetch"], "deny");
+        let plan = config_for_mode(&model(), PermissionMode::Plan);
+        assert_eq!(plan["permission"]["edit"], "deny");
+        assert_eq!(plan["permission"]["bash"], "ask");
+        let full = config_for_mode(&model(), PermissionMode::Full);
+        assert_eq!(full["permission"]["edit"], "allow");
+        assert_eq!(full["permission"]["bash"], "allow");
+        assert_eq!(full["permission"]["webfetch"], "allow");
+        // o resto da configuração não muda com o modo
+        let mut a = ask.clone();
+        let mut b = full.clone();
+        a["permission"] = Value::Null;
+        b["permission"] = Value::Null;
+        assert_eq!(a, b);
     }
 
     #[test]

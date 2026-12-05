@@ -9,6 +9,7 @@ pub mod claude_user;
 pub mod codex_catalog;
 pub mod launch;
 pub mod opencode;
+pub mod permission;
 pub mod session;
 
 pub use acp::{
@@ -18,9 +19,11 @@ pub use acp::{
 pub use catalog::{EngineKind, launch_command};
 pub use claude_user::{ClaudeUserConfig, ImportReport};
 pub use launch::{
-    CLIENT_HEADER, CLIENT_LABEL, ModelEndpoint, isolated_command, isolated_command_with,
+    CLIENT_HEADER, CLIENT_LABEL, ModelEndpoint, isolated_command, isolated_command_for,
+    isolated_command_with,
 };
+pub use permission::{PermissionMode, is_edit_kind};
 pub use session::{
-    AgentSession, McpStdioServer, PermissionChoice, PermissionDecider, PermissionOptionInfo,
-    PermissionPrompt, SessionConfig,
+    AgentSession, McpStdioServer, ModeUnavailable, PermissionChoice, PermissionDecider,
+    PermissionOptionInfo, PermissionPrompt, SessionConfig,
 };

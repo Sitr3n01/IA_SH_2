@@ -15,9 +15,9 @@ use crate::backend::{
     AuditItem, Backend, ChatEvent, ChatRequest, ConversationDetail, ConversationMessage,
     ConversationSummary, DoneReason, Effort, EventSink, HistoryRole, Holder, MemoryDraft,
     MemoryGrantAnswer, MemoryGrantRequest, MemoryNote, MemoryScope, ModeState, ModelInfo,
-    PermissionAnswer, PermissionRequest, Prefs, PrefsSaved, PrefsView, ProfileFact, ProfileView,
-    ProjectDraft, ProjectNote, RunMode, SendShortcut, Settings, apply_prefs, audit_limit,
-    checked_title, conversation_limit, limits, title_from_text,
+    PermissionAnswer, PermissionMode, PermissionRequest, Prefs, PrefsSaved, PrefsView, ProfileFact,
+    ProfileView, ProjectDraft, ProjectNote, RunMode, SendShortcut, Settings, apply_prefs,
+    audit_limit, checked_title, conversation_limit, limits, title_from_text,
 };
 
 const CHAT_ANSWER: &str = "Esta é uma resposta de demonstração, enviada em pedaços como o servidor local faria. Na aplicação, o modelo escolhido responde aqui.";
@@ -471,6 +471,7 @@ impl DemoBackend {
                 experimental_effort: false,
                 agent_workdir: String::new(),
                 claude_load_user_config: true,
+                agent_permission_mode: PermissionMode::Ask,
                 start_server: true,
             }),
             cancelled: Mutex::new(HashSet::new()),
@@ -551,7 +552,22 @@ impl Backend for DemoBackend {
             })?;
         }
         self.record(&req, HistoryRole::Assistant, reply.trim_end())?;
-        if agent {
+        let mode = match req.permission_mode {
+            Some(mode) => mode,
+            None => {
+                self.settings
+                    .lock()
+                    .map_err(|e| e.to_string())?
+                    .agent_permission_mode
+            }
+        };
+        if agent && mode == PermissionMode::Plan {
+            sink(ChatEvent::Notice {
+                message: "Modo Planejar: a edição foi negada.".into(),
+            })?;
+        }
+        // no controle total o agente não pergunta; nos outros modos o comando ainda pede permissão
+        if agent && mode != PermissionMode::Full {
             sink(ChatEvent::PermissionRequest(PermissionRequest {
                 id: "demo-permission".into(),
                 title: "Posso executar este comando?".into(),
@@ -1007,6 +1023,7 @@ mod tests {
             text: text.into(),
             project_id: None,
             context: None,
+            permission_mode: None,
             retry: false,
             history: Vec::new(),
         }
@@ -1068,6 +1085,38 @@ mod tests {
                 reason: DoneReason::Completed
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn the_demo_follows_the_permission_mode() {
+        let backend = DemoBackend::new();
+        let run = |mode: Option<PermissionMode>| {
+            let backend = &backend;
+            async move {
+                let (sink, events) = collector();
+                let req = ChatRequest {
+                    permission_mode: mode,
+                    ..request(RunMode::Agent, "oi")
+                };
+                backend.chat_send(req, sink).await.unwrap();
+                let events = events.lock().unwrap();
+                let asked = events
+                    .iter()
+                    .any(|e| matches!(e, ChatEvent::PermissionRequest(_)));
+                let denied = events.iter().any(|e| matches!(e, ChatEvent::Notice { .. }));
+                (asked, denied)
+            }
+        };
+        assert_eq!(run(None).await, (true, false), "o padrão é perguntar");
+        assert_eq!(run(Some(PermissionMode::Edits)).await, (true, false));
+        assert_eq!(run(Some(PermissionMode::Plan)).await, (true, true));
+        assert_eq!(run(Some(PermissionMode::Full)).await, (false, false));
+        // sem pedido na mensagem, vale o das configurações
+        let mut saved = backend.settings_get().await.unwrap();
+        saved.agent_permission_mode = PermissionMode::Full;
+        backend.settings_save(saved).await.unwrap();
+        assert_eq!(run(None).await, (false, false));
+        assert_eq!(run(Some(PermissionMode::Ask)).await, (true, false));
     }
 
     #[tokio::test]

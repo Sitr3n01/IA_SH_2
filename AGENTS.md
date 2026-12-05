@@ -27,8 +27,8 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
    - Nunca use o login do claude.ai dentro do app. O Claude fala com o edge por `ANTHROPIC_BASE_URL` e a chave do gateway.
 5. **O `~/.claude` real do dono:** nunca rode nada contra ele, porque os hooks dele executariam. Nos testes, use uma pasta falsa (veja `apps/spike-acp/tests/claude_user.rs`).
 6. **Permissões falham fechadas:**
-   - O app sempre abre a sessão no modo que pergunta: Claude em `default`, Codex em `read-only`. Se o motor não oferecer o modo, a rodada falha.
-   - Nenhum caminho aprova uma ação sozinho.
+   - O app abre a sessão no modo de permissão que o dono escolheu ao lado da pasta (decisão do dono, 04/12). O padrão é Perguntar: Claude em `default`, Codex em `read-only` e OpenCode perguntando antes de editar ou rodar comandos. Se o motor não oferecer o modo, a rodada falha.
+   - Fora do modo que o dono escolheu, nenhum caminho aprova uma ação sozinho. Os testes e os agentes nunca ligam o Controle total contra o computador real. No Controle total o motor pode ler o `memoria.db` direto, fora da concessão.
    - Em concessões de memória, erro, tempo esgotado ou token errado significam negar.
 7. **O design está definido: é a interface Ahri, aprovada pelo dono em 28/11.** Daqui para frente o trabalho é só refinar, sem redesenhar.
    - **Guia:** `design/ahri/README.md` registra as decisões aprovadas e as capturas em `evidencias/`. `design/ahri/PORTABILIDADE.md` explica como a interface entrou no app.
@@ -43,9 +43,10 @@ O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai
      - cabeçalho só com o título;
      - seletores sem cápsula; o motor é o submenu "Motor" do menu de modelos (decisão do dono, 29/11);
      - barra lateral (Novo, Projetos, Recentes) com o rodapé compacto; ela recolhe e abre deslizando (decisão do dono, 29/11);
-     - na barra lateral, cada projeto abre a lista das conversas dele, com um + para começar uma; "Recentes" fica com as conversas sem projeto (decisão do dono, 04/12);
+     - na barra lateral, cada projeto abre a lista das conversas dele, com um + para começar uma; "Recentes" fica com as conversas sem projeto. As conversas não têm ícone, e a que está respondendo mostra três pontos animados à direita do nome (decisões do dono, 04/12);
      - um projeto é uma pasta do computador: "Novo projeto" abre o seletor de pastas do Windows, e o projeto leva o nome da pasta. A página dele fica nas configurações (Ambiente → Projetos), com Sobre o projeto, Pasta de trabalho, Conversas, Memórias e Apagar. A conversa nasce no projeto (o + dele, o botão da pasta ou "Nova conversa" na página) ou é movida pelo menu dela; o projeto não entra no prompt (decisões do dono, 03/12 e 04/12);
      - no modo agente, um botão à direita do seletor de modo mostra onde o agente trabalha e abre o menu dos projetos (busca, cada um com a pasta, "Sem projeto", "Novo projeto" e "Gerenciar projetos"). A pasta de cada projeto fica no `conversas.db`, fora da memória que os agentes leem; sem pasta, vale a padrão de Modelos e agentes (decisão do dono, 04/12);
+     - o pedido de permissão do agente fica preso ao compositor, acima da caixa de texto e com o mesmo contorno; à direita da pasta, as permissões do agente: Perguntar (o padrão), Aceitar edições, Planejar e Controle total (decisões do dono, 04/12);
      - enquanto a resposta não mostra nada novo, uma linha discreta diz o que o servidor faz (carregando o modelo, lendo o contexto, pensando, na fila), no lugar dos três pontos (decisão do dono, 04/12);
      - uma recusa por memória do servidor aparece na própria resposta: "Não cabe agora.", o texto do edge como veio e "Tentar com <o degrau que cabe>", que repete a mensagem só nesta rodada, sem gravá-la de novo (decisão do dono, 04/12);
      - a memória fica só nas configurações (Personalização → Sobre você; Memória → acesso, memórias salvas e histórico), sem página própria;

@@ -9,10 +9,10 @@ use app_core::profiles::{ResolvedProfile, Thinking};
 use app_core::settings::Settings;
 use async_trait::async_trait;
 use edge_client::Inference;
-use engines::session::{PermissionChoice, PermissionDecider, PermissionPrompt};
+use engines::session::{ModeUnavailable, PermissionChoice, PermissionDecider, PermissionPrompt};
 use engines::{
     AgentSession, ClaudeUserConfig, EngineEvent, EngineKind, McpStdioServer, ModelEndpoint,
-    SessionConfig,
+    PermissionMode, SessionConfig,
 };
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -78,6 +78,10 @@ struct SessionKey {
     output: u32,
     /// Raciocínio desligado pelo perfil (o Claude recebe `MAX_THINKING_TOKENS=0`).
     thinking_off: bool,
+    /// O modo de permissão fica na sessão do motor (o modo ACP no Claude e no Codex, a
+    /// configuração no OpenCode): mudar o modo troca a sessão, e a próxima mensagem leva o
+    /// histórico da conversa de novo.
+    permission: PermissionMode,
 }
 
 pub struct AgentEntry {
@@ -137,6 +141,21 @@ impl AgentStore {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Das sessões guardadas: o id da sessão ACP, o modo da chave e o modo que o motor aplicou.
+    #[cfg(test)]
+    pub fn modes(&self) -> Vec<(String, PermissionMode, Option<String>)> {
+        self.entries
+            .iter()
+            .map(|s| {
+                (
+                    s.entry.session.session_id().to_owned(),
+                    s.entry.key.permission,
+                    s.entry.session.info().session_mode_applied.clone(),
+                )
+            })
+            .collect()
     }
 }
 
@@ -332,16 +351,29 @@ pub fn permission_texts(prompt: &PermissionPrompt) -> (String, String, String) {
     (title.into(), limit(&command), limit(&description))
 }
 
+/// O aviso de uma edição que o modo Planejar negou sozinho.
+pub const PLAN_DENIED: &str = "Modo Planejar: a edição foi negada.";
+
 struct UiPermissionDecider {
     pending: Arc<Pending<PermissionDecision>>,
     active: Arc<ActiveSink>,
     who: String,
     timeout: Duration,
+    /// O modo da sessão: no Planejar, um pedido de edição é negado sem perguntar.
+    mode: PermissionMode,
 }
 
 #[async_trait]
 impl PermissionDecider for UiPermissionDecider {
     async fn decide(&self, prompt: PermissionPrompt) -> PermissionChoice {
+        // Falha fechada: o motor não deveria pedir uma edição no Planejar (o Claude nem tenta; o
+        // Codex em `read-only` pede), e o app nega sem incomodar o dono.
+        if self.mode.denies_edits() && engines::is_edit_kind(prompt.kind.as_deref()) {
+            self.active.emit(ChatEvent::Notice {
+                message: PLAN_DENIED.into(),
+            });
+            return PermissionChoice::Reject;
+        }
         let id = next_id("perm");
         let waiter = self.pending.register(id.clone());
         let _hold = self.active.hold();
@@ -403,6 +435,7 @@ fn session_key(kind: EngineKind, target: &Target<'_>) -> SessionKey {
             .unwrap_or_else(|| (target.window / 4).clamp(1024, 8192)),
         // Modelo sem `cia` (servidor antigo): o raciocínio fica como o motor o deixa.
         thinking_off: !profile.fixed && profile.thinking == Thinking::Off,
+        permission: target.permission,
     }
 }
 
@@ -483,13 +516,14 @@ impl Inner {
             .then(|| self.claude_user_dir.clone())
             .flatten()
             .map(ClaudeUserConfig::new);
-        let command = engines::isolated_command_with(
+        let command = engines::isolated_command_for(
             kind,
             &self.tools_dir,
             &self.engines_home,
             &key.workdir,
             &endpoint,
             user.as_ref(),
+            key.permission,
         )
         .map_err(|e| {
             format!(
@@ -527,6 +561,7 @@ impl Inner {
                 project_name(&key.workdir)
             ),
             timeout: self.permission_timeout,
+            mode: key.permission,
         });
         let started = AgentSession::start(SessionConfig {
             command,
@@ -545,6 +580,9 @@ impl Inner {
             Err(e) => {
                 self.registry.revoke(&broker_id);
                 self.grants.end_session(&broker_id);
+                if e.downcast_ref::<ModeUnavailable>().is_some() {
+                    return Err(mode_unavailable_message(kind, key.permission));
+                }
                 Err(first_line(&format!(
                     "Não foi possível iniciar o motor {}: {e}",
                     engine_label(kind)
@@ -552,6 +590,16 @@ impl Inner {
             }
         }
     }
+}
+
+/// O motor não oferece o modo de permissão pedido: a rodada falha em vez de seguir num modo mais
+/// permissivo.
+pub fn mode_unavailable_message(kind: EngineKind, mode: PermissionMode) -> String {
+    format!(
+        "O motor {} não oferece o modo \"{}\" nesta instalação. Escolha outro modo de permissão.",
+        engine_label(kind),
+        mode.label()
+    )
 }
 
 pub(super) async fn run(
@@ -591,6 +639,10 @@ pub(super) async fn run(
             folder
         }
     };
+    // o modo desta mensagem, senão o das configurações (o padrão é perguntar)
+    let permission = req
+        .permission_mode
+        .unwrap_or(settings.agent_permission_mode);
     let engine_id = req
         .engine
         .clone()
@@ -655,6 +707,7 @@ pub(super) async fn run(
         effort,
         profile,
         window,
+        permission,
     };
     // Os motores ACP não informam tokens: a janela vai agora, e a velocidade e o contexto vêm da
     // telemetria do edge enquanto o turno roda (a vaga é deste app, então as requisições são dele).
@@ -784,6 +837,7 @@ struct Target<'a> {
     effort: Option<String>,
     profile: ResolvedProfile,
     window: u32,
+    permission: PermissionMode,
 }
 
 /// O texto do primeiro prompt de uma sessão nova numa conversa que já tem mensagens guardadas:
@@ -1332,6 +1386,7 @@ mod tests {
                     effort: effort.map(str::to_owned),
                     profile,
                     window,
+                    permission: PermissionMode::Ask,
                 },
             )
         };
@@ -1353,6 +1408,129 @@ mod tests {
             ..ModePrefs::default()
         };
         assert_ne!(base(), key(Some("low"), manual, 65536));
+    }
+
+    #[test]
+    fn the_permission_mode_is_part_of_the_session_key() {
+        use app_core::profiles::{ModePrefs, ModelProfileInfo};
+        let settings = Settings::default();
+        let workdir = PathBuf::from("w");
+        let info = ModelProfileInfo::fixed(65536);
+        let key = |kind: EngineKind, permission: PermissionMode| {
+            let profile =
+                app_core::profiles::resolve(&info, &ModePrefs::default(), Mode::Agent, false);
+            session_key(
+                kind,
+                &Target {
+                    kind,
+                    model: "m",
+                    workdir: &workdir,
+                    settings: &settings,
+                    effort: None,
+                    profile,
+                    window: 65536,
+                    permission,
+                },
+            )
+        };
+        for kind in [EngineKind::OpenCode, EngineKind::Claude, EngineKind::Codex] {
+            let ask = key(kind, PermissionMode::Ask);
+            assert_eq!(ask, key(kind, PermissionMode::Ask));
+            for other in [
+                PermissionMode::Edits,
+                PermissionMode::Plan,
+                PermissionMode::Full,
+            ] {
+                assert_ne!(ask, key(kind, other), "{}: {other:?}", kind.id());
+            }
+        }
+    }
+
+    fn edit_prompt(kind: &str) -> PermissionPrompt {
+        PermissionPrompt {
+            session_id: "s".into(),
+            tool_call_id: "t".into(),
+            title: "Edit a.txt".into(),
+            kind: Some(kind.into()),
+            raw_input: Some(json!({"filePath": "a.txt"})),
+            options: Vec::new(),
+        }
+    }
+
+    fn decider(mode: PermissionMode) -> (UiPermissionDecider, Arc<Mutex<Vec<ChatEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&events);
+        let active = Arc::new(ActiveSink::default());
+        active.set(Arc::new(move |event| {
+            log.lock().unwrap().push(event);
+            Ok(())
+        }));
+        let decider = UiPermissionDecider {
+            pending: Arc::new(Pending::default()),
+            active,
+            who: "t".into(),
+            timeout: Duration::from_millis(50),
+            mode,
+        };
+        (decider, events)
+    }
+
+    #[tokio::test]
+    async fn the_plan_mode_denies_an_edit_request_by_itself() {
+        let (plan, events) = decider(PermissionMode::Plan);
+        for kind in ["edit", "delete", "move"] {
+            assert_eq!(
+                plan.decide(edit_prompt(kind)).await,
+                PermissionChoice::Reject,
+                "{kind}"
+            );
+        }
+        let events = events.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|e| matches!(e, ChatEvent::Notice { message } if message == PLAN_DENIED)),
+            "só avisos, nenhuma pergunta ao dono: {events:?}"
+        );
+        assert_eq!(events.len(), 3);
+        assert_eq!(PLAN_DENIED, "Modo Planejar: a edição foi negada.");
+    }
+
+    #[tokio::test]
+    async fn the_other_modes_and_other_requests_still_ask_the_owner() {
+        // comando no Planejar: o dono decide (sem resposta no prazo, nega)
+        let (plan, events) = decider(PermissionMode::Plan);
+        assert_eq!(
+            plan.decide(edit_prompt("execute")).await,
+            PermissionChoice::Reject
+        );
+        assert!(matches!(
+            events.lock().unwrap().as_slice(),
+            [ChatEvent::PermissionRequest(_)]
+        ));
+        // edição nos outros modos: pergunta
+        for mode in [
+            PermissionMode::Ask,
+            PermissionMode::Edits,
+            PermissionMode::Full,
+        ] {
+            let (decider, events) = decider(mode);
+            decider.decide(edit_prompt("edit")).await;
+            assert!(
+                matches!(
+                    events.lock().unwrap().as_slice(),
+                    [ChatEvent::PermissionRequest(_)]
+                ),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_mode_names_the_mode_and_the_engine() {
+        let message = mode_unavailable_message(EngineKind::Claude, PermissionMode::Full);
+        assert!(message.contains("Claude Agent") && message.contains("Controle total"));
+        assert!(message.contains("Escolha outro modo"));
     }
 
     fn said(role: HistoryRole, content: &str) -> HistoryMessage {

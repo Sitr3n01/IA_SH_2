@@ -17,6 +17,7 @@ use crate::catalog::{EngineKind, launch_command};
 use crate::claude_user::{self, ClaudeUserConfig};
 use crate::codex_catalog::{CODEX_CATALOG_FILE, codex_model_catalog_json};
 use crate::opencode::{self, ProviderModel};
+use crate::permission::PermissionMode;
 
 /// Para onde o motor manda as chamadas de modelo.
 #[derive(Clone, Debug, Default)]
@@ -41,7 +42,8 @@ pub struct ModelEndpoint {
     pub thinking_budget: Option<u64>,
 }
 
-/// `settings.json` do Claude isolado: modo de permissão Manual ("sempre perguntar").
+/// `settings.json` do Claude isolado: modo de permissão Manual ("sempre perguntar"). O modo da
+/// sessão (`PermissionMode`) vem por cima, no `session/set_mode`.
 pub const CLAUDE_SETTINGS: &str = r#"{ "permissions": { "defaultMode": "default" } }"#;
 
 /// Nome da variável que leva a chave do modelo para o Codex.
@@ -242,6 +244,29 @@ pub fn isolated_command_with(
     endpoint: &ModelEndpoint,
     user: Option<&ClaudeUserConfig>,
 ) -> anyhow::Result<AcpCommand> {
+    isolated_command_for(
+        kind,
+        tools_dir,
+        home,
+        cwd,
+        endpoint,
+        user,
+        PermissionMode::Ask,
+    )
+}
+
+/// Como [`isolated_command_with`], no modo de permissão pedido (veja [`PermissionMode`]). O
+/// Claude e o Codex abrem a sessão nesse modo, e a sessão falha se o motor não o oferecer; o
+/// OpenCode recebe as permissões na configuração.
+pub fn isolated_command_for(
+    kind: EngineKind,
+    tools_dir: &Path,
+    home: &Path,
+    cwd: &Path,
+    endpoint: &ModelEndpoint,
+    user: Option<&ClaudeUserConfig>,
+    mode: PermissionMode,
+) -> anyhow::Result<AcpCommand> {
     if !kind.enabled() {
         anyhow::bail!(
             "motor {} desativado: {}; para reativar, defina {}=1",
@@ -268,17 +293,22 @@ pub fn isolated_command_with(
             };
             let home = home.join("opencode");
             std::fs::create_dir_all(&home)?;
-            command =
-                opencode::acp_command(&command.program, &home, cwd, &opencode::config_for(&model));
+            command = opencode::acp_command(
+                &command.program,
+                &home,
+                cwd,
+                &opencode::config_for_mode(&model, mode),
+            );
         }
         EngineKind::Claude => {
             let dir = home.join("claude");
             std::fs::create_dir_all(&dir)?;
             // Sem `defaultMode`, o adaptador abre a sessão em `auto` (o próprio Claude decide as
-            // permissões) e escreve arquivos sem perguntar. O app exige o modo Manual.
+            // permissões) e escreve arquivos sem perguntar. O app abre no modo que o dono
+            // escolheu (o padrão é o Manual, `default`).
             let isolated = ClaudeUserConfig::isolated();
             claude_user::prepare_config_dir(&dir, user.unwrap_or(&isolated))?;
-            command.session_mode = Some("default".into());
+            command.session_mode = mode.session_mode(kind).map(str::to_owned);
             let env = &mut command.env;
             env.insert(
                 "CLAUDE_CONFIG_DIR".into(),
@@ -360,9 +390,10 @@ pub fn isolated_command_with(
                 dir.join("config.toml"),
                 codex_config_toml_with_catalog(endpoint, cwd, Some(&catalog)),
             )?;
-            // O adaptador abre em "agent" (Auto review: o próprio Codex aprova). "read-only"
-            // manda toda escrita e todo acesso à rede para a aprovação do usuário.
-            command.session_mode = Some("read-only".into());
+            // O adaptador abre em "agent" (Auto review: o próprio Codex aprova), que o app nunca
+            // usa. O padrão, "read-only", manda toda escrita e todo acesso à rede para a
+            // aprovação do usuário.
+            command.session_mode = mode.session_mode(kind).map(str::to_owned);
             let env = &mut command.env;
             env.insert("CODEX_HOME".into(), dir.to_string_lossy().into_owned());
             env.insert(CODEX_KEY_ENV.into(), endpoint.api_key.clone());
@@ -645,6 +676,74 @@ mod tests {
         assert!(!env.contains_key("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
         assert!(!env.contains_key("MAX_THINKING_TOKENS"));
         assert!(!env.contains_key("CLAUDE_CODE_EFFORT_LEVEL"));
+    }
+
+    /// O comando isolado de cada motor no modo pedido, sem lançar nada.
+    fn command_in(kind: EngineKind, mode: PermissionMode) -> Option<AcpCommand> {
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tools");
+        crate::catalog::launch_command(kind, &tools)?;
+        let tmp = tempfile::tempdir().unwrap();
+        Some(
+            isolated_command_for(
+                kind,
+                &tools,
+                tmp.path(),
+                tmp.path(),
+                &endpoint(),
+                None,
+                mode,
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn claude_e_codex_abrem_no_modo_pedido_e_o_padrao_e_perguntar() {
+        for kind in [EngineKind::Claude, EngineKind::Codex] {
+            for mode in PermissionMode::ALL {
+                let Some(cmd) = command_in(kind, mode) else {
+                    eprintln!("{} não instalado: teste pulado", kind.id());
+                    break;
+                };
+                assert_eq!(
+                    cmd.session_mode.as_deref(),
+                    mode.session_mode(kind),
+                    "{} {mode:?}",
+                    kind.id()
+                );
+            }
+        }
+        // `isolated_command` e `isolated_command_with` não mudam: abrem perguntando
+        let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.tools");
+        for (kind, ask) in [
+            (EngineKind::Claude, "default"),
+            (EngineKind::Codex, "read-only"),
+        ] {
+            if crate::catalog::launch_command(kind, &tools).is_none() {
+                continue;
+            }
+            let tmp = tempfile::tempdir().unwrap();
+            let cmd = isolated_command(kind, &tools, tmp.path(), tmp.path(), &endpoint()).unwrap();
+            assert_eq!(cmd.session_mode.as_deref(), Some(ask));
+        }
+    }
+
+    #[test]
+    fn opencode_leva_as_permissoes_do_modo_na_configuracao() {
+        for mode in PermissionMode::ALL {
+            let Some(cmd) = command_in(EngineKind::OpenCode, mode) else {
+                eprintln!("opencode não instalado: teste pulado");
+                return;
+            };
+            assert_eq!(cmd.session_mode, None, "o OpenCode não usa modo de sessão");
+            let config: serde_json::Value =
+                serde_json::from_str(&cmd.env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+            assert_eq!(
+                config["permission"],
+                mode.opencode_permissions(),
+                "{mode:?}"
+            );
+        }
     }
 
     #[test]

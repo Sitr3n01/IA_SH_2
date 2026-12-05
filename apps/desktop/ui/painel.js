@@ -137,8 +137,8 @@ function setMode(value) {
   });
   // o motor fica no menu de modelos nos dois modos; no chat, avisa que ele vale para o agente
   document.querySelector("#model-engine-hint").hidden = value === "Agente";
-  // a pasta de trabalho só vale para o agente (pasta.js)
-  document.querySelectorAll("[data-workspace]").forEach(chip => { chip.hidden = value !== "Agente"; });
+  // a pasta de trabalho e as permissões só valem para o agente (pasta.js)
+  document.querySelectorAll("[data-workspace], [data-permission-chip]").forEach(chip => { chip.hidden = value !== "Agente"; });
   document.querySelectorAll("[data-mode-option]").forEach(option => {
     const selected = option.dataset.modeOption === value;
     option.setAttribute("aria-checked", String(selected));
@@ -344,28 +344,6 @@ document.addEventListener("keydown", event => {
     if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   }
 });
-function resetPermission() {
-  document.querySelector("#permission-actions").hidden = false;
-  const state = document.querySelector("#permission-state");
-  state.dataset.state = "waiting";
-  state.querySelector("span").textContent = "Aguardando você";
-  state.querySelector("use").setAttribute("href", "#i-clock");
-  document.querySelector(".permission-options").open = false;
-  document.querySelector("#permission-result").hidden = true;
-}
-document.querySelectorAll("[data-permission]").forEach(el => el.addEventListener("click", () => {
-  const denied = el.dataset.permission === "deny";
-  document.querySelector("#permission-actions").hidden = true;
-  const state = document.querySelector("#permission-state");
-  state.dataset.state = denied ? "denied" : "complete";
-  state.querySelector("span").textContent = denied ? "Negado" : "Autorizado";
-  state.querySelector("use").setAttribute("href", denied ? "#i-close" : "#i-check");
-  const result = document.querySelector("#permission-result"); result.hidden = false;
-  result.textContent = denied ? "Pedido negado nesta demonstração. Nenhum comando foi executado." : el.dataset.permission === "session" ? "Regra demonstrativa: este comando, neste projeto, com o motor selecionado, até a sessão do agente terminar. Nenhum comando foi executado nem autorização persistida." : "Permissão única registrada nesta demonstração. Nenhum comando foi executado.";
-  const reset = document.createElement("button"); reset.type = "button"; reset.className = "pg-btn"; reset.textContent = denied ? "Rever pedido" : "Revogar e rever pedido"; reset.addEventListener("click", () => { resetPermission(); document.querySelector('[data-permission="once"]').focus(); });
-  result.append(" ", reset);
-  reset.focus();
-}));
 const selectedMemories = () => [...document.querySelectorAll("[data-memory][aria-pressed='true']")].map(el => el.dataset.memory);
 document.querySelectorAll("[data-memory]").forEach(el => el.addEventListener("click", () => {
   const active = el.getAttribute("aria-pressed") !== "true";

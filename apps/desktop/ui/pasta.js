@@ -6,6 +6,9 @@
  * a conversa para o projeto, e o agente passa a trabalhar na pasta dele na próxima mensagem.
  * "Novo projeto" escolhe uma pasta do computador e cria o projeto com o nome dela.
  * Sem projeto (ou num projeto sem pasta), vale a pasta padrão de Modelos e agentes.
+ * À direita da pasta ficam as permissões do agente: Perguntar (o padrão), Aceitar edições,
+ * Planejar e Controle total. A escolha fica nas configurações e vale para as próximas mensagens;
+ * cada motor a traduz para o modo dele (decisão do dono, 04/12).
  * Carregado depois de projetos.js e conversas.js. Todo texto entra no DOM por textContent.
  */
 (() => {
@@ -118,4 +121,34 @@
   const workdir = document.querySelector("#agent-workdir");
   ["input", "change"].forEach(name => workdir.addEventListener(name, render));
   render();
+
+  /* ---- Permissões do agente ---- */
+  const modeMenu = document.querySelector("#permission-mode-menu");
+  const modeChips = [...document.querySelectorAll("[data-permission-chip]")];
+  const modeNames = { ask: "Perguntar", edits: "Aceitar edições", plan: "Planejar", full: "Controle total" };
+  function renderMode() {
+    const name = modeNames[agentPermissionMode] || modeNames.ask;
+    modeChips.forEach(chip => {
+      chip.querySelector(".permission-mode-name").textContent = name;
+      chip.setAttribute("aria-label", "Permissões do agente: " + name);
+      chip.dataset.mode = agentPermissionMode;
+    });
+    modeMenu.querySelectorAll("[data-permission-mode]").forEach(option => {
+      option.setAttribute("aria-checked", String(option.dataset.permissionMode === agentPermissionMode));
+    });
+  }
+  modeMenu.querySelectorAll("[data-permission-mode]").forEach(option => option.addEventListener("click", () => {
+    const chosen = option.dataset.permissionMode;
+    closeComposerMenu("#permission-mode-menu");
+    if (chosen === agentPermissionMode) return;
+    const before = agentPermissionMode;
+    agentPermissionMode = chosen;
+    renderMode();
+    saveSettings().then(saved => {
+      if (!saved) { agentPermissionMode = before; renderMode(); return; }
+      if (chosen === "full") toast("Controle total: o agente edita e roda comandos sem perguntar.");
+    });
+  }));
+  document.addEventListener("ia:permission-mode", renderMode);
+  renderMode();
 })();

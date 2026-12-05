@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use engines::{
     AcpCommand, AgentSession, EngineEvent, EngineKind, McpStdioServer, ModelEndpoint,
-    PermissionChoice, PermissionDecider, PermissionPrompt, SessionConfig,
+    PermissionChoice, PermissionDecider, PermissionMode, PermissionPrompt, SessionConfig,
 };
 use mock_llm::{MockConfig, MockServer, Recorded, Scenario};
 
@@ -28,6 +28,8 @@ pub struct Rig {
     pub mock: MockServer,
     pub workspace: PathBuf,
     pub command: AcpCommand,
+    /// A casa isolada dos motores (`<casa>/claude`, `<casa>/codex`, `<casa>/opencode`).
+    pub home: PathBuf,
     pub events: Arc<Mutex<Vec<EngineEvent>>>,
     _tmp: tempfile::TempDir,
 }
@@ -53,6 +55,16 @@ pub async fn rig_with_effort(
 pub async fn rig_with_endpoint(
     kind: EngineKind,
     scenario: Scenario,
+    adjust: impl FnOnce(&mut ModelEndpoint),
+) -> Option<Rig> {
+    rig_in_mode(kind, scenario, PermissionMode::Ask, adjust).await
+}
+
+/// Como [`rig_with_endpoint`], com o modo de permissão do agente.
+pub async fn rig_in_mode(
+    kind: EngineKind,
+    scenario: Scenario,
+    mode: PermissionMode,
     adjust: impl FnOnce(&mut ModelEndpoint),
 ) -> Option<Rig> {
     if !kind.enabled() {
@@ -88,12 +100,14 @@ pub async fn rig_with_endpoint(
     };
     adjust(&mut endpoint);
     let command =
-        engines::isolated_command(kind, &tools_dir(), &home, &workspace, &endpoint).unwrap();
+        engines::isolated_command_for(kind, &tools_dir(), &home, &workspace, &endpoint, None, mode)
+            .unwrap();
     Some(Rig {
         kind,
         mock,
         workspace,
         command,
+        home,
         events: Arc::new(Mutex::new(Vec::new())),
         _tmp: tmp,
     })

@@ -396,6 +396,8 @@ struct ControlState {
     inference: Option<Value>,
     /// Corpo de `GET /api/snapshot`, a rota do monitor do servidor (`None` = 404).
     monitor_snapshot: Option<Value>,
+    /// O `exec_command` do Codex no roteiro de escrita vai sem pedir escalonamento do sandbox.
+    plain_exec: bool,
 }
 
 /// Janela simulada: um prompt estimado maior que `n_ctx` recebe o 400 de estouro do contrato.
@@ -455,6 +457,12 @@ impl MockServer {
     /// Define o roteiro de streaming do chat (só vale para respostas de texto).
     pub fn set_chat_script(&self, script: ChatScript) {
         self.control.state().script = Some(script);
+    }
+
+    /// O `exec_command` do roteiro de escrita do Codex deixa de pedir `require_escalated`: o
+    /// comando vale pelo sandbox e pela política de aprovação da sessão (padrão: pede).
+    pub fn set_plain_exec(&self, plain: bool) {
+        self.control.state().plain_exec = plain;
     }
 
     /// Espera entre os pedaços do streaming do chat (padrão: nenhuma).
@@ -1234,7 +1242,15 @@ fn reply_for(shared: &Shared, wire: Wire, body: &Value, n: usize) -> Reply {
             after_tool = false;
         }
     }
-    let reply = decide_with(&shared.config, &tools, after_tool, script.as_ref());
+    let mut reply = decide_with(&shared.config, &tools, after_tool, script.as_ref());
+    if state.plain_exec
+        && let Reply::ToolCall { name, arguments } = &mut reply
+        && name == "exec_command"
+        && let Some(args) = arguments.as_object_mut()
+    {
+        args.remove("sandbox_permissions");
+        args.remove("justification");
+    }
     if let Reply::ToolCall { name, .. } = &reply
         && name == TOOL_SEARCH
         && script.is_some()

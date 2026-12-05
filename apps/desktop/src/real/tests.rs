@@ -302,6 +302,7 @@ fn ui_settings(workdir: Option<&Path>) -> Settings {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
         claude_load_user_config: true,
+        agent_permission_mode: crate::backend::PermissionMode::Ask,
         start_server: true,
     }
 }
@@ -371,6 +372,7 @@ pub(super) fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
         text: text.into(),
         project_id: None,
         context: None,
+        permission_mode: None,
         retry: false,
         history: Vec::new(),
     }
