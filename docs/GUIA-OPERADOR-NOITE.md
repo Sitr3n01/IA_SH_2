@@ -51,6 +51,11 @@ Tudo aqui só lê, exceto o item 4.
    $env:CARGO_TARGET_DIR = "target/noite"; $env:CARGO_BUILD_JOBS = "3"
    cargo build -p central-mcp; cargo test -p desktop --no-run
    ```
+   Se o último commit só mudou documentos, o `cargo` não tem o que compilar, e o binário continua "velho". Nesse caso, atualize a data de um arquivo do app (o conteúdo não muda, e o git não vê diferença) e compile de novo:
+   ```powershell
+   (Get-Item apps\desktop\src\main.rs).LastWriteTime = Get-Date
+   cargo test -p desktop --no-run
+   ```
 4. **Visão:** os dois `mmproj` foram baixados em 05/12, com o OK do dono. A prévia abaixo tem de dizer "já está no lugar, com o SHA-256 certo" nos dois. Se faltar algum, baixar de novo pede um OK novo do dono:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\baixar-visao.ps1          # prévia: nome, origem, tamanho, SHA-256
