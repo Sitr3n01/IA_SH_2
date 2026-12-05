@@ -866,6 +866,7 @@ impl Live {
             permission_mode: None,
             retry: false,
             history: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 

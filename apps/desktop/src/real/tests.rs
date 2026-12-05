@@ -375,6 +375,7 @@ pub(super) fn request(run: &str, mode: RunMode, text: &str) -> ChatRequest {
         permission_mode: None,
         retry: false,
         history: Vec::new(),
+        attachments: Vec::new(),
     }
 }
 
@@ -581,10 +582,12 @@ async fn chat_streams_and_releases_the_lease() {
         HistoryMessage {
             role: HistoryRole::User,
             content: "oi".into(),
+            attachments: Vec::new(),
         },
         HistoryMessage {
             role: HistoryRole::Assistant,
             content: "olá".into(),
+            attachments: Vec::new(),
         },
     ];
     h.backend.chat_send(req, events.sink()).await.unwrap();

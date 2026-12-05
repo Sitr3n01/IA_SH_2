@@ -9,14 +9,17 @@
  * Contrato (JSON em camelCase, espelhando src/backend.rs):
  *   Settings    { nickname, fullName, sendShortcut: "enter"|"ctrl-enter", reduceMotion, model (chat), agentModel, engine, effort, agentWorkdir, claudeLoadUserConfig, startServer,
  *                 agentPermissionMode: "ask"|"edits"|"plan"|"full" }
- *   ModelInfo   { id, name, description, agentCapable, role: "chat"|"agent"|"both" }
- *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, projectId|null (só na 1ª mensagem),
+ *   ModelInfo   { id, name, description, agentCapable, role: "chat"|"agent"|"both", vision (lê imagens) }
+ *   Attachment  { kind: "image"|"video", name, thumb (data URL), frames: [{ data (data URL), atMs|null }] }  (só no chat)
+ *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, attachments: [Attachment],
+ *                 projectId|null (só na 1ª mensagem),
  *                 context|null (degrau só desta rodada), retry (repete a última mensagem, já guardada),
  *                 permissionMode: "ask"|"edits"|"plan"|"full"|null (só no agente; null usa o das configurações), history }
  *               (o backend monta o histórico pelo banco das conversas e ignora `history`; mande [])
- *   Conversas guardadas (conversas.db; só texto, nunca na memória pessoal):
+ *   Conversas guardadas (conversas.db; texto e anexos, nunca na memória pessoal):
  *   ConversationSummary { id, title, mode: "chat"|"agent", engine|null, model|null, projectId|null, createdAt, updatedAt (ms Unix) }
- *   ConversationDetail  { conversation: ConversationSummary, messages: [{ role: "user"|"assistant", content, createdAt }] }
+ *   ConversationDetail  { conversation: ConversationSummary, messages: [{ role: "user"|"assistant", content, createdAt,
+ *                         attachments: [{ kind, name, thumb, frames (quantos) }] }] }
  *   ChatEvent   { type: "queued", position } | { type: "started" } | { type: "delta", text } | { type: "reasoning", text }
  *             | { type: "usage", promptTokens, completionTokens } | { type: "notice", message }
  *             | { type: "tool", id, title|null, kind|null, status|null: "pending"|"running"|"complete"|"failed", detail|null }
@@ -68,12 +71,12 @@
   const qwen4Mode = (effort) => ({ thinking: "on", effort: { default: effort, selectable: ["low", "high"], experimental: ["xhigh"] },
     sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: sampling(0.7, 0.8, 20, 0.0, 1.5, 1.0), maxTokens: 16384 });
   const demoModels = [
-    { id: "qwen-4-35b", name: "Qwen 4 35B", description: "Modelo local de agente, com contexto longo", agentCapable: true, role: "both",
+    { id: "qwen-4-35b", name: "Qwen 4 35B", description: "Modelo local de agente, com contexto longo", agentCapable: true, role: "both", vision: true,
       profile: { fixed: false, autoCeiling: "512k", reasoningQualified: true, thinkingToggle: true,
         tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072), tier("256k", "256k", 262144),
           tier("512k", "512k", 524288), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
         modes: { chat: qwen4Mode("low"), agent: qwen4Mode("high") } } },
-    { id: "gpt-oss-20b", name: "gpt-oss 20B", description: "Modelo local com raciocínio ajustável", agentCapable: true, role: "both",
+    { id: "gpt-oss-20b", name: "gpt-oss 20B", description: "Modelo local com raciocínio ajustável", agentCapable: true, role: "both", vision: false,
       profile: { fixed: false, autoCeiling: "128k", reasoningQualified: true, thinkingToggle: false,
         tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072)],
         modes: {
@@ -81,7 +84,7 @@
             sampling: sampling(1.0, 1.0, 0, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 8192 },
           agent: { thinking: "on", effort: { default: "medium", selectable: ["low", "medium", "high"], experimental: [] },
             sampling: sampling(1.0, 1.0, 0, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 16384 } } } },
-    { id: "gemma-12b-qat", name: "Gemma 12B QAT", description: "Modelo local de contexto longo", agentCapable: true, role: "both",
+    { id: "gemma-12b-qat", name: "Gemma 12B QAT", description: "Modelo local de contexto longo", agentCapable: true, role: "both", vision: true,
       profile: { fixed: false, autoCeiling: "256k", reasoningQualified: true, thinkingToggle: true,
         tiers: [tier("32k", "32k", 32768), tier("256k", "256k", 262144), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
         modes: {
@@ -375,18 +378,28 @@
   const summaryOf = ({ messages, ...summary }) => ({ ...summary });
   function demoRecord(req, role, content) {
     let conversation = demoConversations.find(c => c.id === req.conversationId);
+    const attachments = role === "user" ? (req.attachments || []).map(a => ({ kind: a.kind, name: a.name, thumb: a.thumb, frames: a.frames.length })) : [];
     if (!conversation) {
       const now = Date.now();
-      conversation = { id: req.conversationId, title: titleFromText(content), mode: req.mode, engine: req.engine || null,
+      // só anexos, sem texto: o título vem do nome do primeiro
+      const title = titleFromText(content.trim() || (attachments[0] && attachments[0].name) || "");
+      conversation = { id: req.conversationId, title, mode: req.mode, engine: req.engine || null,
         model: req.model || null, projectId: req.projectId == null ? null : Number(req.projectId), createdAt: now, updatedAt: now, messages: [] };
       demoConversations.unshift(conversation);
     }
-    conversation.messages.push({ role, content, createdAt: Date.now() });
+    conversation.messages.push({ role, content, createdAt: Date.now(), attachments });
     conversation.updatedAt = Date.now();
     demoConversations.sort((a, b) => b.updatedAt - a.updatedAt);
   }
   async function demoChatSend(req, onEvent) {
     const agent = req.mode === "agent";
+    // as mesmas regras do backend: anexos só no chat e só para um modelo que lê imagens
+    if ((req.attachments || []).length) {
+      const model = demoModels.find(m => m.id === req.model);
+      const problem = agent ? "Fotos e vídeos só vão no modo chat."
+        : !model || !model.vision ? "O " + (model ? model.name : req.model) + " não lê imagens. Escolha um modelo com visão ou tire os anexos." : null;
+      if (problem) { onEvent({ type: "error", message: problem }); return; }
+    }
     if (!req.retry) demoRecord(req, "user", req.text); // a repetida já está guardada
     onEvent({ type: "started" });
     const history = demoConversations.find(c => c.id === req.conversationId);

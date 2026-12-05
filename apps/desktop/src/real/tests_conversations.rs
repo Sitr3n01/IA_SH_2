@@ -158,6 +158,7 @@ async fn chat_history_comes_from_the_database_and_ignores_the_ui() {
     forged.history = vec![HistoryMessage {
         role: HistoryRole::User,
         content: "FORJADA".into(),
+        attachments: Vec::new(),
     }];
     send(&h.backend, forged).await;
     let sent = last_chat_messages(&h);

@@ -18,6 +18,8 @@ use app_core::profiles::{
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, Serialize};
+
+pub use crate::attachments::{Attachment, AttachmentView};
 use serde_json::{Map, Value};
 
 /// Quanto o agente pode fazer sem perguntar: `ask`, `edits`, `plan` ou `full` no JSON (decisão do
@@ -135,6 +137,8 @@ pub struct ModelInfo {
     pub agent_capable: bool,
     /// Papel do modelo no catálogo `modelos.toml`: `chat`, `agent` ou `both`.
     pub role: String,
+    /// O modelo lê imagens: o + do compositor só envia anexos para ele.
+    pub vision: bool,
     /// Degraus de contexto, raciocínio e padrões por modo (o bloco `cia`, já resolvido).
     pub profile: ProfileView,
 }
@@ -547,6 +551,9 @@ pub struct HistoryMessage {
     pub role: HistoryRole,
     /// Texto.
     pub content: String,
+    /// Fotos e vídeos da fala (modo chat).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 /// Uma conversa guardada, sem as mensagens (a barra lateral lista estas). Os tempos são em
@@ -572,7 +579,7 @@ pub struct ConversationSummary {
     pub updated_at: i64,
 }
 
-/// Uma mensagem guardada (só texto).
+/// Uma mensagem guardada.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationMessage {
@@ -582,6 +589,8 @@ pub struct ConversationMessage {
     pub content: String,
     /// Momento da gravação (milissegundos Unix).
     pub created_at: i64,
+    /// Miniaturas das fotos e dos vídeos anexados.
+    pub attachments: Vec<AttachmentView>,
 }
 
 /// Uma conversa guardada com as mensagens em ordem.
@@ -609,8 +618,11 @@ pub struct ChatRequest {
     pub engine: Option<String>,
     /// Esforço de raciocínio.
     pub effort: Effort,
-    /// Texto do usuário.
+    /// Texto do usuário. Pode ficar vazio quando há anexos.
     pub text: String,
+    /// Fotos e vídeos (só no modo chat, e só para um modelo que lê imagens).
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
     /// Projeto em que a conversa nasce. Só vale na primeira mensagem; depois, a conversa muda de
     /// projeto por `conversation_move`. O projeto não entra no prompt: um agente só lê a memória
     /// com a concessão do dono.

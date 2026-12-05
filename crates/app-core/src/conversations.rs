@@ -7,7 +7,9 @@
 //! A API é síncrona. Quem chama a partir do tokio deve usar `spawn_blocking`. O store é
 //! `Send + Sync` (uma conexão atrás de um `Mutex`) e fica atrás de um `Arc`.
 //!
-//! Só texto: eventos de ferramenta, permissões e raciocínio não são guardados.
+//! Guarda o texto e os anexos de imagem das mensagens (a foto, ou os quadros de um vídeo, já
+//! reduzidos pela interface, e uma miniatura). Eventos de ferramenta, permissões e raciocínio não
+//! são guardados.
 //!
 //! Uma conversa pode pertencer a um projeto (`project_id`, o id do projeto no `memoria.db`). Os
 //! dois bancos são separados, então não há chave estrangeira: quem apaga o projeto chama
@@ -26,7 +28,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// Tamanho máximo do id da conversa, em bytes.
 pub const MAX_ID_LEN: usize = 128;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_V1: &str = "
 CREATE TABLE conversations (
@@ -60,6 +62,34 @@ const MIGRATION_V3: &str = "
 CREATE TABLE project_folders (
     project_id INTEGER PRIMARY KEY,
     workdir    TEXT NOT NULL
+);
+";
+
+/// v4 (05/12): os anexos de imagem das mensagens. Apagar a conversa apaga as mensagens, e apagar
+/// a mensagem apaga os anexos e os quadros deles (em cascata).
+const MIGRATION_V4: &str = "
+CREATE TABLE attachments (
+    conversation_id TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    idx             INTEGER NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('image', 'video')),
+    name            TEXT NOT NULL,
+    thumb_mime      TEXT NOT NULL,
+    thumb           BLOB NOT NULL,
+    PRIMARY KEY (conversation_id, seq, idx),
+    FOREIGN KEY (conversation_id, seq) REFERENCES messages (conversation_id, seq) ON DELETE CASCADE
+);
+CREATE TABLE attachment_frames (
+    conversation_id TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    idx             INTEGER NOT NULL,
+    frame           INTEGER NOT NULL,
+    mime            TEXT NOT NULL,
+    data            BLOB NOT NULL,
+    at_ms           INTEGER,
+    PRIMARY KEY (conversation_id, seq, idx, frame),
+    FOREIGN KEY (conversation_id, seq, idx)
+        REFERENCES attachments (conversation_id, seq, idx) ON DELETE CASCADE
 );
 ";
 
@@ -111,6 +141,51 @@ impl MessageRole {
     }
 }
 
+/// Tipo de anexo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentKind {
+    /// Uma foto: um quadro só.
+    Image,
+    /// Um vídeo: os quadros tirados dele, em ordem.
+    Video,
+}
+
+impl AttachmentKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "image" => Ok(Self::Image),
+            "video" => Ok(Self::Video),
+            outro => bail!("Tipo de anexo desconhecido no banco: {outro}."),
+        }
+    }
+}
+
+/// Uma imagem guardada: o tipo (`image/jpeg`) e os bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredImage {
+    pub mime: String,
+    pub data: Vec<u8>,
+    /// Momento do quadro no vídeo, em milissegundos.
+    pub at_ms: Option<i64>,
+}
+
+/// Um anexo de mensagem: o que vai para o modelo (`frames`) e a miniatura da interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageAttachment {
+    pub kind: AttachmentKind,
+    /// Nome do arquivo, sem a pasta.
+    pub name: String,
+    pub thumb: StoredImage,
+    pub frames: Vec<StoredImage>,
+}
+
 /// Dados para criar uma conversa. O id vem de quem chama (a UI).
 #[derive(Clone, Debug)]
 pub struct NewConversation {
@@ -137,13 +212,15 @@ pub struct Conversation {
     pub updated_at: i64,
 }
 
-/// Uma mensagem de texto. `seq` começa em 1 e cresce de um em um dentro da conversa.
+/// Uma mensagem. `seq` começa em 1 e cresce de um em um dentro da conversa.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredMessage {
     pub seq: i64,
     pub role: MessageRole,
     pub content: String,
     pub created_at: i64,
+    /// Os anexos, na ordem em que foram enviados.
+    pub attachments: Vec<MessageAttachment>,
 }
 
 /// Conversa com as mensagens em ordem.
@@ -201,6 +278,73 @@ fn finish(parts: (Conversation, String)) -> Result<Conversation> {
 const CONVERSATION_COLS: &str =
     "id, title, mode, engine, model, created_at, updated_at, project_id";
 
+/// Lê os anexos da conversa e os põe nas mensagens deles.
+fn load_attachments(conn: &Connection, id: &str, messages: &mut [StoredMessage]) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT seq, idx, kind, name, thumb_mime, thumb FROM attachments
+         WHERE conversation_id = ?1 ORDER BY seq, idx",
+    )?;
+    let rows = stmt.query_map([id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, Vec<u8>>(5)?,
+        ))
+    })?;
+    let mut found: Vec<(i64, i64, MessageAttachment)> = Vec::new();
+    for row in rows {
+        let (seq, idx, kind, name, thumb_mime, thumb) = row?;
+        found.push((
+            seq,
+            idx,
+            MessageAttachment {
+                kind: AttachmentKind::parse(&kind)?,
+                name,
+                thumb: StoredImage {
+                    mime: thumb_mime,
+                    data: thumb,
+                    at_ms: None,
+                },
+                frames: Vec::new(),
+            },
+        ));
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT seq, idx, mime, data, at_ms FROM attachment_frames
+         WHERE conversation_id = ?1 ORDER BY seq, idx, frame",
+    )?;
+    let rows = stmt.query_map([id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            StoredImage {
+                mime: r.get(2)?,
+                data: r.get(3)?,
+                at_ms: r.get(4)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (seq, idx, image) = row?;
+        if let Some((_, _, attachment)) = found.iter_mut().find(|(s, i, _)| *s == seq && *i == idx)
+        {
+            attachment.frames.push(image);
+        }
+    }
+    for (seq, _, attachment) in found {
+        if let Some(message) = messages.iter_mut().find(|m| m.seq == seq) {
+            message.attachments.push(attachment);
+        }
+    }
+    Ok(())
+}
+
 impl ConversationStore {
     /// Caminho padrão: `%APPDATA%\IA_SH_2\conversas.db`, ao lado do `settings.toml`.
     pub fn default_path() -> Option<PathBuf> {
@@ -248,6 +392,12 @@ impl ConversationStore {
                 "BEGIN; {MIGRATION_V3} PRAGMA user_version = 3; COMMIT;"
             ))
             .context("Falha ao atualizar o esquema das conversas (pastas dos projetos).")?;
+        }
+        if version < 4 {
+            conn.execute_batch(&format!(
+                "BEGIN; {MIGRATION_V4} PRAGMA user_version = 4; COMMIT;"
+            ))
+            .context("Falha ao atualizar o esquema das conversas (anexos).")?;
         }
         Ok(Self {
             conn: Mutex::new(conn),
@@ -304,6 +454,17 @@ impl ConversationStore {
         role: MessageRole,
         content: &str,
     ) -> Result<StoredMessage> {
+        self.append_message_with(conversation_id, role, content, &[])
+    }
+
+    /// Como [`append_message`](Self::append_message), com anexos, tudo numa transação só.
+    pub fn append_message_with(
+        &self,
+        conversation_id: &str,
+        role: MessageRole,
+        content: &str,
+        attachments: &[MessageAttachment],
+    ) -> Result<StoredMessage> {
         validate_id(conversation_id)?;
         let now = now_ms();
         let mut conn = self.lock();
@@ -329,6 +490,38 @@ impl ConversationStore {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![conversation_id, seq, role.as_str(), content, now],
         )?;
+        for (idx, attachment) in attachments.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO attachments
+                    (conversation_id, seq, idx, kind, name, thumb_mime, thumb)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    conversation_id,
+                    seq,
+                    idx as i64,
+                    attachment.kind.as_str(),
+                    attachment.name,
+                    attachment.thumb.mime,
+                    attachment.thumb.data
+                ],
+            )?;
+            for (frame, image) in attachment.frames.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO attachment_frames
+                        (conversation_id, seq, idx, frame, mime, data, at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        conversation_id,
+                        seq,
+                        idx as i64,
+                        frame as i64,
+                        image.mime,
+                        image.data,
+                        image.at_ms
+                    ],
+                )?;
+            }
+        }
         tx.execute(
             "UPDATE conversations SET updated_at = ?2 WHERE id = ?1",
             params![conversation_id, now],
@@ -339,6 +532,7 @@ impl ConversationStore {
             role,
             content: content.to_owned(),
             created_at: now,
+            attachments: attachments.to_vec(),
         })
     }
 
@@ -382,8 +576,10 @@ impl ConversationStore {
                 role: MessageRole::parse(&role)?,
                 content,
                 created_at,
+                attachments: Vec::new(),
             });
         }
+        load_attachments(&conn, id, &mut messages)?;
         Ok(Some(ConversationWithMessages {
             conversation,
             messages,
@@ -760,6 +956,121 @@ mod tests {
             None
         );
         assert_eq!(store.unlink_project(3).unwrap(), 0);
+    }
+
+    fn photo(name: &str, bytes: &[u8]) -> MessageAttachment {
+        MessageAttachment {
+            kind: AttachmentKind::Image,
+            name: name.into(),
+            thumb: StoredImage {
+                mime: "image/jpeg".into(),
+                data: vec![1, 2],
+                at_ms: None,
+            },
+            frames: vec![StoredImage {
+                mime: "image/jpeg".into(),
+                data: bytes.to_vec(),
+                at_ms: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn attachments_come_back_in_order_with_their_frames() {
+        let (_d, path, store) = open_tmp();
+        store.create(&new_conv("a")).unwrap();
+        let video = MessageAttachment {
+            kind: AttachmentKind::Video,
+            name: "praia.mp4".into(),
+            thumb: StoredImage {
+                mime: "image/jpeg".into(),
+                data: vec![9],
+                at_ms: None,
+            },
+            frames: (0..3)
+                .map(|i| StoredImage {
+                    mime: "image/jpeg".into(),
+                    data: vec![i as u8; 4],
+                    at_ms: Some(i * 1500),
+                })
+                .collect(),
+        };
+        let sent = store
+            .append_message_with(
+                "a",
+                MessageRole::User,
+                "o que tem aqui?",
+                &[photo("gato.png", &[7, 7, 7]), video.clone()],
+            )
+            .unwrap();
+        assert_eq!(sent.attachments.len(), 2);
+        store
+            .append_message("a", MessageRole::Assistant, "um gato e uma praia")
+            .unwrap();
+        drop(store);
+
+        let store = ConversationStore::open(&path).unwrap();
+        let got = store.get("a").unwrap().unwrap();
+        assert_eq!(
+            got.messages[0].attachments[0],
+            photo("gato.png", &[7, 7, 7])
+        );
+        assert_eq!(got.messages[0].attachments[1], video);
+        assert!(got.messages[1].attachments.is_empty());
+    }
+
+    #[test]
+    fn deleting_the_conversation_deletes_its_attachments() {
+        let (_d, path, store) = open_tmp();
+        store.create(&new_conv("a")).unwrap();
+        store.create(&new_conv("b")).unwrap();
+        for id in ["a", "b"] {
+            store
+                .append_message_with(id, MessageRole::User, "", &[photo("x.jpg", &[1])])
+                .unwrap();
+        }
+        assert!(store.delete("a").unwrap());
+        let raw = Connection::open(&path).unwrap();
+        let count = |sql: &str| -> i64 { raw.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM attachments"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM attachment_frames"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM attachments WHERE conversation_id = 'a'"),
+            0
+        );
+    }
+
+    #[test]
+    fn a_v3_database_gains_attachments_and_keeps_its_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversas.db");
+        {
+            let raw = Connection::open(&path).unwrap();
+            raw.execute_batch(&format!(
+                "BEGIN; {MIGRATION_V1} {MIGRATION_V2} {MIGRATION_V3} PRAGMA user_version = 3; COMMIT;
+                 INSERT INTO conversations VALUES ('velha', 'De antes', 'chat', NULL, 'm1', 1, 2, NULL);
+                 INSERT INTO messages VALUES ('velha', 1, 'user', 'oi', 1);"
+            ))
+            .unwrap();
+        }
+        let store = ConversationStore::open(&path).unwrap();
+        let got = store.get("velha").unwrap().unwrap();
+        assert_eq!(got.messages.len(), 1);
+        assert!(got.messages[0].attachments.is_empty());
+        store
+            .append_message_with(
+                "velha",
+                MessageRole::User,
+                "e esta?",
+                &[photo("a.jpg", &[3])],
+            )
+            .unwrap();
+        assert_eq!(
+            store.get("velha").unwrap().unwrap().messages[1]
+                .attachments
+                .len(),
+            1
+        );
     }
 
     #[test]

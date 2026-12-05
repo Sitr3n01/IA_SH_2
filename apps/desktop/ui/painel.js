@@ -125,7 +125,8 @@ show(location.hash.slice(1));
 setTimeout(() => app.classList.add("settled"), 1000);
 function updateForms() {
   document.querySelectorAll(".pg-composer").forEach(form => {
-    form.querySelector('[type="submit"]').disabled = !form.querySelector("textarea").value.trim();
+    const attached = window.Attachments ? Attachments.count(form) : 0;
+    form.querySelector('[type="submit"]').disabled = !form.querySelector("textarea").value.trim() && !attached;
   });
 }
 function setMode(value) {
@@ -139,6 +140,8 @@ function setMode(value) {
   document.querySelector("#model-engine-hint").hidden = value === "Agente";
   // a pasta de trabalho e as permissões só valem para o agente (pasta.js)
   document.querySelectorAll("[data-workspace], [data-permission-chip]").forEach(chip => { chip.hidden = value !== "Agente"; });
+  // fotos e vídeos só vão no chat (anexos.js)
+  document.querySelectorAll("[data-attach]").forEach(button => { button.hidden = value === "Agente"; });
   document.querySelectorAll("[data-mode-option]").forEach(option => {
     const selected = option.dataset.modeOption === value;
     option.setAttribute("aria-checked", String(selected));
@@ -276,11 +279,18 @@ document.querySelectorAll(".pg-composer textarea").forEach(el => {
 });
 document.querySelectorAll(".pg-composer").forEach(form => form.addEventListener("submit", event => {
   event.preventDefault();
-  const input = form.querySelector("textarea"); const text = input.value.trim(); if (!text) return;
+  const input = form.querySelector("textarea"); const text = input.value.trim();
+  const attached = window.Attachments ? Attachments.count(form) : 0;
+  if (!text && !attached) return;
   if (activeRun) { toast("Espere a resposta terminar ou toque em Parar."); return; }
-  const sent = sendFromComposer(text);
+  if (attached) {
+    const reason = Attachments.blocked(form);
+    if (reason) { toast(reason); return; }
+    if (Attachments.busy(form)) { toast("Espere os anexos ficarem prontos."); return; }
+  }
+  const sent = sendFromComposer(text, attached ? Attachments.take(form) : []);
   if (!sent) return;
-  input.value = ""; updateForms();
+  input.value = ""; if (attached) Attachments.clear(form); updateForms();
   requestAnimationFrame(() => { const area = document.querySelector("#scroll-area"); area.scrollTop = area.scrollHeight; });
 }));
 function openSettings(section = "conta") {
@@ -317,6 +327,8 @@ function syncEnvironment() {
   document.querySelectorAll(".model-name").forEach(el => { el.textContent = model; });
   document.querySelectorAll('[popovertarget="model-menu"]').forEach(trigger => trigger.setAttribute("aria-label", "Escolher modelo: " + model));
   document.querySelectorAll("[data-model-option]").forEach(option => option.setAttribute("aria-checked", String(option.dataset.modelOption === model)));
+  // o + dos anexos depende de o modelo ler imagens (anexos.js)
+  document.dispatchEvent(new CustomEvent("ia:model"));
 }
 document.querySelector("#model-select").addEventListener("change", syncEnvironment);
 document.querySelector("#engine-select").addEventListener("change", syncEnvironment);

@@ -208,7 +208,7 @@ As marcas dizem o tamanho: **[P]** pequeno, **[M]** médio, **[G]** grande. "GPU
 Pela regra do design (Ahri definida, só refino), elas entram nas superfícies que já existem: o diagnóstico em Configurações → Modelos e agentes, e os outros dois na linha de avisos e no estado do compositor. **O dono aprova onde cada uma fica.** O progresso da leitura já tem lugar (decisão de 04/12): a linha de estado na resposta.
 
 **Depois do 1.0** (cada um vira card quando o dono pedir; nada de "Em breve" na interface):
-- **Anexos e imagens:** o Qwen 4 lê imagem e vídeo, mas isso pede o `mmproj` (0,9 GB) no servidor e o anexo no app.
+- **Anexos e imagens:** entrou no 1.0 a pedido do dono (05/12). O app já manda fotos e quadros de vídeo no chat (card A27). Falta o servidor: o `mmproj` de cada modelo (o do Qwen 4 tem uns 0,9 GB) e a capacidade `vision` (card S15).
 - **Conversas:** busca, fixar e exportar.
 - **Agente:** "permitir nesta sessão", que faz o motor parar de perguntar; e ferramentas e permissões ao reabrir uma conversa.
 - **Aviso do Windows** quando uma tarefa longa termina (útil com leituras de 1M).

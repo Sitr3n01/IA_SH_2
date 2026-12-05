@@ -1,19 +1,79 @@
 //! Modo chat: histórico lido do banco das conversas, resposta em streaming pelo edge.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use app_core::arbiter::Mode;
-use edge_client::{ChatEvent as Wire, ChatMessage, ChatRequest as WireRequest, EdgeError};
+use edge_client::{
+    ChatEvent as Wire, ChatMessage, ChatRequest as WireRequest, ContentPart, EdgeError,
+};
 use futures::StreamExt;
 use tokio::sync::Notify;
 
 use super::sink::emit;
 use super::{Finish, Inner, RunError};
+use crate::attachments::{self, Attachment};
 use crate::backend::{ChatEvent, ChatRequest, EventSink, HistoryMessage, HistoryRole, RunMode};
 
 /// Estimativa grosseira de tokens (português: cerca de 3 caracteres por token).
 fn estimate_tokens(text: &str) -> u32 {
     (text.chars().count() as u32 / 3).saturating_add(4)
+}
+
+/// Custo estimado de uma fala guardada: o texto e as imagens dos anexos.
+fn history_cost(message: &HistoryMessage) -> u32 {
+    estimate_tokens(&message.content)
+        .saturating_add(attachments::image_tokens(&message.attachments))
+}
+
+/// Custo estimado de uma mensagem já montada.
+fn wire_cost(message: &ChatMessage) -> u32 {
+    message
+        .parts
+        .iter()
+        .map(|part| match part {
+            ContentPart::Text(text) => estimate_tokens(text),
+            ContentPart::Image(_) => attachments::TOKENS_PER_IMAGE,
+        })
+        .fold(estimate_tokens(&message.content), u32::saturating_add)
+}
+
+/// Troca os anexos da fala por uma nota no fim do texto.
+fn into_note(message: &mut HistoryMessage, note: impl FnOnce(&[Attachment]) -> String) {
+    let note = note(&message.attachments);
+    message.content = if message.content.trim().is_empty() {
+        note
+    } else {
+        format!("{}\n\n{note}", message.content)
+    };
+    message.attachments.clear();
+}
+
+/// Para um modelo que não lê imagens: os anexos antigos da conversa viram uma nota no texto.
+fn without_images(history: &[HistoryMessage]) -> Vec<HistoryMessage> {
+    let mut out = history.to_vec();
+    out.iter_mut()
+        .filter(|m| !m.attachments.is_empty())
+        .for_each(|m| into_note(m, attachments::unseen_note));
+    out
+}
+
+/// O pedido leva as imagens mais recentes até o limite do edge; dali para trás, os anexos viram
+/// uma nota. Os anexos da mensagem nova contam primeiro.
+fn cap_images(history: &[HistoryMessage], fresh: &[Attachment]) -> Vec<HistoryMessage> {
+    let mut used = attachments::wire_bytes(fresh);
+    let mut full = false;
+    let mut out = history.to_vec();
+    for message in out.iter_mut().rev().filter(|m| !m.attachments.is_empty()) {
+        let size = attachments::wire_bytes(&message.attachments);
+        if !full && used.saturating_add(size) <= attachments::MAX_REQUEST_IMAGE_BYTES {
+            used += size;
+            continue;
+        }
+        full = true;
+        into_note(message, attachments::left_out_note);
+    }
+    out
 }
 
 /// Saída reservada quando o perfil não diz o máximo.
@@ -27,16 +87,29 @@ pub fn prompt_budget(window: u32, output: u32) -> u32 {
 
 /// Monta as mensagens do pedido: o histórico mais recente que cabe no orçamento (em tokens
 /// estimados, mensagem nova incluída) e, sempre, a mensagem nova. Sem orçamento, tudo.
+/// Sem anexos na mensagem nova; o envio usa [`fit_history_with`].
+#[cfg(test)]
 pub fn fit_history(
     history: &[HistoryMessage],
     text: &str,
     budget_tokens: Option<u32>,
 ) -> Vec<ChatMessage> {
+    fit_history_with(history, text, &[], budget_tokens)
+}
+
+/// Como [`fit_history`], com os anexos da mensagem nova (que vão sempre, como ela).
+pub fn fit_history_with(
+    history: &[HistoryMessage],
+    text: &str,
+    attached: &[Attachment],
+    budget_tokens: Option<u32>,
+) -> Vec<ChatMessage> {
     let mut kept: Vec<&HistoryMessage> = Vec::new();
     if let Some(total) = budget_tokens {
-        let mut budget = total.saturating_sub(estimate_tokens(text));
+        let new_cost = estimate_tokens(text).saturating_add(attachments::image_tokens(attached));
+        let mut budget = total.saturating_sub(new_cost);
         for message in history.iter().rev() {
-            let cost = estimate_tokens(&message.content);
+            let cost = history_cost(message);
             if cost > budget {
                 break;
             }
@@ -60,11 +133,13 @@ pub fn fit_history(
             }
             .into(),
             content: m.content.clone(),
+            parts: attachments::parts(&m.attachments),
         })
         .collect();
     messages.push(ChatMessage {
         role: "user".into(),
         content: text.to_owned(),
+        parts: attachments::parts(attached),
     });
     messages
 }
@@ -74,14 +149,12 @@ pub fn fit_history(
 fn trim_for_overflow(
     prior: &[HistoryMessage],
     text: &str,
+    attached: &[Attachment],
     sent: &[ChatMessage],
     (n_prompt, n_ctx): (u64, u64),
     output: u32,
 ) -> Vec<ChatMessage> {
-    let estimated: u64 = sent
-        .iter()
-        .map(|m| u64::from(estimate_tokens(&m.content)))
-        .sum();
+    let estimated: u64 = sent.iter().map(|m| u64::from(wire_cost(m))).sum();
     let target = n_ctx.saturating_sub(u64::from(output)) as f64 * 0.85;
     let scale = if n_prompt == 0 {
         0.5
@@ -89,7 +162,7 @@ fn trim_for_overflow(
         (target / n_prompt as f64).min(0.95)
     };
     let budget = ((estimated as f64 * scale) as u32).min(estimated.saturating_sub(1) as u32);
-    fit_history(prior, text, Some(budget))
+    fit_history_with(prior, text, attached, Some(budget))
 }
 
 fn overflow_message(n_prompt: u64, n_ctx: u64) -> String {
@@ -125,7 +198,16 @@ pub(super) async fn run(
         .or(profile.max_output)
         .unwrap_or(DEFAULT_OUTPUT);
     let budget = (profile.window_tokens > 0).then(|| prompt_budget(profile.window_tokens, output));
-    let mut messages = fit_history(prior, &req.text, budget);
+    // um modelo sem visão não recebe as imagens antigas da conversa, só uma nota no lugar delas
+    let reads_images = known.as_ref().is_some_and(|m| m.capabilities.vision);
+    let seen: Cow<'_, [HistoryMessage]> = if !reads_images {
+        Cow::Owned(without_images(prior))
+    } else if prior.iter().any(|m| !m.attachments.is_empty()) {
+        Cow::Owned(cap_images(prior, &req.attachments))
+    } else {
+        Cow::Borrowed(prior)
+    };
+    let mut messages = fit_history_with(&seen, &req.text, &req.attachments, budget);
     let base = WireRequest {
         model: req.model.clone(),
         // Modelo sem `cia` (servidor antigo): o esforço global de antes, no corpo. Com `cia`,
@@ -222,7 +304,14 @@ pub(super) async fn run(
         if trimmed {
             return Err(overflow_message(overflow.0, overflow.1).into());
         }
-        let shorter = trim_for_overflow(prior, &req.text, &messages, overflow, output);
+        let shorter = trim_for_overflow(
+            &seen,
+            &req.text,
+            &req.attachments,
+            &messages,
+            overflow,
+            output,
+        );
         if shorter.len() >= messages.len() {
             return Err(overflow_message(overflow.0, overflow.1).into());
         }
@@ -247,6 +336,7 @@ mod tests {
         HistoryMessage {
             role,
             content: content.into(),
+            attachments: Vec::new(),
         }
     }
 
@@ -317,7 +407,8 @@ mod tests {
         let history = long_history(600);
         let sent = fit_history(&history, "agora", None);
         for (n_prompt, n_ctx) in [(700_000, 524_288), (1_200_000, 1_048_576)] {
-            let shorter = trim_for_overflow(&history, "agora", &sent, (n_prompt, n_ctx), 16_384);
+            let shorter =
+                trim_for_overflow(&history, "agora", &[], &sent, (n_prompt, n_ctx), 16_384);
             assert!(shorter.len() < sent.len(), "{n_ctx}");
             assert!(shorter.len() > 1, "{n_ctx}");
             assert_eq!(shorter.last().unwrap().content, "agora");
@@ -348,6 +439,71 @@ mod tests {
     }
 
     #[test]
+    fn images_count_in_the_budget_and_go_before_the_text() {
+        use crate::attachments::tests::photo;
+        let mut old = msg(HistoryRole::User, "olha esta");
+        old.attachments = vec![photo("velha.jpg")];
+        let history = vec![old, msg(HistoryRole::Assistant, "um gato")];
+        let all = fit_history_with(&history, "e esta?", &[photo("nova.jpg")], None);
+        assert_eq!(all[0].parts.len(), 2, "legenda e imagem");
+        assert_eq!(
+            all[2].parts[0],
+            ContentPart::Text("Imagem \"nova.jpg\":".into())
+        );
+        // a imagem antiga custa 800 tokens estimados: com pouco orçamento, a fala dela sai
+        let tight = fit_history_with(&history, "e esta?", &[photo("nova.jpg")], Some(900));
+        assert_eq!(tight.len(), 1);
+        assert_eq!(
+            tight[0].parts.len(),
+            2,
+            "a mensagem nova vai sempre, com o anexo"
+        );
+
+        // um modelo sem visão recebe só a nota no lugar da imagem antiga
+        let blind = without_images(&history);
+        assert!(blind[0].attachments.is_empty());
+        assert_eq!(
+            blind[0].content,
+            "olha esta\n\n[Anexos que este modelo não vê: velha.jpg]"
+        );
+    }
+
+    #[test]
+    fn old_images_past_the_edge_limit_become_a_note() {
+        use crate::attachments::tests::photo;
+        use crate::attachments::{Frame, MAX_REQUEST_IMAGE_BYTES};
+        // cada foto antiga ocupa 40 % do limite: cabem as duas mais recentes
+        let big = |name: &str| {
+            let mut p = photo(name);
+            p.frames = vec![Frame {
+                data: "x".repeat(MAX_REQUEST_IMAGE_BYTES * 2 / 5),
+                at_ms: None,
+            }];
+            p
+        };
+        let history: Vec<_> = ["a.jpg", "b.jpg", "c.jpg"]
+            .iter()
+            .flat_map(|name| {
+                let mut asked = msg(HistoryRole::User, "olha");
+                asked.attachments = vec![big(name)];
+                [asked, msg(HistoryRole::Assistant, "visto")]
+            })
+            .collect();
+        let capped = cap_images(&history, &[]);
+        assert_eq!(
+            capped[0].content,
+            "olha\n\n[Anexos antigos que ficaram fora deste pedido: a.jpg]"
+        );
+        assert!(capped[0].attachments.is_empty());
+        assert_eq!(capped[2].attachments.len(), 1);
+        assert_eq!(capped[4].attachments.len(), 1);
+        // com uma foto nova grande, só a mais recente das antigas cabe
+        let capped = cap_images(&history, &[big("nova.jpg")]);
+        assert!(capped[2].attachments.is_empty());
+        assert_eq!(capped[4].attachments.len(), 1);
+    }
+
+    #[test]
     fn the_new_message_always_goes() {
         let out = fit_history(&[], &"y".repeat(100_000), Some(100));
         assert_eq!(out.len(), 1);
@@ -370,7 +526,7 @@ mod tests {
             })
             .collect();
         let sent = fit_history(&history, "agora", None);
-        let shorter = trim_for_overflow(&history, "agora", &sent, (9000, 6000), 1024);
+        let shorter = trim_for_overflow(&history, "agora", &[], &sent, (9000, 6000), 1024);
         assert!(
             shorter.len() < sent.len(),
             "{} >= {}",
@@ -382,7 +538,7 @@ mod tests {
         // sem nada para cortar, o resultado não encolhe e quem chama desiste
         let only = fit_history(&[], "agora", None);
         assert_eq!(
-            trim_for_overflow(&[], "agora", &only, (9000, 6000), 1024).len(),
+            trim_for_overflow(&[], "agora", &[], &only, (9000, 6000), 1024).len(),
             1
         );
     }

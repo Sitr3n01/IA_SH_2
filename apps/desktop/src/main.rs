@@ -5,6 +5,7 @@
 //! abre com o `DemoBackend` (dados de mentira, sem rede e sem gravar nada).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attachments;
 mod backend;
 mod commands;
 mod demo;

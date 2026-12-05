@@ -1537,6 +1537,7 @@ mod tests {
         HistoryMessage {
             role,
             content: content.into(),
+            attachments: Vec::new(),
         }
     }
 

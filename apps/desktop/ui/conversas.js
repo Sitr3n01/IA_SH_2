@@ -4,7 +4,8 @@
  * fica com as que não têm projeto. Aqui também se abre uma conversa, se renomeia, se move para um
  * projeto, se apaga e se envia a mensagem que cria uma conversa nova. A página dos projetos fica nas
  * configurações (projetos.js), que escuta o evento "ia:conversations" para atualizar a lista dela.
- * O histórico mora no backend (conversas.db, só texto). Aqui só se lista, se abre e se mostra.
+ * O histórico mora no backend (conversas.db, com o texto e os anexos). Aqui só se lista, se abre e se
+ * mostra; as miniaturas dos anexos vêm de anexos.js.
  * Todo texto entra no DOM por textContent (a CSP não deixa HTML montado por texto, atributo
  * style nem handler inline).
  * Carregado depois de painel.js e ligacao.js, que oferecem routes, mountThread(), toast(), icon()...
@@ -59,10 +60,12 @@
   }
 
   /* ---- Mensagens ---- */
-  function messageNode(role, text) {
+  function messageNode(role, text, attachments = []) {
     const user = role === "user";
     const article = h("article", { class: user ? "pg-msg pg-msg--user" : "pg-msg", "aria-label": user ? "Sua mensagem" : "Resposta do assistente" },
-      h("p", { text }));
+      user && attachments.length ? Attachments.strip(attachments) : null,
+      // só anexos, sem texto: o balão fica só com as miniaturas
+      user && attachments.length && !text ? null : h("p", { text }));
     if (!user) {
       article.append(h("div", { class: "message-actions" },
         h("button", { type: "button", class: "pg-icon-btn", "data-copy": true, "aria-label": "Copiar resposta" }, icon("#i-copy"))));
@@ -75,7 +78,7 @@
     info.loading = true;
     Api.conversationGet(info.conversationId).then(detail => {
       info.loading = false; info.loaded = true;
-      const nodes = detail.messages.map(message => messageNode(message.role, message.content));
+      const nodes = detail.messages.map(message => messageNode(message.role, message.content, message.attachments || []));
       if (mountedRoute === route) placeNodes(info.view, nodes); else threadCache.set(route, nodes);
       if (activeRoute === route) requestAnimationFrame(() => { const area = document.querySelector("#scroll-area"); area.scrollTop = area.scrollHeight; });
     }).catch(error => {
@@ -88,7 +91,7 @@
   conversationLoader = load;
 
   /** Envio dos compositores: no início cria uma conversa nova; numa conversa, continua a dela. */
-  window.sendFromComposer = function sendFromComposer(text) {
+  window.sendFromComposer = function sendFromComposer(text, attachments = []) {
     let route = activeRoute;
     let projectId = null;
     if (route === "inicio") {
@@ -96,7 +99,7 @@
       // aberto por "Nova conversa" num projeto: a conversa nasce nele
       const project = window.ProjectHome && window.ProjectHome.current();
       projectId = project ? project.id : null;
-      const summary = { id: Api.newConversationId(), title: titleFromText(text), mode: mode === "Agente" ? "agent" : "chat",
+      const summary = { id: Api.newConversationId(), title: titleFromText(text || (attachments[0] && attachments[0].name) || ""), mode: mode === "Agente" ? "agent" : "chat",
         engine: null, model: null, projectId, createdAt: now, updatedAt: now, pending: true };
       route = register(summary, { loaded: true });
       threadCache.set(route, []);
@@ -107,16 +110,18 @@
       toast("Espere a conversa terminar de carregar."); return false;
     }
     const info = routes[route];
-    const user = messageNode("user", text);
+    const user = messageNode("user", text, attachments);
     const reply = messageNode("assistant", "");
     if (mountedRoute === route) placeNodes(info.view, [user, reply]);
     else threadCache.set(route, [...(threadCache.get(route) || []), user, reply]);
     navigate(route);
-    startRun({ mode: info.mode, route, conversationId: info.conversationId, text, target: reply.querySelector("p"), projectId });
+    startRun({ mode: info.mode, route, conversationId: info.conversationId, text, target: reply.querySelector("p"), projectId, attachments });
     return true;
   };
 
-  /* ---- Barra lateral: projetos (com as conversas deles) e Recentes (as sem projeto) ---- */
+  /* ---- Barra lateral: projetos (com as conversas deles) e Recentes (as sem projeto) ----
+   * Sem + no projeto (decisão do dono, 05/12): a conversa nasce nele pelo botão da pasta no modo
+   * agente, por "Nova conversa" na página dele ou movida pelo menu dela. */
   function render() {
     const known = new Set(projects().map(p => p.id));
     const loose = conversations.filter(c => c.projectId == null || !known.has(c.projectId));
@@ -145,11 +150,9 @@
       saveExpanded(); render();
       projectList.querySelector(`[data-project="${project.id}"] .prj-toggle`).focus();
     });
-    const add = h("button", { type: "button", class: "pg-icon-btn prj-add", "aria-label": "Nova conversa em " + project.name, title: "Nova conversa neste projeto" }, icon("#i-plus"));
-    add.addEventListener("click", () => window.ProjectHome && window.ProjectHome.start(project));
     const list = h("div", { class: "nav-list nav-sublist", id: listId, role: "group", "aria-label": "Conversas de " + project.name, hidden: !open },
       items.length ? items.map(row) : h("p", { class: "nav-empty", text: "Nenhuma conversa ainda." }));
-    return h("div", { class: "prj-group", "data-project": project.id }, h("div", { class: "prj-row" }, toggle, add), list);
+    return h("div", { class: "prj-group", "data-project": project.id }, h("div", { class: "prj-row" }, toggle), list);
   }
   /** A conversa aberta fica à vista: o projeto dela abre na barra lateral. */
   function revealActive() {

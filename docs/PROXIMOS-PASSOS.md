@@ -14,7 +14,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Tudo local antes** (decisão do dono): sem push e sem PR no servidor por enquanto.
   - **Fase 1, no mesmo dia:**
     - **Servidor novo:** commit local `fc23428` no `feat/roster-qwen4-20261204`, com o roster novo, o runtime b12973, o esforço do Qwen 4 no topo e a recusa por VRAM livre medida em vez do transbordo.
-    - **Deploy:** `C:\IA\Deploy-Canary-20261204.ps1`, com a prévia aprovada. **O dono aplica**, num PowerShell elevado, com `-Apply`.
+    - **Deploy:** `C:\IA\Deploy-Canary-20261204.ps1`, com a prévia aprovada. **Aplicado pelo dono em 04/12 (00:58):** o `release.canary.json` mostra `v2-canary-20261204.1`, `fc23428`, `installed`.
     - O detalhe está no plano (seção 6).
 - **Decisões do dono (03 e 04/12):**
   - **Ficam:** os Gemma 12B (QAT público, Uncensored e Coding-Monkey) e o gpt-oss-20b.
@@ -570,7 +570,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
     - comandos `project_workdir_get` e `project_workdir_set`;
     - o agente usa a pasta do projeto da conversa antes da das configurações. A pasta entra na chave da sessão, então mover a conversa reabre o agente na pasta nova.
   - **Projetos e botão da pasta** (decisões do dono, 04/12, aprovadas numa prévia):
-    - na barra lateral, cada projeto abre as conversas dele, com um +;
+    - na barra lateral, cada projeto abre as conversas dele, com um + (que saiu em 05/12, a pedido do dono);
     - a página do projeto foi para Configurações → Projetos, e um projeto é uma pasta: "Novo projeto" abre o seletor do Windows (`workdir_pick` com título);
     - no modo agente, um botão ao lado do seletor de modo escolhe o projeto (`ui/pasta.js`).
   - **"Não cabe agora" (A25, 3.2-5 e 7c):**
@@ -622,6 +622,31 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Conferir no Windows real** (ação do dono): o seletor de pastas, a chave `Run`, a bandeja antiga desabilitada e o servidor subindo junto.
   - **Versão 1.0.0** (sai do rc depois da fase 3) e a **conferência no app Tauri real**.
 - **Autorização:** não, para o código. O download do `tauri-cli` e o teste no app real pedem o OK do dono. Abrir o app real agora sobe o servidor (opção padrão), por isso um agente não o abre.
+
+## A27. Fotos e vídeos no chat
+- **Estado:** feito no app em 05/12 (decisão do dono), contra o `mock-llm` e na prévia. **Falta o servidor** (card S15 do backlog do servidor): hoje nenhum modelo do roster tem o projetor de visão carregado, então o + fica apagado com os modelos reais.
+- **Feito:**
+  - **Interface (`ui/anexos.js`):**
+    - o + à esquerda do texto, nos dois compositores, só no modo chat;
+    - com um modelo sem visão, o + fica apagado e diz o motivo;
+    - a foto é reduzida a 1536 px (JPEG) e o vídeo vira até 8 quadros de 768 px, tirados em intervalos iguais;
+    - a fileira de miniaturas fica acima do texto, e colar uma imagem também anexa;
+    - no balão, as miniaturas ficam acima do texto.
+  - **Backend (`src/attachments.rs`):**
+    - `ChatRequest.attachments`;
+    - a conferência (só data URL de JPEG, PNG ou WebP; até 6 anexos, 16 quadros e 8 MB por mensagem);
+    - só no chat, e só para um modelo com `capabilities.vision` em `/v1/models`;
+    - nada é gravado se a conferência falha.
+  - **Pedido ao edge:** as partes do formato OpenAI (`image_url` com data URL), com uma legenda por anexo ("Vídeo "praia.mp4": 8 quadros em ordem, de 0:02 a 0:40."). O histórico reenvia as imagens.
+    - Um modelo sem visão recebe uma nota no lugar das imagens antigas.
+    - Acima de 11 MiB de imagens no pedido (o edge aceita 16 MiB), as mais antigas viram nota.
+    - Cada imagem conta 800 tokens no corte do histórico.
+  - **Banco:** `conversas.db` esquema 4, com as tabelas `attachments` e `attachment_frames`, apagadas em cascata com a conversa.
+  - **Contrato:** `ModelInfo.vision` e `ConversationMessage.attachments` (miniaturas).
+  - **Testes:** 4 em `tests_attachments.rs`, 4 em `attachments.rs`, 2 em `chat.rs`, 3 no `app-core` e 1 no `edge-client`.
+- **Ficou:**
+  - o servidor (S15) e o teste com a GPU: um passo `chat-imagem` no teste ao vivo quando houver um modelo com visão;
+  - o agente não recebe anexos (cada motor tem o seu jeito de mandar imagem pelo ACP).
 
 ## Decisões que esperam o dono
 1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.

@@ -315,3 +315,29 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
 
 /* As permissões do agente, à direita da pasta: no controle total, o seletor fica em destaque */
 .permission-trigger[data-mode="full"] { color: var(--ink); }
+
+/* Fotos e vídeos do chat (decisão do dono, 05/12): o + à esquerda do texto, do tamanho do enviar e sem
+   fundo; os anexos numa fileira de miniaturas acima do texto, dentro do mesmo vidro. Só as imagens têm cor. */
+.attach-add { flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; margin: 0; padding: 0; border: 0; border-radius: 50%; color: var(--ink-muted); background: transparent; cursor: pointer; }
+.attach-add .pg-icon { width: 20px; height: 20px; }
+.attach-add:hover { color: var(--ink); background: var(--canvas-raised); }
+.attach-add[aria-disabled="true"] { opacity: .42; cursor: default; }
+.attach-add[aria-disabled="true"]:hover { color: var(--ink-muted); background: transparent; }
+.attach-add[hidden] { display: none; }
+.attach-tray { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 2px 8px; }
+.attach-tray[hidden] { display: none; }
+.attach-item, .msg-attachment { position: relative; flex: none; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas-raised); }
+.attach-item { width: 64px; height: 64px; }
+.attach-item img, .msg-attachment img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.attach-item[data-state="loading"] { animation: ahri-thinking 1.3s ease-in-out infinite; }
+.attach-item__badge { position: absolute; left: 5px; bottom: 5px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; color: #fff; background: rgba(0,0,0,.55); pointer-events: none; }
+.attach-item__badge .pg-icon { width: 11px; height: 11px; fill: currentColor; }
+.attach-item__remove { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; color: #fff; background: rgba(0,0,0,.6); opacity: 0; cursor: pointer; }
+.attach-item__remove .pg-icon { width: 12px; height: 12px; }
+.attach-item:hover .attach-item__remove, .attach-item__remove:focus-visible { opacity: 1; }
+@media (hover: none) { .attach-item__remove { opacity: 1; } }
+/* no balão da mensagem: miniaturas maiores, acima do texto */
+.msg-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.msg-attachments + p { margin-top: 8px; }
+.msg-attachment { width: 132px; height: 132px; }
+@media (max-width: 760px) { .msg-attachment { width: 96px; height: 96px; } }

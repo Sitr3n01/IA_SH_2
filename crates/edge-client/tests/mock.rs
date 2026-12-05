@@ -25,10 +25,7 @@ fn client(s: &MockServer) -> EdgeClient {
 fn request() -> ChatRequest {
     ChatRequest {
         model: "mock-agent".into(),
-        messages: vec![ChatMessage {
-            role: "user".into(),
-            content: "oi".into(),
-        }],
+        messages: vec![ChatMessage::text("user", "oi")],
         ..Default::default()
     }
 }

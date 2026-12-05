@@ -91,13 +91,76 @@ pub struct ModelCapabilities {
     pub reasoning: bool,
     pub streaming: bool,
     pub structured_output: bool,
+    /// O modelo lê imagens (o servidor carrega o projetor de visão dele).
+    pub vision: bool,
 }
 
 /// Uma mensagem da conversa (`role`: `system`, `user` ou `assistant`).
-#[derive(Clone, Debug, Serialize, PartialEq)]
+///
+/// Sem `parts`, o corpo leva `content` como texto. Com `parts`, `content` vira a lista do
+/// formato OpenAI: as partes na ordem, e o texto por último.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    /// Partes que vão antes do texto (imagens e as legendas delas).
+    pub parts: Vec<ContentPart>,
+}
+
+impl ChatMessage {
+    /// Mensagem só de texto.
+    pub fn text(role: &str, content: impl Into<String>) -> Self {
+        Self {
+            role: role.to_owned(),
+            content: content.into(),
+            parts: Vec::new(),
+        }
+    }
+}
+
+/// Uma parte de mensagem com imagem.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentPart {
+    /// Texto (por exemplo, a legenda dos quadros de um vídeo).
+    Text(String),
+    /// Imagem como data URL (`data:image/jpeg;base64,...`).
+    Image(String),
+}
+
+impl Serialize for ContentPart {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Text(text) => serde_json::json!({ "type": "text", "text": text }),
+            Self::Image(url) => {
+                serde_json::json!({ "type": "image_url", "image_url": { "url": url } })
+            }
+        }
+        .serialize(serializer)
+    }
+}
+
+impl Serialize for ChatMessage {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut out = serializer.serialize_struct("ChatMessage", 2)?;
+        out.serialize_field("role", &self.role)?;
+        if self.parts.is_empty() {
+            out.serialize_field("content", &self.content)?;
+        } else {
+            let mut parts = self.parts.clone();
+            if !self.content.is_empty() {
+                parts.push(ContentPart::Text(self.content.clone()));
+            }
+            out.serialize_field("content", &parts)?;
+        }
+        out.end()
+    }
 }
 
 /// Pedido de chat.
@@ -539,6 +602,49 @@ mod tests {
         assert_eq!(m.display_name.as_deref(), Some("Qwen 3.8"));
         assert_eq!(m.context_length, Some(65536));
         assert!(m.capabilities.function_calling && !m.capabilities.reasoning);
+        assert!(
+            !m.capabilities.vision,
+            "sem o campo, o modelo não lê imagens"
+        );
         assert_eq!(m.cia, None);
+    }
+
+    #[test]
+    fn uma_mensagem_com_imagens_vira_a_lista_de_partes_com_o_texto_por_ultimo() {
+        let plain = serde_json::to_value(ChatMessage::text("user", "oi")).unwrap();
+        assert_eq!(
+            plain,
+            serde_json::json!({ "role": "user", "content": "oi" })
+        );
+
+        let mut message = ChatMessage::text("user", "o que tem aqui?");
+        message.parts = vec![
+            ContentPart::Text("Vídeo praia.mp4: 2 quadros.".into()),
+            ContentPart::Image("data:image/jpeg;base64,AAAA".into()),
+        ];
+        assert_eq!(
+            serde_json::to_value(&message).unwrap(),
+            serde_json::json!({ "role": "user", "content": [
+                { "type": "text", "text": "Vídeo praia.mp4: 2 quadros." },
+                { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,AAAA" } },
+                { "type": "text", "text": "o que tem aqui?" }
+            ] })
+        );
+        // só a imagem, sem texto: nenhuma parte de texto vazia
+        message.content.clear();
+        message.parts.remove(0);
+        assert_eq!(
+            serde_json::to_value(&message).unwrap()["content"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let m: ModelInfo = serde_json::from_value(serde_json::json!({
+            "id": "qwen4", "capabilities": { "vision": true }
+        }))
+        .unwrap();
+        assert!(m.capabilities.vision);
     }
 }

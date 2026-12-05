@@ -150,9 +150,10 @@ document.querySelectorAll(".pg-composer__stop").forEach(button => button.addEven
 /* O histórico das conversas fica no backend (conversas.db): a interface só manda a mensagem nova. */
 /* projectId: o projeto em que a conversa nasce (só na primeira mensagem). */
 /* context e retry: o "Tentar com 512k" de uma recusa (só nesta rodada, sem gravar a mensagem de novo). */
-function startRun({ mode, route, conversationId, text, target, projectId = null, context = null, retry = false }) {
+/* attachments: fotos e vídeos do chat (anexos.js), já reduzidos; a repetição os manda de novo. */
+function startRun({ mode, route, conversationId, text, target, projectId = null, context = null, retry = false, attachments = [] }) {
   const model = selectedModel();
-  const run = { id: Api.newRunId(), target, fresh: true, mode, route, conversationId, text, answer: "", reasoning: null };
+  const run = { id: Api.newRunId(), target, fresh: true, mode, route, conversationId, text, attachments, answer: "", reasoning: null };
   if (!model) {
     target.textContent = "Nenhum modelo disponível. Verifique se o servidor local está rodando.";
     failure(target.textContent); refreshConversations(); return;
@@ -164,7 +165,7 @@ function startRun({ mode, route, conversationId, text, target, projectId = null,
     hidePermission();
   }
   const req = {
-    runId: run.id, mode, conversationId, text, effort, model: model.id, projectId, context, retry,
+    runId: run.id, mode, conversationId, text, attachments, effort, model: model.id, projectId, context, retry,
     permissionMode: mode === "agent" ? agentPermissionMode : null,
     engine: mode === "agent" ? (engineIds[document.querySelector("#engine-select").value] || "opencode") : null,
     history: []
@@ -233,7 +234,7 @@ function showRefusal(run, event) {
       text.remove(); actions.remove(); message.classList.remove("pg-msg--refusal");
       run.target.classList.remove("refusal__title"); run.target.textContent = "";
       startRun({ mode: run.mode, route: run.route, conversationId: run.conversationId, text: run.text, target: run.target,
-        context: event.refusal.fits, retry: true });
+        context: event.refusal.fits, retry: true, attachments: run.attachments });
     });
     actions.append(retry);
   }

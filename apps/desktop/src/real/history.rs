@@ -3,16 +3,19 @@
 //! **Segurança:** o histórico fica só no `conversas.db`. A ponte MCP (`central-mcp`) só alcança o
 //! `memoria.db` e nunca o histórico.
 //!
-//! Só texto vai para o banco. Raciocínio, eventos de ferramenta e permissões ficam de fora.
+//! O texto e os anexos do chat (fotos e quadros de vídeo) vão para o banco. Raciocínio, eventos de
+//! ferramenta e permissões ficam de fora.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use app_core::conversations::{
-    Conversation, ConversationMode, ConversationStore, MessageRole, NewConversation, StoredMessage,
+    Conversation, ConversationMode, ConversationStore, MessageAttachment, MessageRole,
+    NewConversation, StoredMessage,
 };
 
 use super::{Inner, lock};
+use crate::attachments;
 use crate::backend::{
     ChatEvent, ChatRequest, ConversationDetail, ConversationMessage, ConversationSummary,
     EventSink, HistoryMessage, HistoryRole, RunMode, checked_title, conversation_limit,
@@ -82,6 +85,7 @@ pub(super) fn answered_turns(messages: &[StoredMessage]) -> Vec<HistoryMessage> 
                     turns.push(HistoryMessage {
                         role: role(m.role),
                         content: m.content.clone(),
+                        attachments: m.attachments.iter().map(attachments::from_stored).collect(),
                     });
                 }
                 i += 2;
@@ -126,10 +130,12 @@ impl Inner {
     }
 
     /// Começa uma rodada: cria a conversa se ela é nova, lê o que veio antes (só as falas que
-    /// tiveram resposta) e grava a fala do usuário. Sem o banco aberto, segue sem guardar nada.
+    /// tiveram resposta) e grava a fala do usuário, com os anexos já conferidos. Sem o banco
+    /// aberto, segue sem guardar nada.
     pub(super) async fn begin_turn(
         &self,
         req: &ChatRequest,
+        attached: Vec<MessageAttachment>,
     ) -> Result<Vec<HistoryMessage>, String> {
         if self.conversations.is_none() {
             return Ok(Vec::new());
@@ -150,6 +156,11 @@ impl Inner {
             req.text.clone(),
             req.retry,
         );
+        // só anexos, sem texto: o título vem do nome do primeiro
+        let title = match attached.first() {
+            Some(first) if text.trim().is_empty() => title_from_text(&first.name),
+            _ => title_from_text(&text),
+        };
         lock(&self.deleted).remove(&id);
         self.with_conversations(move |store| {
             let mut repeated = false;
@@ -174,7 +185,7 @@ impl Inner {
                     store
                         .create(&NewConversation {
                             id: id.clone(),
-                            title: title_from_text(&text),
+                            title,
                             mode: mode_to_core(mode),
                             engine,
                             model,
@@ -186,7 +197,7 @@ impl Inner {
             };
             if !repeated {
                 store
-                    .append_message(&id, MessageRole::User, &text)
+                    .append_message_with(&id, MessageRole::User, &text, &attached)
                     .map_err(db_error)?;
             }
             Ok(prior)
@@ -347,6 +358,7 @@ impl Inner {
                     .into_iter()
                     .map(|m| ConversationMessage {
                         role: role(m.role),
+                        attachments: m.attachments.iter().map(attachments::view_stored).collect(),
                         content: m.content,
                         created_at: m.created_at,
                     })

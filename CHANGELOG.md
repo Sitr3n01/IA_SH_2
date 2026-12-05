@@ -25,6 +25,7 @@ Ainda falta a conferência no app Tauri real (feita pelo dono).
 - **Menos texto:** saem as descrições repetidas (modelos no menu, rodapés, cabeçalho do agente, linhas de Conta).
 - **Catálogo de modelos do Codex** na casa isolada: some o aviso "Model metadata … not found".
 - **Instalador NSIS por usuário:** `scripts/instalador.ps1 -BaixarNsis` gera `IA_SH_2_1.0.0-rc.1_x64-setup.exe` (cerca de 6,6 MiB).
+- **Fotos e vídeos no chat (05/12):** o + do compositor anexa fotos e vídeos, e colar uma imagem também anexa. A foto é reduzida, e o vídeo vira até 8 quadros. Os anexos vão só para um modelo que o servidor diz que lê imagens, ficam guardados na conversa e aparecem como miniaturas no balão. Os projetos na barra lateral não têm mais o +.
 
 ### Correções
 - O erro do Codex deixa de aparecer como resposta: vira erro e não é gravado.

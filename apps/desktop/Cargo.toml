@@ -12,6 +12,8 @@ build = "build.rs"
 anyhow = { workspace = true }
 app-core = { path = "../../crates/app-core" }
 async-trait = "0.1"
+# Os anexos do chat chegam e saem como data URL (src/attachments.rs).
+base64 = "0.22"
 edge-client = { path = "../../crates/edge-client" }
 engines = { path = "../../crates/engines" }
 futures = { workspace = true }

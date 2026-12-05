@@ -304,11 +304,13 @@ fn demo_conversations() -> Vec<DemoConversation> {
                     role: HistoryRole::User,
                     content: question.into(),
                     created_at: at,
+                    attachments: Vec::new(),
                 },
                 ConversationMessage {
                     role: HistoryRole::Assistant,
                     content: answer.into(),
                     created_at: at,
+                    attachments: Vec::new(),
                 },
             ],
         }
@@ -409,6 +411,19 @@ impl DemoBackend {
 
     /// Guarda a fala do usuário (criando a conversa, se é nova) ou a resposta.
     fn record(&self, req: &ChatRequest, role: HistoryRole, content: &str) -> Result<(), String> {
+        let attachments = if role == HistoryRole::User {
+            req.attachments
+                .iter()
+                .map(crate::attachments::view)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // só anexos, sem texto: o título vem do nome do primeiro
+        let title = match attachments.first() {
+            Some(first) if content.trim().is_empty() => title_from_text(&first.name),
+            _ => title_from_text(content),
+        };
         let mut all = self.conversations()?;
         let now = now_ms();
         let at = match all.iter().position(|c| c.summary.id == req.conversation_id) {
@@ -419,7 +434,7 @@ impl DemoBackend {
                     DemoConversation {
                         summary: ConversationSummary {
                             id: req.conversation_id.clone(),
-                            title: title_from_text(content),
+                            title,
                             mode: req.mode,
                             engine: req.engine.clone(),
                             model: Some(req.model.clone()),
@@ -439,6 +454,7 @@ impl DemoBackend {
             role,
             content: content.to_owned(),
             created_at: now,
+            attachments,
         });
         all.insert(0, conversation);
         Ok(())
@@ -510,6 +526,7 @@ impl Backend for DemoBackend {
                 description: "Modelo local".into(),
                 agent_capable: true,
                 role: "both".into(),
+                vision: true,
                 profile: ProfileView::new(&demo_qwen_profile(), true, true),
             },
             ModelInfo {
@@ -518,6 +535,7 @@ impl Backend for DemoBackend {
                 description: "Modelo local".into(),
                 agent_capable: false,
                 role: "chat".into(),
+                vision: false,
                 profile: ProfileView::new(&demo_fixed_profile(), true, false),
             },
         ])
@@ -525,6 +543,26 @@ impl Backend for DemoBackend {
 
     async fn chat_send(&self, req: ChatRequest, sink: EventSink) -> Result<(), String> {
         let agent = req.mode == RunMode::Agent;
+        // as mesmas regras do backend real: anexos só no chat e só para um modelo com visão
+        if !req.attachments.is_empty() {
+            let problem = if agent {
+                Some("Fotos e vídeos só vão no modo chat.".to_owned())
+            } else if req.model != "qwen-4-35b" {
+                Some(
+                    "O gpt-oss 20B não lê imagens. Escolha um modelo com visão ou tire os anexos."
+                        .to_owned(),
+                )
+            } else {
+                crate::attachments::check(&req.attachments).err()
+            };
+            if let Some(message) = problem {
+                return sink(ChatEvent::Error {
+                    message,
+                    retract: false,
+                    refusal: None,
+                });
+            }
+        }
         self.record(&req, HistoryRole::User, &req.text)?;
         sink(ChatEvent::Started)?;
         if !agent {
@@ -1026,6 +1064,7 @@ mod tests {
             permission_mode: None,
             retry: false,
             history: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 

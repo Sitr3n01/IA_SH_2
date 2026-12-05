@@ -27,6 +27,8 @@ mod status;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_attachments;
+#[cfg(test)]
 mod tests_conversations;
 #[cfg(test)]
 mod tests_live;
@@ -295,6 +297,31 @@ impl Inner {
 
     pub(crate) fn model_info(&self, id: &str) -> Option<edge_client::ModelInfo> {
         lock(&self.models).iter().find(|m| m.id == id).cloned()
+    }
+
+    /// Confere os anexos de uma mensagem: só no chat, só para um modelo que o servidor diz que
+    /// lê imagens, e só imagens dentro dos limites.
+    fn accept_attachments(
+        &self,
+        req: &ChatRequest,
+    ) -> Result<Vec<app_core::conversations::MessageAttachment>, String> {
+        if req.attachments.is_empty() {
+            return Ok(Vec::new());
+        }
+        if req.mode == RunMode::Agent {
+            return Err("Fotos e vídeos só vão no modo chat.".into());
+        }
+        let known = self.model_info(&req.model);
+        if !known.as_ref().is_some_and(|m| m.capabilities.vision) {
+            let name = known
+                .and_then(|m| m.display_name)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| req.model.clone());
+            return Err(format!(
+                "O {name} não lê imagens. Escolha um modelo com visão ou tire os anexos."
+            ));
+        }
+        crate::attachments::check(&req.attachments)
     }
 
     /// Olha o servidor (com cache curto para a consulta periódica da interface).
@@ -715,6 +742,7 @@ impl Backend for RealBackend {
                     description: describe_model(m),
                     agent_capable: role.allows_agent(),
                     role: role.to_string(),
+                    vision: m.capabilities.vision,
                     profile,
                 }
             })
@@ -725,7 +753,7 @@ impl Backend for RealBackend {
 
     async fn chat_send(&self, req: ChatRequest, sink: EventSink) -> Result<(), String> {
         let inner = &self.inner;
-        if req.text.trim().is_empty() {
+        if req.text.trim().is_empty() && req.attachments.is_empty() {
             return emit(
                 &sink,
                 ChatEvent::Error {
@@ -735,10 +763,24 @@ impl Backend for RealBackend {
                 },
             );
         }
+        // Os anexos são conferidos antes de qualquer coisa ser gravada.
+        let attached = match inner.accept_attachments(&req) {
+            Ok(attached) => attached,
+            Err(message) => {
+                return emit(
+                    &sink,
+                    ChatEvent::Error {
+                        message,
+                        retract: false,
+                        refusal: None,
+                    },
+                );
+            }
+        };
         let cancel = Arc::new(Notify::new());
         let _registered = RunGuard::new(inner, &req.run_id, Arc::clone(&cancel));
         // Cria a conversa (se é nova), lê o que veio antes e grava a fala do usuário.
-        let prior = match inner.begin_turn(&req).await {
+        let prior = match inner.begin_turn(&req, attached).await {
             Ok(prior) => prior,
             Err(message) => {
                 return emit(

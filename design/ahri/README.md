@@ -180,7 +180,7 @@ Decisão do dono, depois de comparar cada aba e menu com o roadmap (`docs/ARQUIT
 - **Configurações:** saíram Notificações, Conectores e Plugins e Skills (só "Em breve"), Uso e desempenho (repetia o painel do servidor e o compositor) e Sobre (o dono pediu em seguida). Ficaram Conta, Preferências, Personalização e Memória (grupo Conta) e Modelos e agentes (grupo Ambiente).
 - **Ícone de Modelos e agentes:** um chip no lugar da engrenagem, que era um polígono torto. Mesmo traço dos vizinhos. Os sete ícones que ficaram sem uso saíram do sprite.
 - **Conta:** só o apelido, o nome deste espaço na barra lateral e no menu do usuário. Saíram a foto (não era gravada, e o design é sem avatares) e o nome completo (gravado, mas nada o usava; o backend mantém o valor que já existir). O que os modelos sabem de você continua em Personalização → Sobre você.
-- **Compositor sem o +:** o menu tinha seis itens "Em breve" (arquivos da nuvem, plugin, projeto, pesquisa aprofundada, conselho de modelos, skills) e o anexo, que só aparecia na tela e não ia para o modelo. O texto começa alinhado com o seletor de modo embaixo. O anexo volta quando houver backend para ele.
+- **Compositor sem o +:** o menu tinha seis itens "Em breve" (arquivos da nuvem, plugin, projeto, pesquisa aprofundada, conselho de modelos, skills) e o anexo, que só aparecia na tela e não ia para o modelo. O texto começa alinhado com o seletor de modo embaixo. O anexo volta quando houver backend para ele. (Voltou em 05/12, só com fotos e vídeos; veja o refino daquele dia.)
 
 ![Compositor sem o +](evidencias/compositor-sem-mais.jpg)
 
@@ -381,6 +381,23 @@ Pedidos do dono no QA de 04/12.
 - O selo "Prévia Ahri · conteúdo de demonstração" saiu da prévia do navegador. O compositor da conversa ganhou uma margem até a borda da janela, alinhada com o rodapé da barra lateral.
 
 ![Menu de permissões só com os nomes](evidencias/permissoes-enxuto.jpg)
+
+## Refino: fotos e vídeos pelo + do compositor, sem + nos projetos (05/12/2026)
+
+- **Decisão do dono:** o + sai da barra lateral e volta ao compositor, para anexar fotos e vídeos. Isso revê o "Compositor sem o +" de 29/11: agora o anexo tem backend e vai para o modelo.
+- **O +:**
+  - fica à esquerda do texto, do tamanho do botão de enviar e sem fundo;
+  - só aparece no modo chat;
+  - com um modelo que não lê imagens, fica apagado, e o aviso diz o motivo.
+- **Os anexos antes do envio:** uma fileira de miniaturas acima do texto, dentro do mesmo vidro. O vídeo leva um selo de play, e o × aparece ao passar o mouse. Colar uma imagem na caixa de texto também anexa.
+- **Na conversa:** as miniaturas ficam no balão, acima do texto. Só as imagens têm cor.
+- **Na barra lateral:** o projeto fica só com o nome e a seta. A conversa nasce no projeto pelo botão da pasta, no modo agente, ou por "Nova conversa", na página dele.
+
+![O + e os anexos no compositor](evidencias/anexos-compositor.jpg)
+
+![Os anexos no balão da mensagem](evidencias/anexos-conversa.jpg)
+
+![Os anexos no tema escuro](evidencias/anexos-conversa-escuro.jpg)
 
 ## Evidências
 
