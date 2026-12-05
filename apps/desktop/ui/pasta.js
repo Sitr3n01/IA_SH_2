@@ -146,7 +146,7 @@
     renderMode();
     saveSettings().then(saved => {
       if (!saved) { agentPermissionMode = before; renderMode(); return; }
-      if (chosen === "full") toast("Controle total: o agente edita e roda comandos sem perguntar.");
+      if (chosen === "full") toast("Controle total: o agente edita e roda comandos sem perguntar e pode ler a memória sem pedir.");
     });
   }));
   document.addEventListener("ia:permission-mode", renderMode);

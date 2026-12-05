@@ -322,13 +322,6 @@
   };
 
   /* ---- Início ---- */
-  if (!Api.inTauri) {
-    // o rodapé só existe na prévia do navegador: o selo de demonstração
-    const footer = document.querySelector(".preview-footer");
-    footer.hidden = false;
-    footer.append(h("span", { class: "preview-label-full", text: "Prévia Ahri · conteúdo de demonstração" }),
-      h("span", { class: "preview-label-short", text: "Prévia" }));
-  }
   render();
   refreshConversations();
 })();

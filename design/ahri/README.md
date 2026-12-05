@@ -374,6 +374,14 @@ Pedidos do dono no QA de 04/12.
 
 ![O pedido no tema escuro](evidencias/permissao-no-compositor-escuro.jpg)
 
+## Refino: o menu de permissões enxuto e sem o selo da prévia (05/12/2026)
+
+- O menu de permissões ficou só com os quatro nomes, sob o título "Permissões". A descrição de cada modo aparece ao passar o mouse.
+- Ao escolher o Controle total, o aviso diz que o agente pode ler a memória sem pedir.
+- O selo "Prévia Ahri · conteúdo de demonstração" saiu da prévia do navegador. O compositor da conversa ganhou uma margem até a borda da janela, alinhada com o rodapé da barra lateral.
+
+![Menu de permissões só com os nomes](evidencias/permissoes-enxuto.jpg)
+
 ## Evidências
 
 Versão atual:

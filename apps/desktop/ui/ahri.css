@@ -115,8 +115,6 @@ body { isolation: isolate; }
 .pg-composer__send:disabled { opacity: .42; }
 .pg-composer__send:hover:not(:disabled) { transform: scale(1.08); box-shadow: 0 4px 16px var(--accent-glow); }
 .pg-composer__stop { border-color: var(--accent); color: var(--ink); background: var(--accent-soft); }
-.preview-footer { flex: none; flex-wrap: nowrap; align-items: center; gap: 6px; padding: 3px 12px 5px; font-size: 10px; line-height: 14px; color: var(--ink-muted); white-space: nowrap; }
-.preview-label-short { display: none; }
 .content-column { padding-top: 14px; }
 .pg-thread { gap: 32px; }
 .pg-msg { position: relative; gap: 16px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; font-size: 15px; line-height: 1.7; animation: ahri-message-enter .45s cubic-bezier(.2,.8,.2,1) both; }
@@ -125,7 +123,8 @@ body { isolation: isolate; }
 .message-actions { gap: 8px; margin-top: 4px; margin-left: -6px; }
 .message-actions .pg-icon-btn { width: 28px; height: 28px; border-radius: 6px; }
 /* o compositor fica fora da rolagem: recua a mesma calha (medida em painel.js) para as bordas baterem */
-.conversation-footer { padding: 8px calc(30px + var(--scroll-gutter, 0px)) 0; }
+/* sem rodapé abaixo, o compositor guarda a própria margem até a borda da janela */
+.conversation-footer { padding: 8px calc(30px + var(--scroll-gutter, 0px)) 14px; }
 .conversation-footer .pg-composer { max-width: var(--reading-width); }
 .conversation-footer .pg-composer__input { min-height: 36px; max-height: 180px; }
 .answer-list { gap: 12px; padding: 0; border: 0; }
@@ -194,12 +193,9 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
   .pg-composer__input { font-size: 15px; }
   .model-trigger { font-size: 11px; padding-inline: 9px; }
   .model-trigger :is(.model-name,.mode-name,.engine-name) { overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
-  .preview-footer { font-size: 9px; gap: 4px; padding-inline: 8px; }
-  .preview-label-full { display: none; }
-  .preview-label-short { display: inline; }
   .pg-thread { gap: 28px; }
   .pg-msg--user { max-width: 90%; padding: 10px 14px; }
-  .conversation-footer { padding: 8px calc(14px + var(--scroll-gutter, 0px)) 0; }
+  .conversation-footer { padding: 8px calc(14px + var(--scroll-gutter, 0px)) 10px; }
   .memory { padding: 20px 16px; }
 }
 

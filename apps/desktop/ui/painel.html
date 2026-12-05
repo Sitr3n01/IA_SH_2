@@ -159,8 +159,6 @@
           </div>
         </form>
     </div>
-    <footer class="preview-footer" hidden>
-    </footer>
   </main>
   <button class="server-scrim" id="server-scrim" type="button" aria-label="Fechar o painel do servidor" hidden></button>
   <aside class="server-panel" id="server-panel" aria-labelledby="server-title">
@@ -217,11 +215,11 @@
   <button type="button" class="composer-menu__option ws-option" role="menuitem" data-workspace-manage tabindex="-1"><span class="ws-option__icon" aria-hidden="true"><svg class="pg-icon"><use href="#i-sliders"/></svg></span><span class="ws-option__text">Gerenciar projetos</span></button>
 </div>
 <div id="permission-mode-menu" class="composer-menu permission-mode-menu" popover="auto" role="menu" aria-label="Permissões do agente">
-  <div class="composer-menu__heading" role="presentation">Permissões do agente</div>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-permission-mode="ask" tabindex="-1"><span>Perguntar<small>Pede antes de editar ou rodar comandos.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="edits" tabindex="-1"><span>Aceitar edições<small>Edita os arquivos da pasta sem perguntar; comandos ainda perguntam.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="plan" tabindex="-1"><span>Planejar<small>Só lê e planeja; não edita nada.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
-  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="full" tabindex="-1"><span>Controle total<small>Edita e roda comandos sem perguntar, fora da pasta e com internet. Pode ler a memória sem pedir.</small></span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <div class="composer-menu__heading" role="presentation">Permissões</div>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="true" data-permission-mode="ask" tabindex="-1" title="Pede antes de editar ou rodar comandos."><span>Perguntar</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="edits" tabindex="-1" title="Edita os arquivos da pasta sem perguntar; comandos ainda perguntam."><span>Aceitar edições</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="plan" tabindex="-1" title="Só lê e planeja; não edita nada."><span>Planejar</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
+  <button type="button" class="composer-menu__option" role="menuitemradio" aria-checked="false" data-permission-mode="full" tabindex="-1" title="Edita e roda comandos sem perguntar, fora da pasta e com internet. Pode ler a memória sem pedir."><span>Controle total</span><svg class="pg-icon" aria-hidden="true"><use href="#i-check"/></svg></button>
 </div>
 <div id="model-menu" class="composer-menu" data-align="end" popover="auto" role="menu" aria-label="Escolher modelo">
   <button type="button" class="composer-menu__option submenu-trigger" id="model-engine" role="menuitem" popovertarget="engine-menu" aria-haspopup="menu" aria-controls="engine-menu" aria-expanded="false" aria-label="Motor: OpenCode" tabindex="-1"><span>Motor<small id="model-engine-hint">Usado no modo agente</small></span><span class="submenu-value"><span class="engine-name">OpenCode</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></span></button>
