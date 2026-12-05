@@ -9,11 +9,10 @@ Você vai operar a noite de testes com GPU do IA_SH_2, no PC do dono (Windows 11
 Repositório: C:\Users\Sitr3n\Documents\Github\IA_SH_2. Leia, nesta ordem: AGENTS.md,
 docs/GUIA-OPERADOR-NOITE.md e docs/NOITE-FASE3.md. Siga o guia do operador à risca.
 Este é o meu "start" para a noite 1 de hoje, até <HH:mm>.
-[Se quiser a visão: "Pode baixar os dois mmproj (858 MiB e 167 MiB) com scripts\baixar-visao.ps1 -Baixar."]
 Não faça commit, push, deploy nem mudança no servidor. No fim, me entregue o relatório da seção 7.
 ```
 
-Sem a frase do "start", nada que use a GPU começa. Sem a frase da visão, o passo `visao` é pulado sozinho.
+Sem a frase do "start", nada que use a GPU começa. Os arquivos de visão já foram baixados em 05/12, com o OK do dono: o passo `visao` roda.
 
 ## 1. Regras (não se negociam)
 
@@ -52,7 +51,7 @@ Tudo aqui só lê, exceto o item 4.
    $env:CARGO_TARGET_DIR = "target/noite"; $env:CARGO_BUILD_JOBS = "3"
    cargo build -p central-mcp; cargo test -p desktop --no-run
    ```
-4. **Visão, só com o OK escrito do dono:**
+4. **Visão:** os dois `mmproj` foram baixados em 05/12, com o OK do dono. A prévia abaixo tem de dizer "já está no lugar, com o SHA-256 certo" nos dois. Se faltar algum, baixar de novo pede um OK novo do dono:
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\baixar-visao.ps1          # prévia: nome, origem, tamanho, SHA-256
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\baixar-visao.ps1 -Baixar  # com o OK

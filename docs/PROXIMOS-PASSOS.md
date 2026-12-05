@@ -645,7 +645,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Contrato:** `ModelInfo.vision` e `ConversationMessage.attachments` (miniaturas).
   - **Testes:** 4 em `tests_attachments.rs`, 4 em `attachments.rs`, 2 em `chat.rs`, 3 no `app-core` e 1 no `edge-client`.
 - **Armado para a noite (05/12):**
-  - `scripts/baixar-visao.ps1` baixa os `mmproj` do Qwen 4 (858 MiB) e do Gemma 4 12B QAT (167 MiB), com o SHA-256 conferido. Só roda com `-Baixar`, depois do OK do dono;
+  - `scripts/baixar-visao.ps1` baixa os `mmproj` do Qwen 4 (858 MiB) e do Gemma 4 12B QAT (167 MiB), com o SHA-256 conferido. Só roda com `-Baixar`, depois do OK do dono. **Baixados em 05/12 com o OK do dono**, com o `PROVENANCE-mmproj.json` ao lado de cada um;
   - o passo `visao` da noite (`scripts/noite-fase3.ps1`) sobe um `llama-server` de teste com `--mmproj`. Ele manda uma foto e 4 quadros de vídeo no formato do app e mede os tokens por imagem, o tempo e a memória. Sem os arquivos, é pulado;
   - o teste ao vivo ganhou `agente-planejar` e `agente-aceitar-edicoes` (as permissões de 04/12 com o modelo real; nunca o Controle total);
   - o guia para o modelo que vai operar a noite: `docs/GUIA-OPERADOR-NOITE.md`.
