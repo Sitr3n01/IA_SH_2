@@ -603,7 +603,16 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
       - o Codex (a linha `unexpected status`) e o Claude (`API Error: 400`) viram a recusa com "Tentar com";
       - no OpenCode, que não mostra o erro, só a parada de 90 s confirmada pelo status do edge (`tests_refusal.rs`).
     - **Noite da fase 3 pronta:** `docs/NOITE-FASE3.md` e `scripts/noite-fase3.ps1`, que só roda com `-Iniciar`. O `tests_live.rs` ganhou os passos `chat-recusa` e `agente-projeto`.
+  - **QA do dono (04 e 05/12):**
+    - **Menos texto:** 9 textos removidos, 4 encurtados e 2 corrigidos.
+    - **Barra lateral:** sem o ícone de raio; a conversa que responde mostra três pontos animados.
+    - **O pedido de permissão** ficou preso ao compositor.
+    - **Permissões do agente** (`engines::permission`, `real/tests_permissions.rs`): Perguntar, Aceitar edições, Planejar e Controle total, traduzidas para o Claude (`default`, `acceptEdits`, `plan`, `bypassPermissions`), o Codex (`read-only`, `workspace-write`, `read-only` com as edições negadas, `agent-full-access`) e a config do OpenCode. Mudar o modo troca a sessão; se o motor não oferece o modo, a rodada falha.
+  - **Instalador NSIS:** `scripts/instalador.ps1 -BaixarNsis` gera `IA_SH_2_1.0.0-rc.1_x64-setup.exe`. O `tauri-cli` e o NSIS foram baixados com o OK do dono.
 - **Ficou:**
+  - **Limites das permissões (o design/ahri/README.md tem o detalhe):**
+    - o Codex no Windows escreve por comandos: em "Aceitar edições" ele ainda pergunta (a sandbox do Windows não está ligada na casa isolada), e em "Planejar" esses comandos vão ao dono;
+    - no Controle total, o motor pode ler o `memoria.db` direto, fora da concessão.
   - **Confirmar com o servidor real, na noite da fase 3:**
     - o Qwen 4 com o raciocínio qualificado (hoje o manifest o publica desligado);
     - o texto real das recusas no Claude e no OpenCode;
@@ -611,7 +620,6 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **`apply_patch` como ferramenta no Codex:** o Codex 0.172 só o manda como ferramenta `custom` (freeform), que o edge recusa. Isso pede o edge aceitar ou traduzir esse tipo (backlog do servidor).
   - **Leitura com progresso exato** ("120 mil de 470 mil"): pede o edge expor o andamento da leitura do prompt (card S13 do servidor).
   - **Conferir no Windows real** (ação do dono): o seletor de pastas, a chave `Run`, a bandeja antiga desabilitada e o servidor subindo junto.
-  - **Instalador NSIS:** pede o OK do dono para baixar o `tauri-cli` (crates.io) e o NSIS.
   - **Versão 1.0.0** (sai do rc depois da fase 3) e a **conferência no app Tauri real**.
 - **Autorização:** não, para o código. O download do `tauri-cli` e o teste no app real pedem o OK do dono. Abrir o app real agora sobe o servidor (opção padrão), por isso um agente não o abre.
 

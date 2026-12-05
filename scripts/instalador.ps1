@@ -22,6 +22,9 @@
   So confere os pre-requisitos e para (nao compila, nao copia nada).
 .PARAMETER SkipBuild
   Nao recompila o central-mcp: usa o release que ja existe.
+.PARAMETER BaixarNsis
+  Sem o NSIS instalado, deixa o tauri-cli baixar o dele para %LOCALAPPDATA%\tauri na primeira vez
+  (o NSIS e o plugin nsis_tauri_utils, do GitHub tauri-apps/binary-releases). Use so com o OK do dono.
 
 .EXAMPLE
   .\scripts\instalador.ps1 -Verificar
@@ -32,7 +35,8 @@
 [CmdletBinding()]
 param(
     [switch]$Verificar,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$BaixarNsis
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,6 +50,8 @@ $targetDir = $env:CARGO_TARGET_DIR
 if ([string]::IsNullOrWhiteSpace($targetDir)) { $targetDir = Join-Path $root 'target' }
 elseif (-not [System.IO.Path]::IsPathRooted($targetDir)) { $targetDir = Join-Path $root $targetDir }
 $release = Join-Path $targetDir 'release'
+# O cargo tauri build roda dentro de apps\desktop: com o caminho relativo, a saída iria para lá.
+$env:CARGO_TARGET_DIR = $targetDir
 
 $faltas = New-Object System.Collections.Generic.List[string]
 
@@ -71,8 +77,8 @@ if (-not $makensis) {
         if (Test-Path -LiteralPath $p -PathType Leaf) { $makensis = $p; break }
     }
 }
-if (-not $makensis) {
-    $faltas.Add("NSIS 3 (makensis.exe) NAO encontrado.`n      Baixar: https://nsis.sourceforge.io/Download (instalador oficial 'nsis-3.x-setup.exe', ~2 MB; o tauri-cli tambem baixa o seu sozinho para %LOCALAPPDATA%\tauri na primeira vez).")
+if (-not $makensis -and -not $BaixarNsis) {
+    $faltas.Add("NSIS 3 (makensis.exe) NAO encontrado. Com o OK do dono, rode de novo com -BaixarNsis.`n      Baixar: https://nsis.sourceforge.io/Download (instalador oficial 'nsis-3.x-setup.exe', ~2 MB; o tauri-cli tambem baixa o seu sozinho para %LOCALAPPDATA%\tauri na primeira vez).")
 }
 
 # 3. central-mcp com o nome do alvo
@@ -87,7 +93,7 @@ if (-not $temBin -and -not $temOrigem -and $SkipBuild) {
 Write-Host ''
 Write-Host 'Pre-requisitos do instalador:'
 Write-Host ("  tauri-cli : {0}" -f $(if ($cargo -and (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) { 'ok' } else { 'FALTA' }))
-Write-Host ("  NSIS      : {0}" -f $(if ($makensis) { 'ok' } else { 'FALTA' }))
+Write-Host ("  NSIS      : {0}" -f $(if ($makensis) { 'ok' } elseif ($BaixarNsis) { 'o tauri-cli baixa (-BaixarNsis)' } else { 'FALTA' }))
 Write-Host ("  central-mcp-{0}.exe : {1}" -f $alvo, $(if ($temBin) { 'ok (ja copiado)' } elseif ($temOrigem) { 'sera copiado do release' } else { 'sera compilado' }))
 
 if ($faltas.Count -gt 0) {

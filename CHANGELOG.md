@@ -20,6 +20,11 @@ Ainda falta a conferência no app Tauri real (feita pelo dono).
 - **Bandeja do Windows com a central do servidor:** carrega, troca e descarrega modelos, inicia e encerra o servidor, abre o Claude Desktop. Fechar a janela deixa o app na bandeja; só há uma instância.
 - **Adaptadores com versão presa:** `ferramentas/package.json` e o lock (`claude-agent-acp` 0.113.0 e `codex-acp` 2.12.1), instalados por `scripts/instalar-ferramentas.ps1` (`npm ci`).
 - **Roster novo:** Gemma 4 12B QAT, Qwen 4 35B-A3B e gpt-oss 20B; saem os Qwen 3.x, o Inkling e o Gemma 26B (`modelos.toml`, textos e demonstração).
+- **Permissões do agente** (à direita da pasta): Perguntar (o padrão), Aceitar edições, Planejar e Controle total, traduzidas para o modo de cada motor. O pedido de permissão fica preso ao compositor, acima da caixa de texto.
+- **Barra lateral:** as conversas não têm mais o ícone de raio; a que está respondendo mostra três pontos animados à direita do nome.
+- **Menos texto:** saem as descrições repetidas (modelos no menu, rodapés, cabeçalho do agente, linhas de Conta).
+- **Catálogo de modelos do Codex** na casa isolada: some o aviso "Model metadata … not found".
+- **Instalador NSIS por usuário:** `scripts/instalador.ps1 -BaixarNsis` gera `IA_SH_2_1.0.0-rc.1_x64-setup.exe` (cerca de 6,6 MiB).
 
 ### Correções
 - O erro do Codex deixa de aparecer como resposta: vira erro e não é gravado.

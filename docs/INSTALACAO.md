@@ -50,17 +50,12 @@ Em Configurações → Preferências:
 
 Atualizar o app troca o `desktop.exe` no mesmo caminho, então a entrada do Windows continua valendo. Se você mudar o `-Destino`, ligue a opção de novo.
 
-## Instalador NSIS (quando houver o OK)
-O instalador por usuário está preparado, mas gerá-lo pede dois downloads que o dono precisa aprovar:
-
-1. **tauri-cli** 2.x (`cargo install tauri-cli --version "^2" --locked`): pacote do crates.io, compila cerca de 10 a 20 min, binário com ~15 MB.
-2. **NSIS 3** (`makensis.exe`): https://nsis.sourceforge.io/Download, instalador de ~2 MB (o tauri-cli também baixa o dele sozinho na primeira vez).
-
-Com os dois:
+## Instalador NSIS
+O dono aprovou os downloads em 04/12. O `tauri-cli` 2.x já está instalado (`cargo install tauri-cli --version "^2" --locked`, do crates.io). O NSIS 3.13 e o plugin `nsis_tauri_utils` vêm do GitHub `tauri-apps`, baixados pelo próprio `tauri-cli` na primeira vez, para `%LOCALAPPDATA%\tauri`.
 
 ```powershell
-.\scripts\instalador.ps1 -Verificar   # confere os pré-requisitos
-.\scripts\instalador.ps1              # gera o instalador
+.\scripts\instalador.ps1 -Verificar     # confere os pré-requisitos
+.\scripts\instalador.ps1 -BaixarNsis    # gera o instalador (sem o NSIS, deixa o tauri-cli baixar o dele)
 ```
 
 O instalador sai em `<target>\release\bundle\nsis\`. Ele usa `apps/desktop/tauri.installer.conf.json` (modo `currentUser`, o `central-mcp` como `externalBin`, o `modelos.toml` já embutido no app). A config é separada de propósito: o `tauri-build` confere o `externalBin` em todo `cargo build`, e o arquivo só existe na hora de empacotar. O instalador não inclui os adaptadores nem o Node; instale-os como acima.
