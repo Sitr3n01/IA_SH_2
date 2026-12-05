@@ -650,7 +650,18 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - o teste ao vivo ganhou `agente-planejar` e `agente-aceitar-edicoes` (as permissões de 04/12 com o modelo real; nunca o Controle total);
   - o guia para o modelo que vai operar a noite: `docs/GUIA-OPERADOR-NOITE.md`.
 - **Ficou:**
-  - o servidor (S15) e o teste com a GPU: um passo `chat-imagem` no teste ao vivo quando houver um modelo com visão;
+  - **o servidor (S15):** o mecanismo está pronto no commit local `d9fe894` do branch `feat/visao-adr-20261205` do servidor, que é a ADR 0029 (sem push e fora do worktree que a noite usa):
+    - o `mmproj` no manifest vira `--mmproj`;
+    - o edge recusa imagem a um modelo sem visão;
+    - `/v1/models` publica `vision`;
+    - o contrato confere a imagem.
+
+    Depois da noite, faltam:
+    - pôr o `mmproj` nos perfis que passarem no passo `visao`;
+    - rodar de novo os contratos com a imagem;
+    - ligar `vision`;
+    - o deploy;
+  - um passo `chat-imagem` no teste ao vivo, quando houver um modelo com visão no servidor;
   - o agente não recebe anexos (cada motor tem o seu jeito de mandar imagem pelo ACP).
 
 ## Decisões que esperam o dono
