@@ -26,7 +26,7 @@ Nesta ordem.
 4. **Teste rápido da aceleração de hardware** (item 6 da 3.3, ~10 min, é manual): desligue a aceleração de hardware de Firefox, Discord e Steam e meça a VRAM do desktop em repouso (o painel do servidor mostra). Se o ganho se confirmar, vira o "modo convivência recomendado" (proposta de modelos maiores, alavanca B). Faça **antes** de rodar o script: a verificação inicial exige VRAM em repouso abaixo de 4.700 MiB (`-VramOciosa`).
 5. **PC pronto:** sem reinicialização pendente, na tomada, e Node 22 e Python no PATH. O OpenCode e a pasta `.tools` (adaptadores) precisam existir, como no teste de 03/12.
 6. **O "start" do dono, escrito.** O script não sobe nada sem `-Iniciar`.
-7. **Visão (opcional, 05/12):** o passo `visao` precisa dos projetores `mmproj` do Qwen 4 (858 MiB) e do Gemma 4 12B QAT (167 MiB), do Hugging Face. **Baixar pede o OK do dono.** Com o OK, `.\scriptsaixar-visao.ps1 -Baixar` (sem `-Baixar`, só mostra nome, origem, tamanho e SHA-256). Sem eles, o passo é pulado e a noite segue.
+7. **Visão (opcional, 05/12):** o passo `visao` precisa dos projetores `mmproj` do Qwen 4 (858 MiB) e do Gemma 4 12B QAT (167 MiB), do Hugging Face. **Baixar pede o OK do dono.** Com o OK, `.\scriptsaixar-visao.ps1 -Baixar` (sem `-Baixar`, só mostra nome, origem, tamanho e SHA-256). Sem eles, o passo é pulado e a noite segue. **Baixados em 05/12 com o OK do dono,** com o SHA-256 conferido (`PROVENANCE-mmproj.json` ao lado de cada um).
 
 ## 2. A ordem da noite
 
