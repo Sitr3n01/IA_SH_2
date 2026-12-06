@@ -509,6 +509,21 @@ impl Default for DemoBackend {
 
 #[async_trait]
 impl Backend for DemoBackend {
+    /// Só no build de desenvolvimento: liga a janela Tauri a uma prévia isolada do mock.
+    #[cfg(debug_assertions)]
+    async fn chat_ui(&self) -> Result<crate::backend::ChatUiInfo, String> {
+        let port = std::env::var("IA_SH_DEMO_CHAT_PORT")
+            .ok()
+            .and_then(|value| value.parse::<u16>().ok())
+            .filter(|port| ![0, 18090, 18091, 18095].contains(port));
+        Ok(crate::backend::ChatUiInfo {
+            url: port.map(|port| format!("http://127.0.0.1:{port}")),
+            reason: port
+                .is_none()
+                .then(|| "O Llama Chat não roda na demonstração.".into()),
+        })
+    }
+
     async fn settings_get(&self) -> Result<Settings, String> {
         Ok(self.settings.lock().map_err(|e| e.to_string())?.clone())
     }
@@ -527,6 +542,7 @@ impl Backend for DemoBackend {
                 agent_capable: true,
                 role: "both".into(),
                 vision: true,
+                tools: true,
                 profile: ProfileView::new(&demo_qwen_profile(), true, true),
             },
             ModelInfo {
@@ -536,6 +552,7 @@ impl Backend for DemoBackend {
                 agent_capable: false,
                 role: "chat".into(),
                 vision: false,
+                tools: false,
                 profile: ProfileView::new(&demo_fixed_profile(), true, false),
             },
         ])

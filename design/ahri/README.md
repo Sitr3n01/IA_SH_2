@@ -399,6 +399,76 @@ Pedidos do dono no QA de 04/12.
 
 ![Os anexos no tema escuro](evidencias/anexos-conversa-escuro.jpg)
 
+## Refino: Chat | Agente no cabeçalho, com o Llama Chat no chat (05/12/2026)
+
+- **Decisão do dono:** o chat passa a ser o **Llama Chat**, a interface do llama.cpp, e o agente fica como está. Um seletor no cabeçalho separa as duas interfaces, como o do Claude Desktop. A interface própria do chat fica como reserva, a "Interface personalizada" (Preferências → Chat).
+- **O seletor:** dois ícones à esquerda do título (balão e `</>`), numa cápsula discreta; o aceso tem o fundo da superfície. Ele substitui o seletor de modo do compositor, que sai: a conversa nova fica no modo do seletor.
+- **No Chat:**
+  - o Llama Chat ocupa a área da conversa, num quadro de borda fina;
+  - **cada interface tem a sua barra lateral** (pedido do dono, 05/12): no Chat, só a do Llama Chat, com o botão dela; a do app some, com o botão de abrir. No Agente, só a do app, que volta como estava;
+  - o cabeçalho mostra o modelo, que abre o menu de modelos do app (contexto e esforço, sem o motor);
+  - a logo do llama sai do botão da barra lateral dele; no lugar, o ícone de barra lateral do app;
+  - o tema segue o do app, na hora, até depois de recarregar.
+- **As conversas do Llama Chat** são copiadas para o `conversas.db`, mas ficam só na barra lateral dele: os Recentes do app mostram só as conversas do app.
+- **Fora do app:** a interface do Llama Chat não muda (os arquivos são os do `b12973`); o que o app acrescenta fica em `apps/desktop/llama-chat/ia-sh`.
+
+![O Llama Chat no lado Chat, com uma conversa](evidencias/chat-llama-conversa.jpg)
+
+![O Llama Chat no tema escuro](evidencias/chat-llama-escuro.jpg)
+
+![No Chat, só a barra lateral do Llama Chat](evidencias/chat-llama-barra-propria.jpg)
+
+![O lado Agente: a interface do app, sem o seletor de modo no compositor](evidencias/seletor-agente.jpg)
+
+## Refino: o chat sem a sensação de app embutido (05/12/2026)
+
+- **Pedido do dono:** o Llama Chat não pode parecer "incorporado". As cinco fases do plano entraram juntas.
+- **Sem moldura e com o mesmo layout:**
+  - o Llama Chat ocupa a janela toda, sem borda, cantos nem margem;
+  - a barra lateral dele vira a coluna do app (260 px, altura toda, o fundo e a linha da direita), sem a alça de arrastar;
+  - o cabeçalho do app fica por cima dele e começa onde a conversa dele começa. O seletor Chat | Agente fica no mesmo lugar dos dois lados (medido: x = 290 com as duas barras abertas);
+  - as páginas dele começam abaixo do cabeçalho, sem rolar à toa.
+- **A identidade do Ahri dentro dele:** as variáveis de tema do Llama Chat apontam para as do Ahri, no claro e no escuro, com a fonte do app. O compositor tem o vidro do Ahri, e o balão do usuário é o do app. As cores saem do próprio `ahri.css` (o build tira os dois blocos de variáveis, com o prefixo `--ahri-`).
+- **Português:** a tela inicial ("Olá"), o compositor, a barra lateral, o raciocínio, as ações das mensagens, os menus, o progresso e as seções dos ajustes. As descrições dentro dos ajustes avançados ficam em inglês.
+- **Uma coisa de cada:**
+  - o modelo e o esforço ficam só no menu de modelos do app: o seletor e o esforço do Llama Chat saem;
+  - o botão de configurações da barra lateral dele sai. A pesquisa na web e os ajustes dele ficam nas configurações do app (veja o refino seguinte);
+  - nos ajustes avançados, o tema e a chave saem (são do app).
+- **Comportamento de app:** a troca Chat | Agente tem a transição das telas, o cursor vai para a caixa de texto, o Ctrl+K começa uma conversa nova dentro do chat, o Llama Chat carrega escondido na abertura, e a recusa por memória chega como "Não cabe agora."
+
+![O chat no claro, com a barra do Llama Chat recolhida](evidencias/chat-integrado-conversa.jpg)
+
+![O chat com a barra do Llama Chat aberta](evidencias/chat-integrado-barra-aberta.jpg)
+
+![O lado Agente, com o seletor no mesmo lugar](evidencias/chat-integrado-agente.jpg)
+
+![O chat no escuro](evidencias/chat-integrado-escuro.jpg)
+
+![Os ajustes avançados do chat](evidencias/chat-integrado-ajustes.jpg)
+
+## Refino: o seletor na barra lateral e os ajustes do chat no balão (05/12/2026)
+
+- **Pedido do dono:** o seletor Chat | Agente fica na barra lateral, e os ajustes do chat seguem o padrão das configurações do app, num balão que reúne tudo.
+- **O seletor:**
+  - com a barra aberta, ele fica no alto dela, no lugar do apelido (o apelido já está no rodapé), com o botão de recolher à direita;
+  - no Chat, a janela do app o põe por cima da barra do Llama Chat, no mesmo lugar (12 px da borda), e o botão dela passa para a direita, sem o fundo de pastilha. Os dois lados ficam iguais;
+  - com a barra recolhida, ele vai para o cabeçalho, logo depois do botão que a abre.
+- **Os ajustes:**
+  - as configurações ganharam o item **Chat** (no grupo Ambiente), com "Interface" (a interface do chat e a pesquisa na web) e "Conversa";
+  - em "Conversa", as partes dos ajustes do Llama Chat viram abas em pílula, como as do painel do servidor, e as opções aparecem dentro do cartão do app, com a altura do conteúdo;
+  - Preferências volta a ter só o que tinha.
+- **O Ctrl+K:** dentro do chat, é o "Buscar" do Llama Chat, como a dica dele mostra.
+- **A troca Chat | Agente refeita (pedido do dono):** a janela inteira se dissolve no lugar, em 180 ms, sem nada deslizar, e o seletor fica parado (está no mesmo lugar dos dois lados). Antes, a tela trocava de uma vez e só o compositor do app deslizava sozinho, e a ida ao início pelo endereço disparava uma segunda transição por cima.
+- **Configurações no Chat (pedido do dono):** o botão "Configurações" da barra do Llama Chat volta, no rodapé dela, e abre o balão do app já em Chat. O atalho dele faz o mesmo. Como no Agente, o botão fica na barra aberta.
+
+![O seletor no alto da barra, no Chat](evidencias/seletor-barra-chat.jpg)
+
+![O seletor no alto da barra, no Agente](evidencias/seletor-barra-agente.jpg)
+
+![Configurações → Chat](evidencias/configuracoes-chat.jpg)
+
+![Configurações → Chat no escuro](evidencias/configuracoes-chat-escuro.jpg)
+
 ## Evidências
 
 Versão atual:
@@ -457,3 +527,78 @@ Capturas históricas da primeira adaptação, anteriores à remoção de fundos 
 ![Conversa escura](evidencias/conversa-escuro-1280.jpg)
 
 ![Layout estreito](evidencias/mobile-390.jpg)
+
+## Refino: sidebar e ajustes do Llama Chat após QA (05/12/2026)
+
+- O hover da sidebar não conta mais como abertura fixada. O botão só vai para a direita quando a barra está aberta (`is-expanded`), sem fugir do clique nem ficar atrás do seletor Chat | Agente. O cabeçalho acompanha esse mesmo estado.
+- Salvar ajustes relê os stores sem recarregar a conversa: o rascunho e a resposta em andamento não são desmontados. O salvamento de um formulário antigo também preserva a pesquisa na web alterada pelo app.
+- Os ajustes perdem o botão móvel de sidebar e o fundo interno opaco; os rótulos e descrições principais estão em português. Controles do roteador e do seletor de modelos interno ficam escondidos.
+- A aba acionada mantém o foco e a rolagem. Reduzir movimento alcança o chat e a cópia dos ajustes.
+- Conferidos no navegador com a CSP do app e na janela **Tauri/WebView2 em demonstração**, com o mock: sidebar, envio, streaming e cópia do texto ao banco. [Resultado e limites do QA](../../docs/RESULTADOS-LLAMA-CHAT-20261205.md).
+
+![Conversa no Tauri em demonstração com a sidebar corrigida](evidencias/llama-qa-tauri-sidebar-20261205.png)
+
+## Refino: controles estáveis, movimento e efeitos (05/12/2026)
+
+Pedido pelo dono após avaliar a integração. Substitui o posicionamento variável e a dissolução de toda a janela registrados acima; a nova animação fica disponível para avaliação visual do dono.
+
+- Um grupo permanente no canto superior esquerdo: abrir/recolher, depois Chat | Agente. Os controles não mudam de pai, ordem ou posição quando a barra recolhe ou o modo muda. Uma única preferência de abertura é compartilhada e lembrada nos dois modos e na interface personalizada.
+- A primeira ação das duas barras também alinha: y=72 px, alvo de 40 px, abaixo do cabeçalho de 64 px.
+- O indicador do seletor desliza entre novos SVGs de conversa e terminal, ambos de 18 px, com traço de 1,75. Sem sombra no botão selecionado.
+- Na troca de modo, a coluna e os controles ficam parados. Só a lista entra 6 px em 200 ms, e a conversa 4 px em 180 ms. Abrir/recolher a coluna usa 220 ms, com o mesmo ritmo para a posição do título. Tudo respeita a redução de movimento.
+- Os compositores passam a usar a mesma sombra discreta, desfoque de 25 px e raio de 20 px; o foco realça a borda sem um segundo halo. As colunas fixas não projetam sombra larga sobre a conversa. Menus, gaveta sobreposta e diálogos mantêm a elevação necessária.
+- Trocas rápidas a partir do tema e da página Servidor foram corrigidas; o modo escolhido prevalece sobre uma navegação ainda animando. Conferidos tema claro/escuro, janela mínima, teclado, rascunho e resposta do mock. [Relatório](../../docs/RESULTADOS-LLAMA-CHAT-20261205.md#segundo-refino-controles-movimento-e-efeitos).
+
+![Chat aberto no Tauri em demonstração](evidencias/sidebar-refino-chat-aberta-20261205.png)
+
+![Chat recolhido com os controles na mesma posição](evidencias/sidebar-refino-chat-recolhida-20261205.png)
+
+![Agente com os mesmos controles e coluna](evidencias/sidebar-refino-agente-aberta-20261205.png)
+
+## Refino: a linha de estado sobre o Llama Chat e o que não funciona fora da vista (05/12/2026)
+
+Pedido do dono depois da [análise de 05/12](../../docs/ANALISE-LLAMA-CHAT-20261205.md) (itens 1, 3, 5 e 6).
+
+- **Linha de estado no cabeçalho:** durante um pedido do Llama Chat, uma pílula discreta, à esquerda do botão do painel do servidor, diz o que ele espera: "Na fila: posição 2", "Carregando o modelo · 42% · 7 s", "Lendo o contexto", "Pensando". É o mesmo texto da linha do chat do app (decisão do dono, 04/12) e some no fim da resposta. Só aparece por cima do Llama Chat.
+- **Pesquisa na web:** em Configurações → Chat, o interruptor avisa quando o modelo de chat não usa ferramentas ("Indisponível com o Qwen 4 35B: ele não usa ferramentas. Funciona com: Gemma 12B QAT."). O aviso fica em tinta cheia, sem cor. Na conversa, um aviso único diz quando a pesquisa ficou de fora de uma resposta.
+- **Fora da vista:** "Pular o raciocínio" (o edge ainda não tem a rota), a parte Voz dos ajustes, "Mostrar o microfone" e os ajustes das @-menções a arquivos. O aviso do @ passa a dizer, em português, que o chat não busca arquivos e que o modo Agente faz isso.
+- Conferido na prévia com o mock (o modelo "carregando" simulado): a página consulta `/ia-sh/estado` durante o pedido, o botão fica com `display: none` enquanto o modelo raciocina, e a nota e as abas aparecem como abaixo.
+
+![A linha de estado sobre o Llama Chat](evidencias/llama-linha-de-estado-20261205.jpg)
+
+![Configurações → Chat com a pesquisa indisponível para o modelo e sem a aba Voz](evidencias/configuracoes-chat-pesquisa-indisponivel-20261205.jpg)
+
+- **Sem o "Compartilhar" (decisão do dono, 05/12):** ele publicava a conversa num dataset do Hugging Face. Saem o botão das ações da resposta, o item do menu dela e o do menu da conversa na barra lateral; o diálogo não abre por nenhum caminho. O módulo é ajustado ao ser servido (`MODULE_PATCHES` em `chat_ui.rs`). Conferido na prévia com o mock: as ações ficam Copiar, Editar, Gerar de novo, Ramificar e Apagar, e o menu da conversa não tem mais o item.
+
+![As ações da resposta e o menu da conversa sem o Compartilhar](evidencias/llama-sem-compartilhar-20261205.jpg)
+
+- **Amostragem com uma fonte só (decisão do dono, 05/12):** a aba Amostragem do Llama Chat perde Temperatura, Top K, Top P, Min P e as penalidades de repetição e de presença, que o app manda por cima (`apply=override`) e o edge descartava do corpo. No lugar delas, uma linha na cor das ajudas dos ajustes diz que ficam em Modelos e agentes, nos ajustes de cada modelo. O resto da aba (temperatura dinâmica, XTC, Typical P, máximo de tokens, samplers, DRY, frequência, Repeat last N) continua e chega ao servidor. Conferido no balão de Configurações → Chat da prévia: a linha aparece uma vez e não fica nas outras abas.
+
+![A aba Amostragem sem os campos que o app manda](evidencias/configuracoes-chat-amostragem-do-app-20261205.jpg)
+
+- **Menus da barra lateral em português (pedido do dono, 06/12):** o menu da conversa fica Fixar/Desafixar, Renomear (era "Editar", mas o item renomeia), Mover para um grupo, Tirar do grupo, Exportar, Selecionar e Apagar. Também em português: o submenu de grupos (Buscar grupos, Novo grupo), a janela de grupo, a de renomear, a de apagar, a seção Fixadas, as dicas dos botões (Mais ações, Ações do grupo, Ações de Recentes, Nova conversa no grupo) e o modo de seleção (Marcar todas, Exportar as selecionadas, Apagar as selecionadas, Sair da seleção). O contador da seleção ficou "1 de 2", porque "selecionadas" não cabia na barra. A confirmação de apagar concorda em número ("Apagar 1 conversa", "Apagar 2 conversas").
+
+![O menu da conversa e o submenu de grupos em português](evidencias/llama-menu-conversa-pt-20261206.jpg)
+
+- **Janelas, importar e exportar e erros em português (pedido do dono, 06/12):**
+  - as janelas de apagar, ramificar e editar uma mensagem, inclusive a de descartar as mudanças ("Isto apaga 4 mensagens: 2 suas e 2 respostas do modelo.");
+  - a parte Importar e exportar dos ajustes, a janela de escolher as conversas, a prévia do que vai ser importado e a confirmação de apagar tudo. Nessa parte, as opções dizem "Ajustes", não "Configurações";
+  - os avisos de exportar, importar, apagar, ramificar, fixar, copiar e ler PDFs, a janela de erro do servidor, as falhas de conexão e as janelas de anexos que o modelo não aceita.
+  - Ficam em inglês só os textos de recursos que este app não usa: baixar e carregar modelos, voz, MCP, login no Hugging Face e a chave de API.
+
+![A janela de exportar em português](evidencias/llama-exportar-pt-20261206.jpg)
+
+## Refino: o que faltava no Llama Chat (06/12/2026)
+
+Pedido do dono: resolver todas as pendências do chat de uma vez. O trabalho foi dividido entre quatro subagentes e integrado depois.
+
+- **Tentar com <degrau>:** quando o servidor recusa por memória, a janela "Erro do servidor" ganha o botão "Tentar com 32k", como no chat próprio (decisão do dono, 04/12). O botão repete a resposta só com esse degrau e não grava a escolha.
+- **Pular o raciocínio:** volta à vista só quando o servidor diz que o modelo de chat aceita (`capabilities.reasoning_control`). Com o edge instalado em 05/12, continua escondido.
+- **Ampliando o contexto:** quando o servidor sobe o degrau do modelo de chat, a pílula do cabeçalho diz "Ampliando o contexto para 128k…". A ordem de prioridade é fila, depois ampliar, depois a linha de estado.
+- **Monocromático também no Llama Chat:** o âmbar da janela de erro e o vermelho do "destrutivo" (Apagar) passam a usar a tinta do app, como o `--danger` do `ahri.css`. As misturas viram cinzas, com contraste nos dois temas.
+- **Em português:** a conversa, as ferramentas, o compositor, os comandos, o balão de contexto, as estatísticas, a tela de conexão, os blocos de código e diagramas, a busca, os anexos e os erros (mais 219 trechos), e os avisos de importação e de versão nova (mais 13 trechos).
+- Conferido na prévia com o mock, nos temas claro e escuro: a janela de recusa, o clique em "Tentar com 32k" (a resposta volta como 2/2) e a confirmação de apagar, que foi cancelada.
+
+![A recusa por memória com "Tentar com 32k"](evidencias/llama-tentar-com-20261206.jpg)
+
+![A mesma janela no tema escuro](evidencias/llama-tentar-com-escuro-20261206.jpg)

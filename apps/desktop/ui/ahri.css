@@ -21,10 +21,12 @@
   /* Profundidade em três níveis: cartões, flutuantes (compositor, menus, avisos) e diálogos. */
   --elev-1: 0 1px 2px rgba(0,0,0,.04), 0 4px 14px rgba(0,0,0,.04);
   --elev-2: 0 2px 6px rgba(0,0,0,.05), 0 14px 38px rgba(0,0,0,.09);
+  --composer-shadow: 0 2px 6px rgba(0,0,0,.04), 0 8px 22px rgba(0,0,0,.055);
   --elev-3: 0 10px 30px rgba(0,0,0,.12), 0 36px 90px rgba(0,0,0,.2);
   --focus-glow: 0 0 0 4px var(--accent-soft);
   --ease-out: cubic-bezier(.2,.8,.2,1);
   --motion-fast: 140ms; --motion-base: 220ms; --motion-slow: 420ms;
+  --motion-sidebar: 220ms;
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
@@ -39,12 +41,13 @@
   --glass-shadow: 0 8px 32px rgba(0,0,0,.2);
   --elev-1: 0 1px 2px rgba(0,0,0,.3), 0 4px 14px rgba(0,0,0,.22);
   --elev-2: 0 2px 8px rgba(0,0,0,.35), 0 16px 42px rgba(0,0,0,.42);
+  --composer-shadow: 0 2px 8px rgba(0,0,0,.24), 0 10px 28px rgba(0,0,0,.2);
   --elev-3: 0 12px 36px rgba(0,0,0,.5), 0 40px 100px rgba(0,0,0,.55);
 }
 body { isolation: isolate; }
 .app { position: relative; }
 .app-main { animation: ahri-app-enter .65s ease both; }
-.app-nav { --nav-row-height: 40px; --nav-row-radius: 8px; background: var(--sidebar); backdrop-filter: blur(40px); -webkit-backdrop-filter: blur(40px); border-right: 1px solid var(--glass-border); box-shadow: 8px 0 32px rgba(0,0,0,.04); padding: 12px; gap: 4px; }
+.app-nav { --nav-row-height: 40px; --nav-row-radius: 8px; background: var(--sidebar); border-right: 1px solid var(--glass-border); box-shadow: none; padding: 12px; gap: 4px; }
 /* Barra lateral: recolhe e abre deslizando (a coluna anima em servidor.css); o conteúdo mantém a
    largura e é recortado, sem se espremer. Nas telas estreitas, é uma gaveta. */
 /* largura fixa, presa à direita da coluna: ao recolher, a coluna encolhe e a barra sai pela borda
@@ -53,10 +56,10 @@ body { isolation: isolate; }
 .app.nav-collapsed .app-nav { display: flex; visibility: hidden; }
 @media (prefers-reduced-motion: no-preference) {
   .app-nav { transition: visibility 0s; }
-  .app.nav-collapsed .app-nav { transition: visibility 0s 300ms; }
+  .app.nav-collapsed .app-nav { transition: visibility 0s var(--motion-sidebar); }
   .app-nav :is(.pg-nav__new, .pg-nav__item, .pg-profile-button, .sidebar-icon-button, .pg-icon-btn) { transition: background-color 150ms ease, color 150ms ease; }
 }
-.brand-row { min-height: var(--nav-row-height); gap: 8px; margin-bottom: 4px; flex-shrink: 0; }
+.brand-row { min-height: 52px; gap: 8px; margin-bottom: 4px; flex-shrink: 0; }
 .pg-nav__brand { min-width: 0; min-height: var(--nav-row-height); padding: 8px 10px; font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -.3px; }
 .pg-nav__brand > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand-row .pg-icon-btn { flex: none; width: 32px; height: 32px; border-radius: var(--nav-row-radius); }
@@ -79,10 +82,10 @@ body { isolation: isolate; }
 .sidebar-icon-button:hover { color: var(--ink); background: var(--accent-soft); }
 /* 64 px: o título fica na mesma linha (centro a 32 px) que o nome na barra lateral e "Servidor"; os
    botões têm o tamanho dos das barras, para o de abrir o painel não pular quando ele abre */
-.app-top { min-height: 64px; padding: 12px 30px; }
+.app-top { min-height: 64px; padding: 12px 30px; transition: padding-left var(--motion-sidebar) var(--ease-out); }
 .app-top .pg-icon-btn { width: 32px; height: 32px; border-radius: 8px; }
 .app-top .pg-icon-btn .pg-icon { width: 18px; height: 18px; }
-.top-titles { gap: 10px; text-shadow: 0 1px 10px var(--surface-strong); }
+.top-titles { gap: 10px; text-shadow: none; }
 #page-title { font-size: 13px; font-weight: 500; }
 .top-context { font-size: 11px; }
 .top-divider { opacity: .65; }
@@ -104,9 +107,9 @@ body { isolation: isolate; }
 /* Numa conversa o modo é fixo: sem a seta, o seletor não promete um menu que não abre. */
 .model-trigger:disabled { cursor: default; }
 .model-trigger:disabled > .pg-icon { display: none; }
-.ahri-dock { position: relative; padding: 8px 10px; border: 1px solid var(--glass-border); border-top-color: var(--glass-shine); border-radius: 20px; background: var(--surface); backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px); box-shadow: var(--elev-2), inset 0 1px 0 var(--glass-shine); transition: background .3s,border-color .3s,box-shadow .3s; }
+.ahri-dock { position: relative; padding: 8px 10px; border: 1px solid var(--glass-border); border-top-color: var(--glass-shine); border-radius: 20px; background: var(--surface); backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px); box-shadow: var(--composer-shadow), inset 0 1px 0 var(--glass-shine); transition: background .3s,border-color .3s,box-shadow .3s; }
 .app:not(.settled) .home .ahri-dock { animation: ahri-dock-enter .7s var(--ease-out) .1s both; }
-.ahri-dock:focus-within { border-color: var(--control-edge); box-shadow: var(--elev-2), var(--focus-glow), inset 0 1px 0 var(--glass-shine); }
+.ahri-dock:focus-within { border-color: var(--control-edge); box-shadow: var(--composer-shadow), inset 0 1px 0 var(--glass-shine); }
 .pg-composer__input { display: block; flex: 1; min-width: 0; width: auto; min-height: 36px; max-height: 180px; padding: 6px 4px; font-size: 15px; line-height: 1.5; resize: none; }
 .pg-composer__input::placeholder { color: var(--ink-muted); }
 .pg-composer__send,.pg-composer__stop { flex: none; width: 36px; height: 36px; margin: 0; border-radius: 50%; }
@@ -253,20 +256,30 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
 /* Os nomes só valem durante a transição: um nome fixo isolaria o desfoque do vidro do compositor. */
 :root[data-vt] .app-scroll { view-transition-name: ahri-page; }
 :root[data-vt] .ahri-composer { view-transition-name: ahri-composer; }
+/* As capturas da transição não capturam cliques destinados aos controles persistentes. */
+::view-transition,
+::view-transition-group(*),
+::view-transition-image-pair(*),
+::view-transition-old(*),
+::view-transition-new(*) { pointer-events: none; }
 :root[data-vt='route']::view-transition-old(root) { display: none; }
 :root[data-vt='route']::view-transition-new(root) { animation: none; }
 ::view-transition-group(ahri-composer) { animation-duration: var(--motion-slow); animation-timing-function: var(--ease-out); }
 ::view-transition-old(ahri-page) { animation: 120ms ease both ahri-fade-out; }
 ::view-transition-new(ahri-page) { animation: var(--motion-base) ease 60ms both ahri-fade-in; }
-/* Troca de tema: tudo esmaece junto. */
-:root[data-vt='theme']::view-transition-old(root) { animation: 280ms ease both ahri-fade-out; }
-:root[data-vt='theme']::view-transition-new(root) { animation: 280ms ease both ahri-fade-in; }
+/* Troca de modo: somente o conteúdo entra; as colunas, o fundo e os controles ficam parados. */
+.app.surface-changing { transition: none !important; }
+.app[data-surface-enter] .app-nav > :not(.brand-row) { animation: sidebar-mode-in 200ms var(--ease-out) both; }
+.app[data-surface-enter] .view:not([hidden]),
+.app[data-surface-enter] .conversation-footer:not([hidden]) { animation: conversation-mode-in 180ms ease-out both; }
+@keyframes sidebar-mode-in { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+@keyframes conversation-mode-in { from { opacity: .3; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* Gaveta da barra lateral nas telas estreitas: desliza da esquerda, e o fundo esmaece. */
 @media (max-width: 760px) and (prefers-reduced-motion: no-preference) {
-  .app-nav { transition: transform 300ms var(--ease-out), visibility 0s 300ms; }
-  .app.nav-open .app-nav { transition: transform 300ms var(--ease-out), visibility 0s; }
-  .nav-scrim { transition: opacity 300ms ease; }
+  .app-nav { transition: transform var(--motion-sidebar) var(--ease-out), visibility 0s var(--motion-sidebar); }
+  .app.nav-open .app-nav { transition: transform var(--motion-sidebar) var(--ease-out), visibility 0s; }
+  .nav-scrim { transition: opacity var(--motion-sidebar) ease; }
 }
 
 /* Primeira abertura: uma linha discreta embaixo do compositor do início (decisão do dono, 04/12) */
@@ -341,3 +354,52 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
 .msg-attachments + p { margin-top: 8px; }
 .msg-attachment { width: 132px; height: 132px; }
 @media (max-width: 760px) { .msg-attachment { width: 96px; height: 96px; } }
+
+/* ---- Chat | Agente (decisão do dono e refino, 05/12) ----
+   Controles persistentes no canto esquerdo. Cada interface tem a sua barra lateral; a do chat
+   está dentro do iframe que ocupa a janela toda. O cabeçalho segue a preferência de abertura. */
+.sidebar-controls { position: absolute; z-index: 15; top: 0; left: 0; display: flex; align-items: center; gap: 8px; height: 64px; padding: 0 12px; }
+.sidebar-controls > .pg-icon-btn { width: 32px; height: 32px; border-radius: 8px; }
+.sidebar-controls .pg-icon { width: 18px; height: 18px; stroke-width: 1.75; }
+.surface-switch { position: relative; isolation: isolate; display: inline-flex; flex: none; gap: 2px; padding: 3px; border: 1px solid var(--glass-border); border-radius: 11px; background: var(--accent-soft); }
+.surface-switch::before { content: ""; position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px; width: 32px; border: 1px solid var(--glass-border); border-radius: 7px; background: var(--surface-strong); transition: transform 180ms var(--ease-out); }
+.app[data-mode='agente'] .surface-switch::before { transform: translateX(34px); }
+.surface-switch__btn { display: grid; place-items: center; width: 32px; height: 28px; padding: 0; border: 0; border-radius: 7px; color: var(--ink-muted); background: transparent; cursor: pointer; transition: color 140ms ease; }
+.surface-switch__btn:hover { color: var(--ink); }
+.surface-switch__btn[aria-pressed='true'] { color: var(--ink); box-shadow: none; }
+.surface-switch__btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+/* o modo vem do seletor do cabeçalho: o do compositor não aparece */
+.mode-trigger { display: none !important; }
+.llama-model { display: none; }
+.app[data-surface='llama'] .llama-model { display: inline-flex; }
+.app[data-surface='llama'] .top-titles,
+.app[data-surface='llama'] #context-pill,
+.app[data-surface='llama'] .app-scroll,
+.app[data-surface='llama'] .conversation-footer { display: none !important; }
+/* o motor é do agente: no Llama Chat, o menu de modelos fica só com o chat */
+.app[data-surface='llama'] ~ #model-menu #model-engine { display: none; }
+.app[data-surface='llama'] .app-main { position: relative; }
+.app[data-sidebar-expanded='false'] .app-top { padding-left: 156px; }
+.app[data-surface='llama'] .app-top { position: absolute; z-index: 3; top: 0; right: 0; left: 0; background: var(--canvas); transition: left var(--motion-sidebar) var(--ease-out), padding-left var(--motion-sidebar) var(--ease-out); }
+.app[data-surface='llama'][data-sidebar-expanded='true'] .app-top { left: var(--sidebar-width); padding-left: 30px; }
+.app.surface-changing .app-top { transition: none !important; }
+[data-reduce-motion='true'] .app-top { transition: none; }
+@media (prefers-reduced-motion: reduce) { .app-top { transition: none; } }
+.llama-surface { display: flex; flex: 1; min-height: 0; }
+.llama-surface[hidden] { display: none; }
+.llama-surface iframe { flex: 1; width: 100%; height: 100%; border: 0; background: var(--canvas); }
+/* a linha de estado do pedido do Llama Chat (decisão do dono, 04/12; refino de 05/12): só por cima dele */
+.llama-status { display: none; margin-left: auto; }
+.app[data-surface='llama'] .llama-status:not([hidden]) { display: inline-flex; }
+#server-pill:not([hidden]) ~ .llama-status { margin-left: 8px; }
+/* as opções do Llama Chat nas Preferências somem sem ele */
+.settings-row[hidden] { display: none; }
+/* A linha reserva o mesmo cabeçalho de 64 px; o apelido fica no rodapé. */
+.brand-row .pg-nav__brand { display: none; }
+/* Configurações → Chat: as partes dos ajustes do Llama Chat em abas, e o quadro com elas */
+.chat-settings[hidden] { display: none; }
+.chat-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.chat-tabs .mem-tab { min-height: 30px; padding: 2px 12px; font-size: 12px; }
+.chat-settings__card { padding: 8px 12px; }
+.chat-settings, .chat-settings__card { overflow-anchor: none; }
+#chat-settings-frame { display: block; width: 100%; height: 480px; border: 0; background: transparent; }

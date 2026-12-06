@@ -79,12 +79,18 @@ pub(super) fn line_for(view: &ServerView, quiet: bool) -> Line {
     }
 }
 
-/// Embrulha o destino dos eventos para marcar a hora do último evento que aparece na resposta.
-pub(super) fn track(sink: &EventSink) -> (EventSink, Arc<Mutex<Instant>>) {
+/// A marca do último sinal de vida da resposta, começando quieta. Quem não passa eventos (o Llama
+/// Chat repassa bytes) a renova a cada pedaço que chega.
+pub(super) fn mark() -> Arc<Mutex<Instant>> {
     let start = Instant::now()
         .checked_sub(QUIET)
         .unwrap_or_else(Instant::now);
-    let seen = Arc::new(Mutex::new(start));
+    Arc::new(Mutex::new(start))
+}
+
+/// Embrulha o destino dos eventos para marcar a hora do último evento que aparece na resposta.
+pub(super) fn track(sink: &EventSink) -> (EventSink, Arc<Mutex<Instant>>) {
+    let seen = mark();
     let marked = Arc::clone(&seen);
     let sink = Arc::clone(sink);
     let tracked: EventSink = Arc::new(move |event| {
@@ -155,9 +161,17 @@ impl Watch {
     }
 
     /// Para de ler e espera a última leitura terminar, para nenhuma linha chegar depois do fim.
-    pub(super) async fn stop(self) {
+    pub(super) async fn stop(mut self) {
         self.stop.notify_one();
-        let _ = self.task.await;
+        let _ = (&mut self.task).await;
+    }
+}
+
+/// Solto sem [`Watch::stop`] (o pedido do Llama Chat acaba dentro do stream da resposta, onde não
+/// dá para esperar), para de ler na hora.
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 

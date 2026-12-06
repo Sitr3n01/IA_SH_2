@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Json, Response};
@@ -182,6 +182,8 @@ pub async fn start(config: MockConfig) -> anyhow::Result<MockServer> {
     let app = Router::new()
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat))
+        .route("/v1/chat/completions/control", post(chat_control))
+        .route("/v1/models/{id}/props", get(model_props))
         .route("/v1/messages", post(anthropic))
         .route("/v1/messages/count_tokens", post(count_tokens))
         .route("/v1/responses", post(responses))
@@ -306,6 +308,61 @@ async fn models(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Json<V
     Json(json!({ "object": "list", "data": [entry] }))
 }
 
+/// `POST /v1/chat/completions/control`: a resposta é a de `set_reasoning_control`.
+async fn chat_control(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    record(
+        &shared,
+        &headers,
+        "/v1/chat/completions/control",
+        None,
+        &body,
+    );
+    match shared.control.state().reasoning_control {
+        Some(ReasoningControl::Done) => Json(json!({ "success": true })).into_response(),
+        Some(ReasoningControl::NotRunning) => (
+            StatusCode::CONFLICT,
+            Json(
+                json!({ "error": { "message": "o modelo não está rodando", "type": "conflict" } }),
+            ),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// `GET /v1/models/{id}/props`: a resposta é a de `set_model_props`.
+async fn model_props(
+    State(shared): State<Arc<Shared>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    shared
+        .requests
+        .lock()
+        .expect("requests lock")
+        .push(Recorded {
+            method: "GET".into(),
+            path: format!("/v1/models/{id}/props"),
+            wire: None,
+            body: Value::Null,
+            headers: header_pairs(&headers),
+        });
+    let answer = shared.control.state().model_props.get(&id).cloned();
+    match answer {
+        Some(PropsAnswer::Props(props)) => Json(props).into_response(),
+        Some(PropsAnswer::NotLoaded) => (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": { "message": "o modelo não está carregado", "type": "conflict" } })),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn count_tokens(
     State(shared): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -398,6 +455,29 @@ struct ControlState {
     monitor_snapshot: Option<Value>,
     /// O `exec_command` do Codex no roteiro de escrita vai sem pedir escalonamento do sandbox.
     plain_exec: bool,
+    /// Como `POST /v1/chat/completions/control` responde (`None` = 404, como um edge antigo).
+    reasoning_control: Option<ReasoningControl>,
+    /// O que `GET /v1/models/{id}/props` responde por modelo (sem entrada = 404).
+    model_props: std::collections::HashMap<String, PropsAnswer>,
+}
+
+/// Como o edge responde ao `POST /v1/chat/completions/control` (veja
+/// [`MockServer::set_reasoning_control`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasoningControl {
+    /// 200 `{"success":true}`.
+    Done,
+    /// 409: o modelo não está rodando.
+    NotRunning,
+}
+
+/// O que `GET /v1/models/{id}/props` responde (veja [`MockServer::set_model_props`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropsAnswer {
+    /// 200 com o `/props` do llama-server.
+    Props(Value),
+    /// 409: o modelo não está carregado.
+    NotLoaded,
 }
 
 /// Janela simulada: um prompt estimado maior que `n_ctx` recebe o 400 de estouro do contrato.
@@ -567,6 +647,22 @@ impl MockServer {
             .filter_map(|r| Some(tool_result_texts(r.wire?, &r.body)))
             .find(|t| !t.is_empty())
             .unwrap_or_default()
+    }
+
+    /// Como o edge responde ao `POST /v1/chat/completions/control` (`None` = 404, um edge
+    /// antigo). O corpo recebido fica em [`recorded`](Self::recorded).
+    pub fn set_reasoning_control(&self, control: Option<ReasoningControl>) {
+        self.control.state().reasoning_control = control;
+    }
+
+    /// O que `GET /v1/models/{id}/props` responde para `model_id` (`None` = 404, um edge
+    /// antigo). Cada leitura fica em [`recorded`](Self::recorded).
+    pub fn set_model_props(&self, model_id: &str, answer: Option<PropsAnswer>) {
+        let mut st = self.control.state();
+        match answer {
+            Some(a) => st.model_props.insert(model_id.to_owned(), a),
+            None => st.model_props.remove(model_id),
+        };
     }
 
     /// Quantos streamings de chat foram abandonados pelo cliente antes do fim.

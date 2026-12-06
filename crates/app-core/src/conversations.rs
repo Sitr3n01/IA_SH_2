@@ -230,6 +230,26 @@ pub struct ConversationWithMessages {
     pub messages: Vec<StoredMessage>,
 }
 
+/// Uma fala de uma conversa espelhada: o papel, o texto e quando foi dita (ms Unix).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirroredMessage {
+    pub role: MessageRole,
+    pub content: String,
+    pub created_at: i64,
+}
+
+/// Uma conversa de chat que mora em outra interface (o Llama Chat) e é copiada para cá como
+/// está nela agora. A cópia substitui o título e as falas anteriores; o projeto dado aqui fica.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirroredConversation {
+    pub id: String,
+    pub title: String,
+    pub model: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub messages: Vec<MirroredMessage>,
+}
+
 /// Banco das conversas.
 pub struct ConversationStore {
     conn: Mutex<Connection>,
@@ -648,6 +668,71 @@ impl ConversationStore {
             "UPDATE conversations SET project_id = NULL WHERE project_id = ?1",
             [project_id],
         )?)
+    }
+
+    /// Grava a cópia de uma conversa de outra interface: cria a conversa (modo chat) ou troca o
+    /// título e as falas dela pelos de agora, numa transação só. Uma conversa de agente com o
+    /// mesmo id não é tocada (erro).
+    pub fn mirror(&self, mirrored: &MirroredConversation) -> Result<()> {
+        validate_id(&mirrored.id)?;
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mode: Option<String> = tx
+            .query_row(
+                "SELECT mode FROM conversations WHERE id = ?1",
+                [&mirrored.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match mode.as_deref() {
+            None => {
+                tx.execute(
+                    "INSERT INTO conversations
+                        (id, title, mode, engine, model, created_at, updated_at, project_id)
+                     VALUES (?1, ?2, 'chat', NULL, ?3, ?4, ?5, NULL)",
+                    params![
+                        mirrored.id,
+                        mirrored.title,
+                        mirrored.model,
+                        mirrored.created_at,
+                        mirrored.updated_at
+                    ],
+                )?;
+            }
+            Some("chat") => {
+                tx.execute(
+                    "UPDATE conversations
+                     SET title = ?2, model = COALESCE(?3, model), updated_at = ?4
+                     WHERE id = ?1",
+                    params![
+                        mirrored.id,
+                        mirrored.title,
+                        mirrored.model,
+                        mirrored.updated_at
+                    ],
+                )?;
+                tx.execute(
+                    "DELETE FROM messages WHERE conversation_id = ?1",
+                    [&mirrored.id],
+                )?;
+            }
+            Some(_) => bail!("A conversa {} é de agente.", mirrored.id),
+        }
+        for (i, message) in mirrored.messages.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO messages (conversation_id, seq, role, content, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    mirrored.id,
+                    i as i64 + 1,
+                    message.role.as_str(),
+                    message.content,
+                    message.created_at
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// A pasta de trabalho do projeto, se ele tem uma.
@@ -1077,5 +1162,80 @@ mod tests {
     fn store_is_send_and_sync() {
         fn assert_both<T: Send + Sync>() {}
         assert_both::<ConversationStore>();
+    }
+
+    fn mirrored(id: &str, title: &str, texts: &[(MessageRole, &str)]) -> MirroredConversation {
+        MirroredConversation {
+            id: id.into(),
+            title: title.into(),
+            model: Some("qwen4".into()),
+            created_at: 1_000,
+            updated_at: 2_000,
+            messages: texts
+                .iter()
+                .enumerate()
+                .map(|(i, (role, content))| MirroredMessage {
+                    role: *role,
+                    content: (*content).into(),
+                    created_at: 1_000 + i as i64,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_mirror_creates_the_chat_and_then_replaces_its_messages() {
+        use MessageRole::{Assistant, User};
+        let (_d, _p, store) = open_tmp();
+        store
+            .mirror(&mirrored(
+                "llama-1",
+                "Oi",
+                &[(User, "oi"), (Assistant, "olá")],
+            ))
+            .unwrap();
+        let got = store.get("llama-1").unwrap().unwrap();
+        assert_eq!(got.conversation.mode, ConversationMode::Chat);
+        assert_eq!(got.conversation.title, "Oi");
+        assert_eq!(got.conversation.created_at, 1_000);
+        assert_eq!(got.conversation.updated_at, 2_000);
+        assert_eq!(got.messages.len(), 2);
+
+        // o usuário pôs a conversa num projeto aqui; a próxima cópia não o tira
+        store.set_project("llama-1", Some(4)).unwrap();
+        let mut next = mirrored(
+            "llama-1",
+            "Saudação",
+            &[(User, "oi"), (Assistant, "olá de novo"), (User, "tchau")],
+        );
+        next.updated_at = 3_000;
+        next.model = None;
+        store.mirror(&next).unwrap();
+        let got = store.get("llama-1").unwrap().unwrap();
+        assert_eq!(got.conversation.title, "Saudação");
+        assert_eq!(got.conversation.project_id, Some(4));
+        assert_eq!(got.conversation.model.as_deref(), Some("qwen4"));
+        assert_eq!(got.conversation.updated_at, 3_000);
+        let texts: Vec<_> = got.messages.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["oi", "olá de novo", "tchau"]);
+        assert_eq!(got.messages[2].seq, 3);
+    }
+
+    #[test]
+    fn a_mirror_never_touches_an_agent_conversation() {
+        let (_d, _p, store) = open_tmp();
+        let mut agent = new_conv("llama-2");
+        agent.mode = ConversationMode::Agent;
+        store.create(&agent).unwrap();
+        store
+            .append_message("llama-2", MessageRole::User, "tarefa")
+            .unwrap();
+        assert!(
+            store
+                .mirror(&mirrored("llama-2", "x", &[(MessageRole::User, "outra")]))
+                .is_err()
+        );
+        let got = store.get("llama-2").unwrap().unwrap();
+        assert_eq!(got.messages[0].content, "tarefa");
     }
 }

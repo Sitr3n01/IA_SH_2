@@ -32,6 +32,14 @@ fn build_backend() -> SharedBackend {
         // Se falhar, o aviso já foi guardado e aparece na interface.
         let _ = memory.start_memory().await;
     });
+    // O Llama Chat, a interface do chat. Sem a porta, o aviso já foi guardado e o chat usa a
+    // interface personalizada.
+    if let Ok(listener) = backend.bind_chat_ui(real::chat_ui::port_from_env()) {
+        let chat = backend.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = chat.serve_chat_ui(listener).await;
+        });
+    }
     Arc::new(backend)
 }
 
@@ -112,6 +120,7 @@ fn main() {
             commands::conversation_rename,
             commands::conversation_delete,
             commands::notices_take,
+            commands::chat_ui,
             commands::workdir_pick,
             commands::diagnostics_run,
             commands::startup_get,

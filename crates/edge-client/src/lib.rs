@@ -93,6 +93,21 @@ pub struct ModelCapabilities {
     pub structured_output: bool,
     /// O modelo lê imagens (o servidor carrega o projetor de visão dele).
     pub vision: bool,
+    /// O servidor sabe encerrar o raciocínio de uma resposta em andamento
+    /// (`POST /v1/chat/completions/control`). Ausente em servidores antigos: `false`.
+    pub reasoning_control: bool,
+}
+
+/// O que o edge respondeu a um pedido de controle de uma resposta em andamento (veja
+/// [`EdgeClient::end_reasoning`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ControlOutcome {
+    /// O servidor encerrou o raciocínio.
+    Done,
+    /// O modelo não está rodando (409) ou o servidor disse que não deu: a mensagem dele.
+    NotRunning(String),
+    /// O servidor não tem a rota (404 ou 405: um edge antigo; 501: o runtime não a tem).
+    Unsupported,
 }
 
 /// Uma mensagem da conversa (`role`: `system`, `user` ou `assistant`).
@@ -203,6 +218,38 @@ pub enum ChatEvent {
     Done { finish_reason: Option<String> },
 }
 
+/// O contexto que atendeu um pedido, lido dos cabeçalhos `X-CIA-Context-*` da resposta.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServedContext {
+    /// Degrau que atendeu (`64k`).
+    pub tier: Option<String>,
+    /// Tokens desse degrau.
+    pub window: Option<u32>,
+    /// `none`, `cold`, `switch`, `grow` ou `retry-grow`.
+    pub event: Option<String>,
+}
+
+impl ServedContext {
+    /// O servidor subiu o degrau de contexto para atender este pedido (`grow` ou `retry-grow`).
+    pub fn grew(&self) -> bool {
+        matches!(self.event.as_deref(), Some("grow" | "retry-grow"))
+    }
+}
+
+/// Resposta do edge repassada como veio (veja [`EdgeClient::forward_chat`]).
+pub struct Forwarded {
+    /// Código HTTP do edge.
+    pub status: u16,
+    /// `Content-Type` do edge (`text/event-stream` no streaming).
+    pub content_type: Option<String>,
+    /// `Retry-After` do edge, em segundos (o servidor ocupado).
+    pub retry_after_s: Option<u64>,
+    /// O contexto que atendeu (`X-CIA-Context-*`), quando o servidor diz.
+    pub context: Option<ServedContext>,
+    /// O corpo em pedaços, na ordem em que chegam.
+    pub body: stream::BoxStream<'static, Result<bytes::Bytes>>,
+}
+
 #[derive(Serialize)]
 struct StreamOptions {
     include_usage: bool,
@@ -232,6 +279,8 @@ pub struct EdgeClient {
 }
 
 const SHORT_TIMEOUT: Duration = Duration::from_secs(10);
+/// O `/props` de um modelo carregado responde na hora; sem resposta logo, o chamador segue sem ele.
+const PROPS_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl EdgeClient {
     /// Cria o cliente. `base_url` é a raiz do edge (ex.: `http://127.0.0.1:18090`).
@@ -382,6 +431,117 @@ impl EdgeClient {
             })
             .boxed()
     }
+
+    /// Repassa um corpo de `POST /v1/chat/completions` já montado por outra interface (o Llama
+    /// Chat) e devolve a resposta como veio, inclusive os erros: quem chama a entrega ao cliente.
+    /// Vai com a chave e com os cabeçalhos `X-CIA-Context` e `X-CIA-Sampling`, se dados.
+    ///
+    /// Só falha quando o edge não responde. Soltar o corpo cancela a requisição.
+    pub async fn forward_chat(
+        &self,
+        body: Vec<u8>,
+        context: Option<&str>,
+        sampling_header: Option<&str>,
+    ) -> Result<Forwarded> {
+        let url = join(&self.base_url, "/v1/chat/completions");
+        let mut req = self
+            .authed(self.http.post(url))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+        if let Some(context) = context {
+            req = req.header("x-cia-context", header_value(context, "X-CIA-Context")?);
+        }
+        if let Some(line) = sampling_header {
+            req = req.header("x-cia-sampling", header_value(line, "X-CIA-Sampling")?);
+        }
+        let resp = req.send().await?;
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        Ok(Forwarded {
+            status: resp.status().as_u16(),
+            content_type,
+            retry_after_s: retry_after_of(&resp),
+            context: served_context(&resp),
+            body: resp.bytes_stream().map(|c| c.map_err(Into::into)).boxed(),
+        })
+    }
+
+    /// Pede ao servidor que encerre o raciocínio da resposta `id` do modelo `model`
+    /// (`POST /v1/chat/completions/control`, ação `reasoning_end`): o modelo passa a responder.
+    ///
+    /// Um edge antigo não tem a rota (404 ou 405) e um runtime sem ela dá 501:
+    /// [`ControlOutcome::Unsupported`], sem erro. O
+    /// modelo parado (409) volta como [`ControlOutcome::NotRunning`], com o texto do servidor.
+    pub async fn end_reasoning(&self, id: &str, model: &str) -> Result<ControlOutcome> {
+        let url = join(&self.base_url, "/v1/chat/completions/control");
+        let resp = self
+            .authed(self.http.post(url))
+            .timeout(SHORT_TIMEOUT)
+            .json(&serde_json::json!({ "action": "reasoning_end", "id": id, "model": model }))
+            .send()
+            .await?;
+        let status = resp.status();
+        if matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ) {
+            return Ok(ControlOutcome::Unsupported);
+        }
+        let retry_after = retry_after_of(&resp);
+        let text = resp.text().await.unwrap_or_default();
+        let said = || {
+            serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v.pointer("/error/message")?.as_str().map(str::to_owned))
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| error::excerpt(&text))
+        };
+        if status == StatusCode::CONFLICT {
+            return Ok(ControlOutcome::NotRunning(said()));
+        }
+        if !status.is_success() {
+            return Err(error_from_response(status.as_u16(), retry_after, &text));
+        }
+        let done = serde_json::from_str::<Value>(&text)
+            .ok()
+            .is_some_and(|v| v.get("success").and_then(Value::as_bool) == Some(true));
+        Ok(if done {
+            ControlOutcome::Done
+        } else {
+            ControlOutcome::NotRunning(said())
+        })
+    }
+
+    /// O `/props` do llama-server de `id` (`GET /v1/models/{id}/props`), quando o modelo está
+    /// carregado. O edge nunca carrega o modelo por causa desta consulta: modelo parado (409),
+    /// desconhecido ou edge antigo (404 ou 405) dão `None`, sem erro.
+    pub async fn model_props(&self, id: &str) -> Result<Option<Value>> {
+        let mut url = self.base_url.clone();
+        url.path_segments_mut()
+            .map_err(|()| EdgeError::Protocol("endereço sem caminho".into()))?
+            .pop_if_empty()
+            .extend(["v1", "models", id, "props"]);
+        let resp = self
+            .authed(self.http.get(url))
+            .timeout(PROPS_TIMEOUT)
+            .send()
+            .await?;
+        if matches!(
+            resp.status(),
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::CONFLICT
+        ) {
+            return Ok(None);
+        }
+        let props: Value = check(resp)
+            .await?
+            .json()
+            .await
+            .map_err(|e| EdgeError::Protocol(format!("props ilegível: {e}")))?;
+        Ok(props.is_object().then_some(props))
+    }
 }
 
 fn parse_url(raw: &str) -> Result<Url> {
@@ -400,7 +560,7 @@ fn header_value(value: &str, name: &str) -> Result<reqwest::header::HeaderValue>
 }
 
 /// Lê os cabeçalhos `X-CIA-Context-*` da resposta.
-fn context_event(resp: &Response) -> Option<ChatEvent> {
+fn served_context(resp: &Response) -> Option<ServedContext> {
     let text = |name: &str| {
         resp.headers()
             .get(name)
@@ -408,13 +568,19 @@ fn context_event(resp: &Response) -> Option<ChatEvent> {
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     };
-    let tier = text("x-cia-context-tier");
-    let window = text("x-cia-context-window").and_then(|w| w.parse::<u32>().ok());
-    let event = text("x-cia-context-event");
-    (tier.is_some() || window.is_some() || event.is_some()).then_some(ChatEvent::Context {
-        tier,
-        window,
-        event,
+    let context = ServedContext {
+        tier: text("x-cia-context-tier"),
+        window: text("x-cia-context-window").and_then(|w| w.parse::<u32>().ok()),
+        event: text("x-cia-context-event"),
+    };
+    (context != ServedContext::default()).then_some(context)
+}
+
+fn context_event(resp: &Response) -> Option<ChatEvent> {
+    served_context(resp).map(|c| ChatEvent::Context {
+        tier: c.tier,
+        window: c.window,
+        event: c.event,
     })
 }
 
@@ -435,32 +601,40 @@ async fn check(resp: Response) -> Result<Response> {
     if status.is_success() {
         return Ok(resp);
     }
-    let retry_after = resp
-        .headers()
+    let retry_after = retry_after_of(&resp);
+    let text = resp.text().await.unwrap_or_default();
+    Err(error_from_response(status.as_u16(), retry_after, &text))
+}
+
+fn retry_after_of(resp: &Response) -> Option<u64> {
+    resp.headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    let text = resp.text().await.unwrap_or_default();
-    if status == StatusCode::BAD_REQUEST
-        && let Some(overflow) = error::parse_context_overflow(&text)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+/// O erro de uma resposta do edge que não deu certo (`status` fora de 2xx), a partir do código,
+/// do `Retry-After` e do corpo: o estouro de contexto, a recusa por memória ("não cabe"), a
+/// credencial, o servidor ocupado e o resto.
+pub fn error_from_response(status: u16, retry_after_s: Option<u64>, body: &str) -> EdgeError {
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if code == StatusCode::BAD_REQUEST
+        && let Some(overflow) = error::parse_context_overflow(body)
     {
-        return Err(overflow);
+        return overflow;
     }
-    if status == StatusCode::SERVICE_UNAVAILABLE
-        && let Some(message) = error::parse_capacity(&text)
+    if code == StatusCode::SERVICE_UNAVAILABLE
+        && let Some(message) = error::parse_capacity(body)
     {
-        return Err(EdgeError::Capacity { message });
+        return EdgeError::Capacity { message };
     }
-    let body = error::excerpt(&text);
-    let code = status.as_u16();
-    Err(match status {
+    let body = error::excerpt(body);
+    match code {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => EdgeError::Credential,
-        StatusCode::TOO_MANY_REQUESTS => EdgeError::Busy {
-            retry_after_s: retry_after,
-        },
-        s if s.is_server_error() => EdgeError::Server { status: code, body },
-        _ => EdgeError::Rejected { status: code, body },
-    })
+        StatusCode::TOO_MANY_REQUESTS => EdgeError::Busy { retry_after_s },
+        s if s.is_server_error() => EdgeError::Server { status, body },
+        _ => EdgeError::Rejected { status, body },
+    }
 }
 
 struct Decoder {

@@ -9,7 +9,7 @@
  * Contrato (JSON em camelCase, espelhando src/backend.rs):
  *   Settings    { nickname, fullName, sendShortcut: "enter"|"ctrl-enter", reduceMotion, model (chat), agentModel, engine, effort, agentWorkdir, claudeLoadUserConfig, startServer,
  *                 agentPermissionMode: "ask"|"edits"|"plan"|"full" }
- *   ModelInfo   { id, name, description, agentCapable, role: "chat"|"agent"|"both", vision (lê imagens) }
+ *   ModelInfo   { id, name, description, agentCapable, role: "chat"|"agent"|"both", vision (lê imagens), tools (usa ferramentas: a pesquisa na web do Llama Chat) }
  *   Attachment  { kind: "image"|"video", name, thumb (data URL), frames: [{ data (data URL), atMs|null }] }  (só no chat)
  *   ChatRequest { runId, mode: "chat"|"agent", conversationId, model (id), engine|null, effort, text, attachments: [Attachment],
  *                 projectId|null (só na 1ª mensagem),
@@ -71,12 +71,12 @@
   const qwen4Mode = (effort) => ({ thinking: "on", effort: { default: effort, selectable: ["low", "high"], experimental: ["xhigh"] },
     sampling: sampling(1.0, 0.95, 20, 0.0, 0.0, 1.0), samplingWhenThinkingOff: sampling(0.7, 0.8, 20, 0.0, 1.5, 1.0), maxTokens: 16384 });
   const demoModels = [
-    { id: "qwen-4-35b", name: "Qwen 4 35B", description: "Modelo local de agente, com contexto longo", agentCapable: true, role: "both", vision: true,
+    { id: "qwen-4-35b", name: "Qwen 4 35B", description: "Modelo local de agente, com contexto longo", agentCapable: true, role: "both", vision: true, tools: false,
       profile: { fixed: false, autoCeiling: "512k", reasoningQualified: true, thinkingToggle: true,
         tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072), tier("256k", "256k", 262144),
           tier("512k", "512k", 524288), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
         modes: { chat: qwen4Mode("low"), agent: qwen4Mode("high") } } },
-    { id: "gpt-oss-20b", name: "gpt-oss 20B", description: "Modelo local com raciocínio ajustável", agentCapable: true, role: "both", vision: false,
+    { id: "gpt-oss-20b", name: "gpt-oss 20B", description: "Modelo local com raciocínio ajustável", agentCapable: true, role: "both", vision: false, tools: false,
       profile: { fixed: false, autoCeiling: "128k", reasoningQualified: true, thinkingToggle: false,
         tiers: [tier("32k", "32k", 32768), tier("128k", "128k", 131072)],
         modes: {
@@ -84,7 +84,7 @@
             sampling: sampling(1.0, 1.0, 0, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 8192 },
           agent: { thinking: "on", effort: { default: "medium", selectable: ["low", "medium", "high"], experimental: [] },
             sampling: sampling(1.0, 1.0, 0, 0.0, 0.0, 1.0), samplingWhenThinkingOff: {}, maxTokens: 16384 } } } },
-    { id: "gemma-12b-qat", name: "Gemma 12B QAT", description: "Modelo local de contexto longo", agentCapable: true, role: "both", vision: true,
+    { id: "gemma-12b-qat", name: "Gemma 12B QAT", description: "Modelo local de contexto longo", agentCapable: true, role: "both", vision: true, tools: true,
       profile: { fixed: false, autoCeiling: "256k", reasoningQualified: true, thinkingToggle: true,
         tiers: [tier("32k", "32k", 32768), tier("256k", "256k", 262144), tier("1024k", "1M", 1048576, { experimental: true, admissible: false })],
         modes: {
@@ -682,6 +682,17 @@
     windowTheme: dark => inTauri ? call("window_theme", { dark }) : Promise.resolve(),
     /** Avisos de inicialização (cada um sai uma vez). */
     noticesTake: async () => inTauri ? call("notices_take") : [],
+    /**
+     * Onde está o Llama Chat (a interface do chat): { url, reason }. Na prévia, `?chatui=<url>`
+     * aponta para um Llama Chat de teste (o do `cargo test ... chat_ui_preview`).
+     */
+    chatUi: async () => {
+      if (inTauri) return call("chat_ui");
+      const url = new URLSearchParams(location.search).get("chatui");
+      return /^http:\/\/127\.0\.0\.1:\d+$/.test(url || "")
+        ? { url, reason: null }
+        : { url: null, reason: "O Llama Chat não roda na prévia." };
+    },
     /** Resposta a um pedido de permissão do agente: decision = "once" | "session" | "deny". */
     permissionAnswer: (requestId, decision) => {
       if (inTauri) return call("permission_answer", { answer: { requestId, decision } });

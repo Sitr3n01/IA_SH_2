@@ -36,7 +36,7 @@ settingsSearch.addEventListener("keydown", event => {
 dialog.addEventListener("close", () => {
   settingsSearch.value = ""; filterSettings();
   if (settingsOpener && settingsOpener.getClientRects().length) settingsOpener.focus();
-  else if (document.activeElement === document.body) document.querySelector("#open-nav").focus();
+  else if (document.activeElement === document.body) document.querySelector("#sidebar-toggle").focus();
 });
 
 const profileNickname = document.querySelector("#profile-nickname");

@@ -307,7 +307,9 @@
 
   /* Atualização a partir do backend */
   window.refreshConversations = function refreshConversations() {
-    return Api.conversationList(LIST_LIMIT).then(list => {
+    return Api.conversationList(LIST_LIMIT).then(all => {
+      // as conversas do Llama Chat ficam na barra lateral dele; a cópia no conversas.db não aparece aqui
+      const list = all.filter(c => !c.id.startsWith("llama-"));
       const running = activeRun && activeRun.conversationId;
       const kept = conversations.filter(c => c.pending && c.id === running && !list.some(x => x.id === c.id));
       conversations = [...kept, ...list];

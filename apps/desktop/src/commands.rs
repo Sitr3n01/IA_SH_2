@@ -312,6 +312,14 @@ pub async fn notices_take(backend: State<'_, SharedBackend>) -> Result<Vec<Strin
     backend.notices_take().await
 }
 
+/// Onde está o Llama Chat (a interface do chat), ou por que ele não abriu.
+#[tauri::command]
+pub async fn chat_ui(
+    backend: State<'_, SharedBackend>,
+) -> Result<crate::backend::ChatUiInfo, String> {
+    backend.chat_ui().await
+}
+
 /// Abre o diálogo nativo de pasta e devolve o caminho escolhido, ou `None` se o usuário cancelou.
 ///
 /// É o único jeito de a interface abrir um diálogo: o plugin `dialog` fica registrado só aqui,

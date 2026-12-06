@@ -664,6 +664,94 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - um passo `chat-imagem` no teste ao vivo, quando houver um modelo com visão no servidor;
   - o agente não recebe anexos (cada motor tem o seu jeito de mandar imagem pelo ACP).
 
+## A28. O chat é o Llama Chat; Chat | Agente no cabeçalho
+- **Estado:** implementado em 05/12, com QA de usabilidade no navegador e no **Tauri/WebView2 em demonstração**, contra o `mock-llm`. O envio na janela nativa, o retorno em streaming e a cópia para o banco foram conferidos. **Faltam o modelo real e a pesquisa Exa com ferramentas qualificadas**, com o OK do dono para o servidor/GPU. Veja [o QA de 05/12](RESULTADOS-LLAMA-CHAT-20261205.md).
+- **O pedido:** usar o chat do Llama Chat (a interface do llama.cpp) e o modo agente do app, com um botão como o do Claude Desktop separando as duas interfaces; sem a logo do llama; as conversas do chat no `conversas.db`; a interface de chat do app como reserva ("Interface personalizada").
+- **Feito:**
+  - **A interface:** `apps/desktop/llama-chat/b12973`, copiada do `llama-server` b12973 sem mudanças (MIT, `LICENSE` e `ORIGEM.md` ao lado), embutida no executável pelo `build.rs`. O que o app acrescenta fica em `llama-chat/ia-sh`:
+    - `llama.css` troca a logo pelo ícone de barra lateral;
+    - `llama.js` faz o tema seguir o do app, liga a pesquisa pelo Exa na primeira visita (MCP direto do navegador) e copia as conversas.
+  - **O servidor local (`src/real/chat_ui.rs`, porta 18120, `IA_SH_CHAT_PORT`):**
+    - serve a interface e responde o `/props` de um llama-server com o modelo de chat do app;
+    - repassa o `/v1/chat/completions` ao edge (`EdgeClient::forward_chat`) com a chave do Gerenciador de Credenciais, que nunca chega à página;
+    - o pedido entra na vaga única (o árbitro), com o contexto e a amostragem das preferências do modelo;
+    - sem `function_calling` qualificado, o pedido segue sem ferramentas (o edge recusaria o pedido inteiro); o `reasoning_effort` do corpo sai (o esforço vem das preferências);
+    - recusa outro `Host` (DNS rebinding) e, fora do `GET`, outra página (`Origin`); a página só abre dentro do app (`frame-ancestors`).
+  - **As conversas:** a cada 4 s, o `llama.js` lê o IndexedDB do Llama Chat e manda o ramo atual de cada conversa que mudou para `POST /ia-sh/conversas`. Elas entram no `conversas.db` como `llama-<id>` (modo chat, `ConversationStore::mirror`), com o título e as falas do usuário e do assistente (ferramentas e raciocínio ficam fora). Apagar no Llama Chat apaga a cópia.
+    - As cópias não aparecem nos Recentes do app: as conversas do Llama Chat ficam na barra lateral dele (pedido do dono, 05/12). Mesmo assim, a interface personalizada recusa continuar uma delas (o backend), porque a próxima cópia apagaria o que fosse escrito.
+  - **A interface do app (`ui/superficie.js`):**
+    - o seletor Chat | Agente no cabeçalho, com o seletor de modo do compositor escondido;
+    - cada interface tem a sua barra lateral: no Chat, só a do Llama Chat (a do app some, com o botão de abrir); no Agente, só a do app;
+    - no Chat, o cabeçalho mostra o modelo;
+    - Configurações → Chat → "Interface do chat" (Llama Chat ou Personalizada);
+    - sem o Llama Chat (porta ocupada, demonstração), o chat usa a personalizada e avisa uma vez.
+  - **Testes:** 11 em `tests_chat_ui.rs` (a página, o `/props`, o repasse, a vaga única, o servidor fora, a guarda, a cópia, a recusa da personalizada e a porta ocupada), 2 no `app-core` e 2 no `edge-client`. A prévia manual é o `chat_ui_preview` (`#[ignore]`).
+- **Sem a sensação de app embutido (05/12, pedido do dono, as cinco fases do plano):**
+  - **Layout:** o Llama Chat ocupa a janela toda, sem moldura. O cabeçalho do app fica por cima dele e começa onde a conversa dele começa: a página conta a borda (`llama.js`, mensagem `barra`) e o app a usa em `--llama-borda`. A barra lateral dele vira a coluna do app (`llama.css`), e as páginas dele começam abaixo do cabeçalho (`pt-(--page-top)` e `--chat-tabs-offset`).
+  - **Identidade:** o `build.rs` tira do `ui/ahri.css` os dois blocos de variáveis (com o prefixo `--ahri-` e o escuro em `:root.dark`) e o servidor local os serve em `/ia-sh/ahri-tema.css`. O `llama.css` aponta as variáveis do Llama Chat (`--surface-*`, `--fg-*`, `--line-*`, `--action-primary`, `--font-sans`) para elas, e dá ao compositor o vidro e ao balão do usuário a cor do app.
+  - **Português:** a tabela `TRANSLATIONS` (`chat_ui.rs`) troca os textos ao servir os módulos, cada um com o que o cerca (para não trocar uma tecla com o mesmo nome). O teste `every_translation_finds_its_text` aponta o que sumir numa versão nova. Os arquivos saem sempre com `no-cache`: guardados como imutáveis, uma tradução nova não chegaria a quem já abriu o app.
+  - **Uma coisa de cada:** o seletor de modelo e o esforço do Llama Chat saem (vale o menu do app); o botão de configurações dele sai; Preferências → Chat ganhou "Pesquisa na web" (liga ou desliga o Exa na configuração dele) e "Ajustes avançados do chat" (abre a tela de ajustes dele, sem o tema e a chave, que são do app).
+  - **Comportamento:** a troca Chat | Agente usa a transição das telas; o cursor vai para a caixa de texto; o Ctrl+K começa uma conversa nova dentro do chat; o Llama Chat carrega escondido na abertura; a resposta de erro do edge vira o texto do app (`EdgeClient::error_from_response`; a recusa por memória chega como "Não cabe agora.").
+  - **Testes:** 3 novos em `tests_chat_ui.rs` (a tabela de tradução, o módulo em português e a recusa com o texto do app), e o da página confere o tema Ahri, o idioma e o `no-cache`.
+- **O seletor na barra e um balão só (05/12, pedido do dono):**
+  - o seletor Chat | Agente fica no alto da barra lateral aberta (na do app, no lugar do apelido; na do Llama Chat, por cima, no mesmo lugar, com o botão dela à direita) e, com a barra recolhida, no cabeçalho (`placeSwitch` em `superficie.js`);
+  - Configurações → Chat reúne a interface, a pesquisa na web e os ajustes do Llama Chat: uma cópia dele com `?ajustes=1` mostra só as opções, as partes viram abas do app (mensagens `secoes`, `secao` e `altura`), e mudar um ajuste avisa a cópia da conversa (o evento `storage`), que relê quando o balão fecha;
+  - o Ctrl+K dentro do chat volta a ser o "Buscar" do Llama Chat (a dica dele diz isso);
+  - a troca Chat | Agente tem uma transição própria (`data-vt="superficie"` em `ahri.css`): a janela se dissolve no lugar em 180 ms e o seletor fica parado. A ida ao início vai direto (`goHome`, sem `hashchange`), para não disparar a transição de tela por cima;
+  - o botão "Configurações" da barra do Llama Chat (e o atalho dele, que leva a `#/settings`) abre o balão do app em Chat (mensagem `configuracoes`). Aberto num endereço de ajustes, ele volta à conversa sem abrir o balão;
+  - **o "Error 500" do Llama Chat:** é a página de erro dele quando o servidor local cai e ele precisa de uma parte que ainda não carregou (reproduzido parando a prévia). No app, o servidor vive enquanto o app vive.
+- **Ficou:**
+  - a conferência no app real (acima);
+  - a qualificação dos ajustes de amostragem e parâmetros extras contra o contrato do edge; diálogos auxiliares de MCP/importação ainda não tiveram QA completo;
+  - os anexos do Llama Chat não vão para o `conversas.db` (só o texto);
+  - o console mostra um erro do service worker do Llama Chat: o app não o serve, de propósito, para a interface não ficar presa em cache;
+  - o agente do Llama Chat (as ferramentas do `llama-server`, `--tools`) não passa pelo edge: se o dono quiser evoluir por aí, o servidor local do app precisa implementar o `/tools` com as regras de permissão do app.
+
+- **QA e correções de usabilidade (05/12, continuação do Codex):**
+  - **Sidebar:** o hover era confundido com a abertura fixada, movia o botão durante o clique e deixava o seletor sobre ele. O layout agora usa `aside.is-expanded`, observa a classe e mantém o botão parado durante o hover. Ciclos de abrir/recolher/reabrir passaram no navegador e no WebView2.
+  - **Rascunho:** salvar ajustes recarregava a conversa e apagava o texto não enviado. A ponte `ia-sh/estado.js`, presa ao b12973, relê a configuração e o modelo sem desmontar o editor ou o stream.
+  - **Ajustes concorrentes:** salvar o formulário podia religar a pesquisa que o app acabara de desligar. O módulo servido relê o estado atual e aplica só os campos editados no formulário. Conferidos os dois sentidos do interruptor, seguidos de outra edição e salvamento.
+  - **Acabamento:** sem o botão móvel de sidebar nem o fundo opaco dentro dos ajustes; 167 traduções de rótulos/descrições; controles do roteador e do seletor de modelos interno escondidos; troca de abas preserva o foco e a rolagem; a redução de movimento do app alcança os dois iframes.
+  - **Falha na abertura:** sem resposta do iframe em 10 s, o chat volta à interface personalizada e avisa, em vez de deixar uma janela vazia.
+  - **Verificação:** 14 testes do chat, 84 do app-core e 48 do edge-client; clippy do desktop com todos os alvos, fmt e sintaxe JavaScript limpos. Nenhum teste de motor foi selecionado, nem servidor/GPU real acessado. A prévia manual segue ignorada na suíte normal.
+
+- **Segundo refino: controles, movimento e efeitos (05/12, pedido do dono):**
+  - **Estado único:** `ia.sidebarExpanded` controla Chat, Agente e a interface personalizada. A escolha persiste na troca de modo e ao reabrir; a navegação e o tamanho do iframe não a sobrescrevem. A janela controla o store `mt` do Llama Chat por `estado.js`.
+  - **Posições constantes:** um único grupo no canto superior esquerdo, primeiro abrir/recolher, depois Chat | Agente; sem mover os elementos entre pais. Na prévia: x=12 e x=52, respectivamente, com barra aberta ou recolhida nos dois modos. O título acompanha o espaço disponível (x=290 aberta, x=156 recolhida). A primeira ação das duas barras alinha em y=72, com altura de 40 px.
+  - **Animação substituída:** sai a dissolução da janela inteira e o `placeSwitch` descritos acima. A coluna e os controles ficam parados durante a troca; a lista entra 6 px em 200 ms e a conversa 4 px em 180 ms. O indicador do seletor desliza, com novos SVGs de conversa e terminal. Abrir/recolher desliza em 220 ms. Reduzir movimento desativa tudo.
+  - **Efeitos:** mesma sombra, vidro e raio nos compositores; sem halo extra ao focar e sem sombra larga nas colunas fixas. Menus e diálogos mantêm sua profundidade própria.
+  - **Corridas de navegação:** trocar de modo cancela a transição anterior, inclusive a abertura da página Servidor. A troca de tema aplica direto para não engolir o clique seguinte no modo.
+  - **Verificação:** ciclos abertos/recolhidos, recarga, interface personalizada, retorno de Servidor, teclado, rascunho e envio pelo mock; janela mínima de 960 × 640; posições conferidas no navegador com CSP e ciclos na demonstração Tauri. Efeitos calculados iguais nos temas claro/escuro. Reexecutados os 14 testes do chat, build, clippy, fmt e sintaxe JS. [Capturas e detalhes](RESULTADOS-LLAMA-CHAT-20261205.md#segundo-refino-controles-movimento-e-efeitos).
+
+- **Análise da integração e terceiro refino (05/12, pedido do dono):** a [análise](ANALISE-LLAMA-CHAT-20261205.md) comparou o Llama Chat b12973, o backend e a interface; o dono pediu os itens só do app (1, 3, 5 e 6 da seção 7).
+  - **Feito:** a linha de estado sobre o Llama Chat (`GET /ia-sh/estado`, pílula no cabeçalho: fila, carga do modelo, leitura do contexto); a pesquisa na web avisa quando o modelo de chat não usa ferramentas (nota em Configurações → Chat e aviso único na conversa, pelo cabeçalho `x-ia-sh-sem-ferramentas`); fora da vista o "Pular o raciocínio", a parte Voz, o microfone e os ajustes das @-menções. 228 testes do desktop, clippy e fmt limpos; conferido na prévia com o mock. [Resultado](RESULTADOS-LLAMA-CHAT-20261205.md#terceiro-refino-linha-de-estado-e-o-que-não-funciona-fora-da-vista).
+  - **Compartilhar (decisão do dono, 05/12: esconder):** feito. O `MODULE_PATCHES` tira o botão e os itens de menu e fecha o diálogo; teste `sharing_to_hugging_face_is_gone`, conferido na prévia com o mock.
+  - **Amostragem (decisão do dono, 05/12: esconder os campos):** feito. O `llama.js` esconde os seis campos que o app manda com `apply=override` e põe no lugar uma linha que aponta para Modelos e agentes; conferido na prévia.
+  - **Menus da barra lateral em português (06/12, pedido do dono):** o menu da conversa, o submenu e a janela de grupos, renomear, apagar, a seção Fixadas, as dicas dos botões e o modo de seleção entram na tabela `TRANSLATIONS`. O item que renomeia passa de "Editar" a "Renomear".
+  - **Janelas, importar e exportar e erros em português (06/12, pedido do dono):** mais cerca de 80 entradas na `TRANSLATIONS`: as janelas de mensagem (apagar, ramificar, editar, descartar), Importar e exportar, os avisos e os erros que podem aparecer aqui. Ficam em inglês os textos de recursos que o app não usa (modelos do roteador, voz, MCP, Hugging Face, chave de API).
+  - **As pendências fechadas (06/12, pedido do dono; quatro subagentes Sonnet, integração minha):**
+    - **App (`chat_ui.rs`, `llama.js`, `edge-client`, `mock-llm`):**
+      - "Pular o raciocínio" condicionado a `capabilities.reasoning_control`, com a rota `POST /v1/chat/completions/control` repassada ao edge sem pedir a vaga e só com uma resposta do Llama Chat em andamento;
+      - o `/props` com `default_generation_settings.params` do perfil e, com o edge novo, os campos reais do llama-server (uma consulta por montagem, cache de 10 s);
+      - "Tentar com <degrau>" (cabeçalhos `x-ia-sh-tentar-com` e `x-ia-sh-degrau`, só naquele pedido);
+      - "Ampliando o contexto" no `/ia-sh/estado`;
+      - 232 traduções novas (219 no `traducoes.json`, 13 do layout);
+      - o âmbar e o vermelho do Llama Chat apontando para a tinta do Ahri.
+    - **Servidor (`IA_local_server`, card S16, sem commit):** `POST /v1/chat/completions/control` e `GET /v1/models/{id}/props`, que nunca carregam um modelo nem pegam a vaga, e `capabilities.reasoning_control` lido dos bytes do runtime.
+    - **Motores:** a casa isolada do Codex sem plugins, apps e checagem de atualização (o `git init` da sincronização de plugins chegou a segurar a suíte).
+    - **Teste instável:** `an_idle_agent_session_is_closed_and_the_next_turn_gets_the_history` passa de 600 ms para 2 s de prazo, porque corria com o fim do `chat_send`.
+    - **Verificação:**
+      - workspace: 554 testes passando, 0 falhas, 3 ignorados; clippy com `-D warnings` e fmt limpos; nenhum `git` do Codex sobrando;
+      - servidor: `go vet`, os testes do `internal/edge` e o `gofmt` limpos;
+      - prévia com o mock nos dois temas. [Resultado](RESULTADOS-LLAMA-CHAT-20261205.md#quarto-refino-as-pendências-0612).
+  - **Ficou com o dono:**
+    - instalar o edge novo e testar com GPU: confirmar o campo `reasoning_control` do pedido, o `id` aceito pelo controle, o formato do `/props` e o estado `ready` do `/running`;
+    - levar o código do servidor aos branches `feat/roster-qwen4-20261204` e `feat/context-tiers-edge`;
+    - o deploy do A27 (visão);
+    - conferir no app Tauri real.
+  - **Era a decisão:** a aba Amostragem do Llama Chat tem seis campos sem efeito, porque o app manda `apply=override` (esconder esses campos ou mandar `apply=fill` nos pedidos do Llama Chat).
+  - **Ficou (fechado em 06/12, veja abaixo):** o botão "Tentar com <degrau>" na recusa por memória dentro do Llama Chat; preencher `default_generation_settings.params` no `/props`; no servidor, a rota `/v1/chat/completions/control` (para o "Pular o raciocínio" voltar) e um `/props` por modelo; conferir no app Tauri real a pílula e o aviso das ferramentas.
+
 ## Decisões que esperam o dono
 1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.
 2. ~~O atalho do ping de saúde do Claude Desktop~~: fica ligado (dono, 03/12).

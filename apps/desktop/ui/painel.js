@@ -32,26 +32,39 @@ function motionAllowed() {
 }
 /** A transição mais recente: só ela tira a marca `data-vt` ao terminar. */
 let transitionToken = 0;
+let runningTransition = null;
+/** Uma escolha explícita de modo vence a navegação cuja animação ainda não aplicou a tela. */
+function cancelVisualTransition() {
+  ++transitionToken;
+  runningTransition?.skipTransition();
+  runningTransition = null;
+  delete document.documentElement.dataset.vt;
+}
 /**
- * Aplica `update` dentro de uma transição de visualização (`kind`: "route" ou "theme"), quando o
- * movimento está liberado e a janela está à vista; senão, aplica direto. O CSS (ahri.css) decide
- * o que se move: na troca de tela, o compositor desliza e o conteúdo esmaece.
+ * Anima a navegação quando o movimento está liberado e a janela está à vista.
+ * O tema aplica direto. Na troca de tela, o compositor desliza e o conteúdo esmaece.
  */
 function withTransition(kind, update) {
   const root = document.documentElement;
+  // O tema é aplicado diretamente: uma captura da janela não pode engolir o próximo clique.
+  if (kind === "theme") { update(); return; }
+  cancelVisualTransition();
   if (!document.startViewTransition || !motionAllowed() || document.visibilityState !== "visible") { update(); return; }
-  const token = ++transitionToken;
+  const token = transitionToken;
   root.dataset.vt = kind;
-  const transition = document.startViewTransition(update);
+  const transition = document.startViewTransition(() => { if (token === transitionToken) update(); });
+  runningTransition = transition;
   // trocar de tela de novo antes do fim pula esta transição: não é erro
   transition.ready.catch(() => {});
   // só a última transição limpa a marca; a pulada não a tira da que está rodando
-  transition.finished.finally(() => { if (token === transitionToken) delete root.dataset.vt; });
+  transition.finished.finally(() => { if (token === transitionToken) { delete root.dataset.vt; runningTransition = null; } });
 }
 function closeNavigation() {
   app.classList.remove("nav-open");
   document.querySelector("#nav-scrim").hidden = true;
-  document.querySelector("#open-nav").setAttribute("aria-expanded", "false");
+  if (matchMedia("(max-width: 760px)").matches) {
+    document.dispatchEvent(new CustomEvent("ia:sidebar-request", { detail: { expanded: false } }));
+  }
 }
 /* As mensagens do chat ficam em #chat-messages; as do agente, antes da pilha de atividade. */
 function threadNodes(view) {
@@ -264,8 +277,9 @@ function measureScrollGutter() {
 }
 measureScrollGutter();
 window.addEventListener("resize", measureScrollGutter);
+// a conversa nova fica no modo de agora: é o seletor Chat | Agente do cabeçalho que o escolhe (superficie.js)
 document.querySelectorAll("[data-new]").forEach(el => el.addEventListener("click", () => {
-  homeInput.value = ""; setMode("Chat"); focusHomeOnShow = true; navigate("inicio");
+  homeInput.value = ""; focusHomeOnShow = true; navigate("inicio");
 }));
 document.querySelectorAll("[data-prompt]").forEach(el => el.addEventListener("click", () => {
   homeInput.value = el.dataset.prompt; setMode(el.hasAttribute("data-agent") ? "Agente" : "Chat"); updateForms(); homeInput.focus();
@@ -332,17 +346,6 @@ function syncEnvironment() {
 }
 document.querySelector("#model-select").addEventListener("change", syncEnvironment);
 document.querySelector("#engine-select").addEventListener("change", syncEnvironment);
-document.querySelector("#collapse-nav").addEventListener("click", () => {
-  if (matchMedia("(max-width: 760px)").matches) { closeNavigation(); document.querySelector("#open-nav").focus(); }
-  else { app.classList.add("nav-collapsed"); document.querySelector("#open-nav").focus(); }
-});
-document.querySelector("#open-nav").addEventListener("click", () => {
-  if (matchMedia("(max-width: 760px)").matches) {
-    app.classList.add("nav-open"); document.querySelector("#nav-scrim").hidden = false;
-    document.querySelector("#open-nav").setAttribute("aria-expanded", "true");
-    document.querySelector("#collapse-nav").focus();
-  } else { app.classList.remove("nav-collapsed"); document.querySelector("#collapse-nav").focus(); }
-});
 document.querySelector("#nav-scrim").addEventListener("click", closeNavigation);
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") closeNavigation();

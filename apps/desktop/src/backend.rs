@@ -139,6 +139,9 @@ pub struct ModelInfo {
     pub role: String,
     /// O modelo lê imagens: o + do compositor só envia anexos para ele.
     pub vision: bool,
+    /// O modelo usa ferramentas (`function_calling`): sem isso, a pesquisa na web e as
+    /// ferramentas do Llama Chat ficam de fora do pedido.
+    pub tools: bool,
     /// Degraus de contexto, raciocínio e padrões por modo (o bloco `cia`, já resolvido).
     pub profile: ProfileView,
 }
@@ -1114,6 +1117,16 @@ pub fn checked_title(raw: &str) -> Result<String, String> {
     required("O título", raw, limits::CONVERSATION_TITLE)
 }
 
+/// O Llama Chat, a interface do chat: o endereço dele ou por que não abriu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatUiInfo {
+    /// `http://127.0.0.1:<porta>`, quando está no ar.
+    pub url: Option<String>,
+    /// Por que não está, para a interface dizer e usar a personalizada.
+    pub reason: Option<String>,
+}
+
 /// Quem segura o servidor agora.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -1273,6 +1286,13 @@ pub trait Backend: Send + Sync + 'static {
     /// Avisos de inicialização (por exemplo, configuração inválida). Cada aviso sai uma vez só.
     async fn notices_take(&self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
+    }
+    /// Onde está o Llama Chat (o chat padrão), ou por que ele não está disponível.
+    async fn chat_ui(&self) -> Result<ChatUiInfo, String> {
+        Ok(ChatUiInfo {
+            url: None,
+            reason: Some("O Llama Chat não roda na demonstração.".into()),
+        })
     }
     /// Encerra o que ficou aberto (sessões de agente) ao fechar o app.
     async fn shutdown(&self) {}

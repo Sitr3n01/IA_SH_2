@@ -95,6 +95,67 @@ async fn stream_com_raciocinio_texto_uso_e_fim() {
 }
 
 #[tokio::test]
+async fn repasse_leva_o_corpo_e_os_cabecalhos_e_devolve_o_sse_como_veio() {
+    let s = server().await;
+    s.set_chat_script(ChatScript {
+        reasoning: vec![],
+        content: vec!["Oi".into()],
+        prompt_tokens: 2,
+        completion_tokens: 1,
+    });
+    let body = br#"{"model":"mock-agent","stream":true,"messages":[{"role":"user","content":"oi"}],"timings_per_token":true}"#;
+    let fwd = client(&s)
+        .forward_chat(body.to_vec(), Some("auto"), Some("temperature=0.5"))
+        .await
+        .unwrap();
+    assert_eq!(fwd.status, 200);
+    assert!(fwd.content_type.unwrap().starts_with("text/event-stream"));
+    let raw: Vec<u8> = fwd
+        .body
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .flat_map(|chunk| chunk.unwrap().to_vec())
+        .collect();
+    let text = String::from_utf8(raw).unwrap();
+    assert!(text.contains(r#""content":"Oi""#), "{text}");
+    assert!(text.contains("[DONE]"));
+
+    let sent = s.recorded().into_iter().last().unwrap();
+    assert_eq!(sent.path, "/v1/chat/completions");
+    // o corpo vai como veio, até os campos que o cliente não conhece
+    assert_eq!(sent.body["timings_per_token"], true);
+    let header = |name: &str| {
+        sent.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(header("authorization").as_deref(), Some("Bearer segredo"));
+    assert_eq!(header("x-cia-context").as_deref(), Some("auto"));
+    assert_eq!(header("x-cia-sampling").as_deref(), Some("temperature=0.5"));
+    assert_eq!(header("x-cia-client").as_deref(), Some("ia-sh"));
+}
+
+#[tokio::test]
+async fn repasse_devolve_o_erro_do_edge_sem_trocar() {
+    let s = server().await;
+    s.set_chat_rejection(Some(Rejection {
+        status: 503,
+        retry_after_s: None,
+    }));
+    let fwd = client(&s)
+        .forward_chat(
+            br#"{"model":"mock-agent","messages":[]}"#.to_vec(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fwd.status, 503);
+}
+
+#[tokio::test]
 async fn stream_padrao_do_mock() {
     let s = server().await;
     let events: Vec<_> = client(&s).chat_stream(request()).collect().await;
@@ -666,4 +727,121 @@ async fn a_recusa_por_memoria_so_chega_as_rotas_dos_motores_quando_pedido() {
     let big = serde_json::json!({ "model": "mock-agent", "stream": false,
         "messages": [{ "role": "user", "content": "a".repeat(3 * 1024 * 1024) }] });
     assert_eq!(post("/v1/chat/completions", &big, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn capacidade_de_pular_o_raciocinio_ausente_vale_falso() {
+    let s = server().await;
+    let c = client(&s);
+    s.set_model_capabilities(
+        "mock-agent",
+        Some(serde_json::json!({ "reasoning": true, "reasoning_control": true })),
+    );
+    assert!(
+        c.list_models().await.unwrap()[0]
+            .capabilities
+            .reasoning_control
+    );
+    s.set_model_capabilities("mock-agent", Some(serde_json::json!({ "reasoning": true })));
+    assert!(
+        !c.list_models().await.unwrap()[0]
+            .capabilities
+            .reasoning_control
+    );
+}
+
+#[tokio::test]
+async fn pular_o_raciocinio_cobre_o_edge_novo_o_modelo_parado_e_o_antigo() {
+    use edge_client::ControlOutcome;
+    use mock_llm::ReasoningControl;
+    let s = server().await;
+    let c = client(&s);
+    // edge antigo: 404, sem erro
+    assert_eq!(
+        c.end_reasoning("chatcmpl-1", "mock-agent").await.unwrap(),
+        ControlOutcome::Unsupported
+    );
+    s.set_reasoning_control(Some(ReasoningControl::Done));
+    assert_eq!(
+        c.end_reasoning("chatcmpl-1", "mock-agent").await.unwrap(),
+        ControlOutcome::Done
+    );
+    let sent = s
+        .recorded()
+        .into_iter()
+        .rfind(|r| r.path == "/v1/chat/completions/control")
+        .unwrap();
+    assert_eq!(
+        sent.body,
+        serde_json::json!({ "action": "reasoning_end", "id": "chatcmpl-1", "model": "mock-agent" })
+    );
+    assert!(
+        sent.headers
+            .iter()
+            .any(|(k, v)| k == "authorization" && v == "Bearer segredo")
+    );
+    s.set_reasoning_control(Some(ReasoningControl::NotRunning));
+    match c.end_reasoning("chatcmpl-1", "mock-agent").await.unwrap() {
+        ControlOutcome::NotRunning(message) => assert!(message.contains("não está rodando")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn props_do_modelo_so_quando_carregado_e_sem_erro_no_edge_antigo() {
+    use mock_llm::PropsAnswer;
+    let s = server().await;
+    let c = client(&s);
+    assert_eq!(
+        c.model_props("mock-agent").await.unwrap(),
+        None,
+        "edge antigo"
+    );
+    s.set_model_props("mock-agent", Some(PropsAnswer::NotLoaded));
+    assert_eq!(c.model_props("mock-agent").await.unwrap(), None, "parado");
+    let props =
+        serde_json::json!({ "chat_template": "x", "default_generation_settings": { "n_ctx": 8 } });
+    s.set_model_props("mock-agent", Some(PropsAnswer::Props(props.clone())));
+    assert_eq!(c.model_props("mock-agent").await.unwrap(), Some(props));
+    let read = s
+        .recorded()
+        .into_iter()
+        .rfind(|r| r.path.ends_with("/props"))
+        .unwrap();
+    assert!(
+        read.headers
+            .iter()
+            .any(|(k, v)| k == "authorization" && v == "Bearer segredo")
+    );
+}
+
+#[tokio::test]
+async fn o_contexto_que_atendeu_vem_com_a_resposta_repassada() {
+    let s = server().await;
+    let c = client(&s);
+    let body = serde_json::to_vec(&serde_json::json!({
+        "model": "mock-agent", "stream": true, "messages": [{ "role": "user", "content": "oi" }]
+    }))
+    .unwrap();
+    assert_eq!(
+        c.forward_chat(body.clone(), None, None)
+            .await
+            .unwrap()
+            .context,
+        None
+    );
+    s.set_context_headers(Some(mock_llm::ContextHeaders {
+        tier: "128k".into(),
+        window: 131_072,
+        event: "retry-grow".into(),
+    }));
+    let context = c
+        .forward_chat(body, None, None)
+        .await
+        .unwrap()
+        .context
+        .unwrap();
+    assert_eq!(context.tier.as_deref(), Some("128k"));
+    assert_eq!(context.window, Some(131_072));
+    assert!(context.grew());
 }

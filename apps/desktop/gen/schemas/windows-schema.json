@@ -195,6 +195,12 @@
           "markdownDescription": "Enables the chat_send command without any pre-configured scope."
         },
         {
+          "description": "Enables the chat_ui command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-chat-ui",
+          "markdownDescription": "Enables the chat_ui command without any pre-configured scope."
+        },
+        {
           "description": "Enables the conversation_delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-conversation-delete",
@@ -433,6 +439,12 @@
           "type": "string",
           "const": "deny-chat-send",
           "markdownDescription": "Denies the chat_send command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the chat_ui command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-chat-ui",
+          "markdownDescription": "Denies the chat_ui command without any pre-configured scope."
         },
         {
           "description": "Denies the conversation_delete command without any pre-configured scope.",

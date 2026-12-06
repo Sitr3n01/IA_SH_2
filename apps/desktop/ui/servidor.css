@@ -19,17 +19,17 @@
 .app-main { grid-column: 2; grid-row: 1; }
 .server-panel { grid-column: 3; grid-row: 1; }
 @media (prefers-reduced-motion: no-preference) {
-  .app { transition: grid-template-columns 300ms var(--ease-out); }
+  .app { transition: grid-template-columns var(--motion-sidebar) var(--ease-out); }
 }
 /* largura fixa: a coluna que anima recorta o painel pela borda da janela (.app tem overflow
    clip), então o conteúdo não se espreme nem passa da borda quando aparece a barra de rolagem */
-.server-panel { display: flex; width: var(--server-width); justify-self: start; overflow-x: hidden; visibility: hidden; transition: visibility 0s 300ms; }
+.server-panel { display: flex; width: var(--server-width); justify-self: start; overflow-x: hidden; visibility: hidden; transition: visibility 0s var(--motion-sidebar); }
 .app.server-open .server-panel { visibility: visible; transition: visibility 0s; }
 .server-scrim { display: none; }
 .app.server-open .server-toggle { display: none; }
 .server-toggle { flex: none; }
 
-.server-panel { flex-direction: column; gap: 4px; min-width: 0; min-height: 0; overflow-y: auto; padding: 12px 14px; background: var(--sidebar); backdrop-filter: blur(40px); -webkit-backdrop-filter: blur(40px); border-left: 1px solid var(--glass-border); scrollbar-gutter: stable; box-shadow: -8px 0 32px rgba(0,0,0,.04); font-size: 13px; line-height: 20px; }
+.server-panel { flex-direction: column; gap: 4px; min-width: 0; min-height: 0; overflow-y: auto; padding: 12px 14px; background: var(--sidebar); border-left: 1px solid var(--glass-border); scrollbar-gutter: stable; box-shadow: none; font-size: 13px; line-height: 20px; }
 .server-panel .pg-icon { width: 18px; height: 18px; }
 .server-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; margin-bottom: 4px; }
 .server-head h2 { padding: 8px 10px; font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -.3px; }

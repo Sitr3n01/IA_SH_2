@@ -115,7 +115,7 @@ impl FakeGate {
         *self.busy.lock().unwrap() = reason.map(str::to_owned);
     }
 
-    fn set_down(&self, down: bool) {
+    pub(super) fn set_down(&self, down: bool) {
         *self.down.lock().unwrap() = down;
     }
 }
@@ -1327,8 +1327,10 @@ async fn an_idle_agent_session_is_closed_and_the_next_turn_gets_the_history() {
         return;
     }
     let work = work_dir();
+    // Um prazo curto demais corria com o fim do `chat_send` (o turno guarda a sessão e ainda tem
+    // trabalho antes de voltar): com 600 ms, a sessão às vezes já tinha fechado na conferência.
     let h = harness_with(Scenario::Text, Some(work.path()), |d| {
-        d.agent_idle_timeout = Duration::from_millis(600);
+        d.agent_idle_timeout = Duration::from_secs(2);
     })
     .await;
     let first = Events::default();

@@ -13,6 +13,7 @@
 
 mod agent;
 mod chat;
+pub mod chat_ui;
 mod diagnostics;
 mod gate;
 mod grants;
@@ -28,6 +29,8 @@ mod status;
 mod tests;
 #[cfg(test)]
 mod tests_attachments;
+#[cfg(test)]
+mod tests_chat_ui;
 #[cfg(test)]
 mod tests_conversations;
 #[cfg(test)]
@@ -276,6 +279,8 @@ pub(crate) struct Inner {
     pub(crate) monitor_attempt: Mutex<Option<Instant>>,
     /// O diagnóstico e a abertura com o Windows.
     system: Arc<dyn System>,
+    /// O endereço do Llama Chat (`chat_ui.rs`) ou por que ele não abriu; `None` antes de abrir.
+    chat_ui: Mutex<Option<Result<String, String>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -547,6 +552,7 @@ impl RealBackend {
             claude_cache: Mutex::new(None),
             monitor_attempt: Mutex::new(None),
             system: deps.system.unwrap_or_else(|| Arc::new(WindowsSystem)),
+            chat_ui: Mutex::new(None),
         };
         Self {
             inner: Arc::new(inner),
@@ -743,6 +749,7 @@ impl Backend for RealBackend {
                     agent_capable: role.allows_agent(),
                     role: role.to_string(),
                     vision: m.capabilities.vision,
+                    tools: m.capabilities.function_calling,
                     profile,
                 }
             })
@@ -758,6 +765,18 @@ impl Backend for RealBackend {
                 &sink,
                 ChatEvent::Error {
                     message: "Escreva uma mensagem antes de enviar.".into(),
+                    retract: false,
+                    refusal: None,
+                },
+            );
+        }
+        // A conversa do Llama Chat é a cópia do que está nele: continuar aqui seria apagado pela
+        // próxima cópia.
+        if req.conversation_id.starts_with(chat_ui::ID_PREFIX) {
+            return emit(
+                &sink,
+                ChatEvent::Error {
+                    message: "Esta conversa é do Llama Chat: continue nele.".into(),
                     retract: false,
                     refusal: None,
                 },
@@ -1027,6 +1046,10 @@ impl Backend for RealBackend {
 
     async fn notices_take(&self) -> Result<Vec<String>, String> {
         Ok(std::mem::take(&mut *lock(&self.inner.notices)))
+    }
+
+    async fn chat_ui(&self) -> Result<crate::backend::ChatUiInfo, String> {
+        Ok(self.chat_ui_info())
     }
 
     async fn shutdown(&self) {

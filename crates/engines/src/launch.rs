@@ -177,6 +177,10 @@ pub fn codex_config_toml_with_catalog(
     // própria, e o edge recusa (400) qualquer esforço diferente de "none" a modelo sem a
     // capacidade `reasoning`. Sem esforço, portanto, pedimos "none" de forma explícita.
     let effort = endpoint.effort.as_deref().unwrap_or("none");
+    // Casa isolada, sem internet própria: o Codex clonava o repositório de plugins ("curated
+    // plugins", `plugins-clone-*` em `.tmp/`) a cada sessão, e um `git` órfão chegou a segurar a
+    // saída dos testes. Desligamos plugins, plugins remotos, o compartilhamento, os apps
+    // (conectores) e a checagem de atualização (`codex features list` na versão presa, 0.172.0).
     // A busca na web do Codex vai como uma ferramenta `web_search` hospedada, e o edge só aceita
     // ferramentas `function` (e `namespace`): com ela, toda chamada volta 400 e o modelo nem vê o
     // pedido (achado do teste ao vivo de 03/12). O app não oferece busca na web ao agente.
@@ -184,11 +188,18 @@ pub fn codex_config_toml_with_catalog(
         r#"model = "{model}"
 model_provider = "{provider}"
 {catalog}web_search = "disabled"
+check_for_update_on_startup = false
 approval_policy = "on-request"
 sandbox_mode = "read-only"
 approvals_reviewer = "user"
 model_context_window = {context}
 {compact}model_reasoning_effort = "{effort}"
+
+[features]
+plugins = false
+remote_plugin = false
+plugin_sharing = false
+apps = false
 
 [model_providers.{provider}]
 name = "IA_SH_2"

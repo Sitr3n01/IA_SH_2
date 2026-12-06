@@ -27,6 +27,7 @@
 <script src="servidor.js" defer></script>
 <script src="servidor-pagina.js" defer></script>
 <script src="ahri.js" defer></script>
+<script src="superficie.js" defer></script>
 <script src="diagnostico.js" defer></script>
 </head>
 <body>
@@ -39,7 +40,10 @@
 <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
 <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/></symbol>
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></symbol>
 <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6M16 6l6 6-6 6M14 3l-4 18"/></symbol>
+<symbol id="i-mode-chat" viewBox="0 0 24 24"><path d="M7 4.5h10a3.5 3.5 0 0 1 3.5 3.5v6a3.5 3.5 0 0 1-3.5 3.5h-6l-5.5 3v-3.35A3.5 3.5 0 0 1 3.5 14V8A3.5 3.5 0 0 1 7 4.5Z"/></symbol>
+<symbol id="i-mode-agent" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m7.5 9 3 3-3 3M13.5 15h3"/></symbol>
 <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m15 4 5 5M3 21l6-2L21 7a2 2 0 0 0-5-5L4 14z"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
 <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 4 3-4 3M13 15h4"/></symbol>
@@ -59,11 +63,14 @@
 </defs></svg>
 <a class="skip-link pg-btn pg-btn--filled" href="#main">Ir para o conteúdo</a>
 <div class="app" id="app" data-view="inicio">
+  <div class="sidebar-controls" role="group" aria-label="Navegação e modo">
+    <button type="button" class="pg-icon-btn" id="sidebar-toggle" aria-label="Recolher barra lateral" title="Recolher barra lateral" aria-expanded="true" aria-controls="sidebar"><svg class="pg-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9 4.5v15"/></svg></button>
+    <div class="surface-switch" role="group" aria-label="Interface"><button type="button" class="surface-switch__btn" data-surface-choice="chat" aria-pressed="true" aria-label="Chat" title="Chat"><svg class="pg-icon" aria-hidden="true"><use href="#i-mode-chat"/></svg></button><button type="button" class="surface-switch__btn" data-surface-choice="agente" aria-pressed="false" aria-label="Agente" title="Agente"><svg class="pg-icon" aria-hidden="true"><use href="#i-mode-agent"/></svg></button></div>
+  </div>
   <button class="nav-scrim" id="nav-scrim" aria-label="Fechar navegação" hidden></button>
   <aside class="pg-nav app-nav" id="sidebar" aria-label="Barra lateral">
     <div class="brand-row">
       <a href="#inicio" class="pg-nav__brand"><span data-profile-nickname>Usuário</span></a>
-      <button class="pg-icon-btn" id="collapse-nav" aria-label="Recolher barra lateral" aria-expanded="true" aria-controls="sidebar"><svg class="pg-icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
     </div>
     <button class="pg-btn pg-nav__new" data-new><svg class="pg-icon" aria-hidden="true"><use href="#i-plus"/></svg>Novo<kbd>Ctrl K</kbd></button>
     <section class="nav-section" aria-label="Projetos">
@@ -84,9 +91,10 @@
   </aside>
   <main id="main" class="app-main" tabindex="-1">
     <header class="app-top">
-      <div class="top-heading"><button class="pg-icon-btn" id="open-nav" aria-label="Abrir barra lateral" aria-expanded="false" aria-controls="sidebar"><svg class="pg-icon" aria-hidden="true"><use href="#i-panel"/></svg></button><div class="top-titles"><span id="page-title">Nova conversa</span></div></div>
+      <div class="top-heading"><div class="top-titles"><span id="page-title">Nova conversa</span></div><button type="button" class="pg-chip model-trigger llama-model" id="llama-model" popovertarget="model-menu" aria-haspopup="menu" aria-controls="model-menu" aria-expanded="false" aria-label="Escolher modelo: Gemma 12B QAT"><span class="model-name">Gemma 12B QAT</span><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></button></div>
       <span class="pg-status" id="context-pill" role="status" hidden><span class="pg-status__dot" aria-hidden="true"></span><span id="context-pill-text"></span></span>
       <span class="pg-status" id="server-pill" role="status" hidden><span class="pg-status__dot" aria-hidden="true"></span><span id="server-pill-text"></span></span>
+      <span class="pg-status llama-status" id="llama-status" role="status" hidden><span class="pg-status__dot" aria-hidden="true"></span><span id="llama-status-text"></span></span>
       <button class="pg-icon-btn server-toggle" id="open-server" type="button" aria-label="Abrir o painel do servidor" title="Servidor" aria-expanded="false" aria-controls="server-panel"><svg class="pg-icon mirror" aria-hidden="true"><use href="#i-panel"/></svg></button>
     </header>
     <div class="app-scroll" id="scroll-area">
@@ -136,6 +144,9 @@
         <p class="srv-foot" id="srv-foot" role="status"></p>
       </section>
     </div>
+    <section class="llama-surface" id="llama-surface" aria-label="Chat" hidden>
+      <iframe id="llama-frame" title="Chat" allow="clipboard-write" referrerpolicy="no-referrer"></iframe>
+    </section>
     <div class="conversation-footer" id="conversation-footer" hidden>
         <form class="pg-composer ahri-composer" id="thread-form">
           <label class="sr-only" for="thread-input">Mensagem</label>
@@ -267,6 +278,7 @@
         </section>
         <section class="settings-nav-group" data-settings-group><h2>Ambiente</h2>
           <button class="settings-nav-item" data-settings-tab="projetos" data-settings-search="projeto pasta de trabalho conversas memórias do projeto descrição apagar" aria-controls="settings-projetos"><svg class="pg-icon" aria-hidden="true"><use href="#i-folder"/></svg>Projetos</button>
+          <button class="settings-nav-item" data-settings-tab="chat" data-settings-search="chat llama interface personalizada pesquisa web exa ajustes mensagem de sistema exibição voz ferramentas mcp agente amostragem penalidades importar exportar" aria-controls="settings-chat"><svg class="pg-icon" aria-hidden="true"><use href="#i-chat"/></svg>Chat</button>
           <button class="settings-nav-item" data-settings-tab="ambiente" data-settings-search="configuração modelo motor agente gemma qwen gpt-oss opencode claude codex diagnóstico node adaptadores credenciais tarefas ponte monitor" aria-controls="settings-ambiente"><svg class="pg-icon" aria-hidden="true"><use href="#i-chip"/></svg>Modelos e agentes</button>
         </section>
         <p class="settings-search-empty" id="settings-search-empty" hidden>Nenhuma configuração encontrada.</p>
@@ -385,6 +397,14 @@
               </div>
             </section>
           </div>
+        </section>
+        <section class="settings-panel" id="settings-chat" data-settings-panel="chat" aria-label="Chat" hidden>
+          <section class="settings-section"><h2>Interface</h2><div class="settings-card"><div class="settings-row"><label for="chat-interface">Interface do chat<small>O Llama Chat tem pesquisa na web. A personalizada é a interface própria do app.</small></label><div class="select-wrap"><select id="chat-interface"><option value="llama">Llama Chat</option><option value="custom">Personalizada</option></select><svg class="pg-icon" aria-hidden="true"><use href="#i-chevron"/></svg></div></div><label class="settings-row" for="chat-search" data-llama-setting><span>Pesquisa na web<small>O modelo pode buscar na web pelo Exa, um serviço de fora: a busca sai do computador.</small><small class="settings-row__warning" id="chat-search-note" hidden></small></span><input class="settings-switch" type="checkbox" role="switch" id="chat-search" disabled></label></div></section>
+          <section class="settings-section chat-settings" id="chat-settings" data-llama-setting aria-labelledby="chat-settings-title">
+            <h2 id="chat-settings-title">Conversa</h2>
+            <div class="mem-tabs chat-tabs" id="chat-tabs" role="group" aria-label="Partes dos ajustes do chat"></div>
+            <div class="settings-card chat-settings__card"><iframe id="chat-settings-frame" title="Ajustes do chat" referrerpolicy="no-referrer"></iframe></div>
+          </section>
         </section>
         <section class="settings-panel" id="settings-ambiente" data-settings-panel="ambiente" aria-label="Modelos e agentes" hidden>
           <section class="settings-section" aria-labelledby="diag-title">
