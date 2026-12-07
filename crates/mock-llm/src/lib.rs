@@ -434,6 +434,8 @@ struct ControlState {
     capacity_refusal: Option<CapacityRefusal>,
     /// A recusa por memória vale também nas rotas Responses e Anthropic (os motores do agente).
     capacity_refusal_all_routes: bool,
+    /// Com a recusa ligada e `fits` vazio, o status diz que o modelo cabe, sem nomear o degrau.
+    capacity_ceiling_fits: bool,
     /// Bloco `capabilities` por id de modelo (aparece em `/v1/models`).
     model_capabilities: std::collections::HashMap<String, Value>,
     busy: Option<MockBusy>,
@@ -567,6 +569,15 @@ impl MockServer {
     /// recusa continua só em `/v1/chat/completions`.
     pub fn set_capacity_refusal_all_routes(&self, on: bool) {
         self.control.state().capacity_refusal_all_routes = on;
+    }
+
+    /// Com a recusa de [`set_capacity_refusal`](Self::set_capacity_refusal) sem `fits`, o status
+    /// mostra o modelo disponível e sem `capacity.tier`. É o que o edge faz quando o degrau pedido
+    /// (o experimental de 1024k, por exemplo) não cabe, mas o teto não experimental cabe: o
+    /// veredito é do modelo inteiro (`statusCapacity`, `internal/edge/capacity.go`; noite de 07/12).
+    /// Desligado por padrão: sem `fits`, o modelo aparece indisponível.
+    pub fn set_capacity_ceiling_fits(&self, on: bool) {
+        self.control.state().capacity_ceiling_fits = on;
     }
 
     /// Define o bloco `capabilities` de um modelo em `/v1/models` (`None` remove).
@@ -821,13 +832,14 @@ async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> J
             body: Value::Null,
             headers: header_pairs(&headers),
         });
-    let (busy, loaded, reloading, refusal) = {
+    let (busy, loaded, reloading, refusal, ceiling_fits) = {
         let st = shared.control.state();
         (
             st.busy.clone(),
             st.loaded_tiers.clone(),
             st.reloading.clone(),
             st.capacity_refusal.clone(),
+            st.capacity_ceiling_fits,
         )
     };
     let mut gate = json!({ "active": 0, "queued": 0, "max_active": 1, "max_queue": 8,
@@ -863,17 +875,16 @@ async fn edge_status(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> J
     if let Some(refusal) = refusal
         && let Some(list) = status["model_statuses"].as_array_mut()
     {
+        let available = refusal.fits.is_some() || ceiling_fits;
         let capacity = json!({ "model": refusal.model, "tier": refusal.fits,
-                               "available": refusal.fits.is_some() });
+                               "available": available });
         match list.iter_mut().find(|m| m["id"] == refusal.model.as_str()) {
             Some(entry) => {
-                entry["available"] = json!(refusal.fits.is_some());
+                entry["available"] = json!(available);
                 entry["capacity"] = capacity;
             }
-            None => list.push(
-                json!({ "id": refusal.model, "available": refusal.fits.is_some(),
-                                      "capacity": capacity }),
-            ),
+            None => list
+                .push(json!({ "id": refusal.model, "available": available, "capacity": capacity })),
         }
     }
     Json(status)

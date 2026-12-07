@@ -46,6 +46,11 @@ Tudo aqui só lê, exceto o item 4.
    Get-Content C:\IA\local-ai-v2\config\release.canary.json | ConvertFrom-Json | Select-Object version, commit, status
    ```
    Tem de dar `v2-canary-20261204.1`, `fc2342827a00…` e `installed`.
+   - **E está no ar.** Desde 07/12, o servidor fica ligado por decisão do dono:
+     ```powershell
+     Get-ScheduledTask -TaskName 'CIA Local AI v2 Canary*' | Select-Object TaskName, State
+     ```
+     As duas tarefas têm de estar `Running`. Se não estiverem, peça ao dono para ligar o servidor (pelo app, pela bandeja ou pelas tarefas). Sem o edge, a verificação inicial falha quando a noite tem passos que falam com ele. Em 07/12 o servidor estava desligado: as tarefas não têm gatilho.
 3. **O binário da noite é mais novo que o último commit.** O script recusa um binário velho. Confira a data de `target\noite\debug\deps\desktop-*.exe` contra o último commit (`git log -1 --format=%cd`). Se estiver velho, compile; não usa GPU, leva uns 10 min:
    ```powershell
    $env:CARGO_TARGET_DIR = "target/noite"; $env:CARGO_BUILD_JOBS = "3"
@@ -66,7 +71,9 @@ Tudo aqui só lê, exceto o item 4.
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\noite-fase3.ps1 -Noite 1
    ```
-   Tem de terminar com "Servidor instalado conferido" e sem "AVISO: não existe". A noite 1 tem 8 passos, cerca de 7,7 h.
+   Tem de terminar com "Servidor instalado conferido" e sem "AVISO: não existe". A noite 1 tem 8 passos, cerca de 6,7 h.
+   - **A prévia não confere a GPU de cada runtime;** quem confere é a verificação inicial, já com o `-Iniciar`. Um runtime sem GPU tira da noite só os passos dele, com `pulado (runtime sem GPU)` no resumo.
+   - **Até o dono trocar o runtime do Qwen 4,** isso vale para o b12973: na noite 1 sobram o `ao-vivo-gemma`, o `s13` e a `visao`, estes dois só no Gemma. Veja o estado em 07/12 no [`NOITE-FASE3.md`](NOITE-FASE3.md).
 6. **O que é do dono, e você confirma com ele antes do `-Iniciar`:**
    - **Programas fechados:** navegador, Steam, Discord, Wallpaper Engine, LightCraft, Eigent, Claude Local e o IA_SH_2.
    - **Aceleração de hardware:** o teste rápido (seção 1, item 4, do roteiro).
@@ -113,6 +120,8 @@ Get-Content "$n\vigia.log" -Tail 5
   - "inconclusivo" quer dizer que o modelo não fez o pedido, e não é defeito do app;
   - no Codex, `agente-aceitar-edicoes` inconclusivo é o esperado: no Windows ele escreve por comando e pede permissão.
 - **"NÃO COUBE" no kit:** é resultado, não erro.
+- **`pulado (runtime sem GPU)`:** o runtime do passo não lista a GPU (em 07/12, o b12973). É resultado da verificação inicial, não defeito da noite: anote e siga.
+- **No `s13` e na `visao`, um modelo que não carrega:** fica registrado com o motivo, e o outro segue. O passo só falha se nenhum carregar.
 
 **O que é anormal (anote a hora e o trecho do log):**
 - "ABORTO" no `vigia.log`: transbordo da VRAM ou temperatura;
@@ -137,9 +146,9 @@ Get-Content "$n\vigia.log" -Tail 5
 | Passo | Arquivo | Bom | Sinal de problema |
 |---|---|---|---|
 | `ao-vivo-gemma` | `ao-vivo-gemma\RESUMO.md`, `resultados.jsonl` | `falhou` = 0. `chat-recusa` passou, com o texto do edge e `tentar_com`. `agente-projeto` passou nos três motores, com o arquivo na pasta do projeto. `agente-planejar` passou nos três. `agente-aceitar-edicoes` passou no Claude e no OpenCode | Qualquer `falhou`. Um marcador de template no texto (`<think>`, `<\|channel\|>`). A vaga que não volta depois de cancelar |
-| `s13` | `s13.json` | Anote se `andamento_no_stream` é `true` e os campos do `/slots`: são os nomes para o card S13 | O probe não chegou ao stream |
-| `kit-fumaca` | `C:\IA\tmp\qwen4-contexto\resultados\RESUMO.md` | Os dois arquivos carregam a 32k; a saída com MTP a T=0 é igual à sem MTP | `NADA_CARREGOU`: o Qwen 4 não roda no b12973 |
-| `visao` | `visao.json`, `visao-imagens\` | `estado` = `viu` nos dois modelos. Anote `tokens_das_imagens` (o app estima 800 por imagem), o `tempo_s` da foto e a memória do processo (`memoria_depois_da_carga`) | `errou` (o modelo não viu as cores ou a direção). `erro nos pedidos` (o llama recusou a imagem). `falhou` na carga |
+| `s13` | `s13.json` (um bloco por modelo) | Para cada modelo, anote se `andamento_no_stream` é `true` e os campos do `/slots`: são os nomes para o card S13. Diga o runtime de cada um (`runtime`) | O probe não chegou ao stream: o `erro` do modelo traz o fim do log do llama |
+| `kit-fumaca` | `C:\IA\tmp\qwen4-contexto\resultados\RESUMO.md` | Os dois arquivos carregam a 32k; a saída com MTP a T=0 é igual à sem MTP | `NADA_CARREGOU` ou "nenhuma etapa terminou bem": o Qwen 4 não roda no runtime do kit |
+| `visao` | `visao.json`, `visao-imagens\` | `estado` = `viu` em cada modelo e variante (`@mmproj-gpu` e `@mmproj-cpu`). Anote `tokens_das_imagens` (o app estima 800 por imagem), o `tempo_s` da foto e a memória do processo (`memoria_depois_da_carga`); compare GPU e CPU | `errou` (o modelo não viu as cores ou a direção). `erro nos pedidos` (o llama recusou a imagem). `falhou` na carga, com o motivo no `erro` |
 | `contratos-qwen4` | `contratos-qwen4-*.json` | `verdict` = `contract_pass` nos dois arquivos | Qualquer outro veredito: anote qual checagem falhou |
 | `ao-vivo-qwen4` | `ao-vivo-qwen4\RESUMO.md` | Os passos de agente passam nos três motores; o esforço e o "raciocínio desligado" chegam certos | Ferramentas recusadas pelo edge, que é esperado com as capacidades ainda `false`: anote, não é falha do app |
 | `kit-longo-a` | `resultados\RESUMO.md` do kit | A retenção (12 sondas) e o tempo de leitura a 256k e 512k; diga o que coube | Transbordo em todos: a convivência não comporta 512k |

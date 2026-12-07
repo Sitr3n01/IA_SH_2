@@ -246,6 +246,7 @@ pub async fn run_single_prompt(
             report: report.clone(),
         }),
         on_event: sink,
+        title: None,
     })
     .await?;
     {

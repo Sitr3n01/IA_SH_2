@@ -167,15 +167,25 @@ impl Inner {
     }
 
     /// O que oferecer depois de uma recusa por memória de `model` pedido em `tried`: o degrau que
-    /// cabe agora, quando é outro. O status do edge já faz a conta (num modelo com degraus cujo
-    /// teto não cabe, o veredicto é o do maior degrau que cabe).
+    /// cabe agora, quando é outro. O status do edge já faz a conta: num modelo com degraus cujo
+    /// teto não cabe, o veredicto é o do maior degrau que cabe e vem com o nome dele.
+    ///
+    /// Quando o teto cabe, o edge julga o modelo inteiro e não nomeia degrau nenhum (noite de
+    /// 07/12: o 1M experimental foi recusado, o 512k cabia e o "Tentar com" sumiu). Aí o degrau a
+    /// oferecer é o teto do modo automático, do perfil do modelo (`auto_ceiling`).
     pub(crate) async fn refusal(&self, model: &str, tried: Option<&str>) -> Refusal {
         let view = self.server_view().await;
         let fits = view
             .models
             .iter()
             .find(|m| m.id == model && m.available)
-            .and_then(|m| m.capacity.tier.clone())
+            .and_then(|m| {
+                m.capacity.tier.clone().or_else(|| {
+                    self.model_info(model)
+                        .map(|info| super::profile_map::profile_info(&info).auto_ceiling)
+                        .filter(|ceiling| !ceiling.is_empty())
+                })
+            })
             .filter(|tier| Some(tier.as_str()) != tried);
         Refusal {
             model: model.to_owned(),

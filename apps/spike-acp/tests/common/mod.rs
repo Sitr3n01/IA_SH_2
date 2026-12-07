@@ -126,6 +126,7 @@ impl Rig {
             mcp_servers,
             decider,
             on_event: Arc::new(move |e: &EngineEvent| events.lock().unwrap().push(e.clone())),
+            title: None,
         }
     }
 

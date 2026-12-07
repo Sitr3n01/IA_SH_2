@@ -68,6 +68,8 @@ $LogFile = Join-Path $Pasta 'noite.log'
 $AbortFlag = Join-Path $Pasta 'abort.flag'
 $Resultados = New-Object System.Collections.ArrayList
 $script:Abortou = $false
+# Runtime (chave Runtime do catálogo) -> motivo, para os que a verificação inicial achou sem GPU.
+$script:RuntimeSemGpu = @{}
 
 # Modelos do Qwen 4 no manifest instalado.
 $Q3 = 'qwen4-35b-a3b-iq3xxs-512k'
@@ -264,7 +266,7 @@ function Set-Vigia([string]$Modo) {
         $base = 0
         if ($null -ne $a) { $base = $a.Compartilhada }
         # O repouso é medido sem llama; se já houver um, vale o último repouso conhecido.
-        if ((Get-LlamaProcessos).Count -gt 0) {
+        if (@(Get-LlamaProcessos).Count -gt 0) {
             $antigo = Join-Path $Pasta 'baseline.txt'
             if (Test-Path -LiteralPath $antigo) { $base = [int](Get-Content -LiteralPath $antigo) }
         }
@@ -396,7 +398,7 @@ function Wait-LlamaLivre {
     if ($Simular) { return $true }
     $inicio = Get-Date
     $avisou = $false
-    while ((Get-LlamaProcessos).Count -gt 0) {
+    while (@(Get-LlamaProcessos).Count -gt 0) {
         if (-not $avisou) { Write-Log 'há um llama-server rodando (o modelo do edge): esperando o servidor descarregar (TTL de 15 min)'; $avisou = $true }
         if (((Get-Date) - $inicio).TotalMinutes -gt 25) { return $false }
         Start-Sleep -Seconds 30
@@ -426,16 +428,83 @@ function Read-Jsonl([string]$Arquivo) {
     return @($out)
 }
 
+# O llama-server do roteador para um modelo (llama-swap.canary.yaml, degrau 32k): o runtime que o edge usa.
+function Get-ExeRoteador([string]$Id) {
+    $f = Join-Path $Instalado 'config\llama-swap.canary.yaml'
+    if (-not (Test-Path -LiteralPath $f)) { return $null }
+    $texto = [IO.File]::ReadAllText($f)
+    $inicio = $texto.IndexOf("  $Id--32k:")
+    if ($inicio -lt 0) { return $null }
+    $m = [regex]::Match($texto.Substring($inicio), '"([^"]+llama-server\.exe)"')
+    if ($m.Success) { return $m.Groups[1].Value }
+    return $null
+}
+
+# O caminho do llama-server de cada runtime que um passo usa (a chave Runtime do catálogo).
+function Get-ExeRuntime([string]$Runtime) {
+    switch ($Runtime) {
+        'gemma' { return (Get-ExeRoteador 'gemma4-12b-qat-ud-q4xl-256k') }
+        'qwen4' { return (Get-ExeRoteador $Q3) }
+        'kit' { return (Join-Path $RuntimeB12973 'llama-server.exe') }  # o kit fixa o b12973 em comum.py
+        'b12973' { return (Join-Path $RuntimeB12973 'llama-server.exe') }
+    }
+    return $null
+}
+
+# O runtime enxerga a GPU? Só lista os dispositivos (--list-devices), sem carregar modelo. Em 07/12 o
+# b12973 oficial (ROCm 10.0) não listava nenhum: falta o hipblas.dll no pacote (llama.cpp #33039), e
+# todos os passos do Qwen 4 falharam na carga. Devolve $null quando a GPU aparece, ou o motivo.
+function Test-RuntimeGpu([string]$Exe) {
+    if (-not $Exe) { return 'o roteador não tem o comando desse modelo' }
+    if (-not (Test-Path -LiteralPath $Exe)) { return "não existe: $Exe" }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = '--list-devices'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.EnvironmentVariables['HIP_VISIBLE_DEVICES'] = '1'
+    $psi.EnvironmentVariables['PATH'] = (Split-Path -Parent $Exe) + ';C:\Windows\System32\downlevel;' + $psi.EnvironmentVariables['PATH']
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $saida = $p.StandardOutput.ReadToEndAsync()
+    $erros = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(120000)) { try { $p.Kill() } catch { }; return 'o --list-devices passou de 2 min' }
+    $texto = $saida.Result + "`n" + $erros.Result
+    if ($texto -match '(?m)^\s*(ROCm|Vulkan|CUDA)\d+:') { return $null }
+    return "o llama-server não lista nenhuma GPU (--list-devices): $Exe"
+}
+
 function Step-Verificacao {
     $problemas = @()
-    $erro = Confirm-Servidor $false
-    if ($erro) { $problemas += $erro }
+    # Sem o edge no ar, os passos que falam com ele não rodam: melhor parar aqui do que no meio da noite.
+    # Em 07/12 o servidor estava desligado (as tarefas agendadas não têm gatilho; quem sobe é o app ou a bandeja).
+    $exigirEdge = @($selecionados | Where-Object { $_.Edge }).Count -gt 0
+    $erro = Confirm-Servidor $exigirEdge
+    if ($erro) {
+        if ($exigirEdge -and $erro -like 'o edge n*respondeu*') {
+            $erro += ': ligue o servidor antes da noite (o app, a bandeja ou as tarefas "CIA Local AI v2 Canary Router" e "Edge")'
+        }
+        $problemas += $erro
+    }
+    # Os runtimes dos passos escolhidos: um sem GPU tira da noite só os passos dele (veja o laço principal).
+    if ($Iniciar -and -not $Simular) {
+        foreach ($rt in @($selecionados | Where-Object { $_.ContainsKey('Runtime') } | ForEach-Object { $_.Runtime } | Select-Object -Unique)) {
+            $motivo = Test-RuntimeGpu (Get-ExeRuntime $rt)
+            if ($motivo) {
+                $script:RuntimeSemGpu[$rt] = $motivo
+                $passos = @($selecionados | Where-Object { $_.ContainsKey('Runtime') -and $_.Runtime -eq $rt } | ForEach-Object { $_.Id })
+                Write-Log "PROBLEMA: runtime '$rt' sem GPU ($motivo); ficam de fora: $($passos -join ', ')"
+            }
+            else { Write-Log "runtime '$rt': a GPU aparece no --list-devices" }
+        }
+    }
     if ($Iniciar -and -not $Simular) {
         if (-not $SemExigirCommit) {
             $sujo = (& git -C $Repo status --porcelain | Out-String).Trim()
             if ($sujo) { $problemas += 'o app tem mudanças sem commit: faça o commit antes da noite (ou use -SemExigirCommit)' }
         }
-        if ((Get-LlamaProcessos).Count -gt 0) { Write-Log 'aviso: já há um llama-server rodando (o modelo do edge?)' }
+        if (@(Get-LlamaProcessos).Count -gt 0) { Write-Log 'aviso: já há um llama-server rodando (o modelo do edge?)' }
         $pesados = @('steam', 'steamwebhelper', 'msedge', 'chrome', 'firefox', 'discord', 'wallpaper32', 'wallpaper64',
             'LightCraft', 'eigent', 'desktop', 'IA_SH_2', 'cia-tray')
         $achados = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $pesados -contains $_.ProcessName } |
@@ -537,7 +606,8 @@ function Step-AoVivo([string]$Rotulo, [string]$ModeloChat, [string]$ModeloAgente
 # O que a noite quer ver no resultado do teste ao vivo: veredito, os itens do A24, a recusa e o projeto.
 function Resumo-AoVivo([string]$Saida, [datetime]$Janela) {
     $notas = @()
-    $linhas = Read-Jsonl (Join-Path $Saida 'resultados.jsonl')
+    # @(): no modo estrito do PowerShell 5.1, uma lista de 0 ou 1 item devolvida por função não tem .Count.
+    $linhas = @(Read-Jsonl (Join-Path $Saida 'resultados.jsonl'))
     if ($linhas.Count -eq 0) { return 'sem resultados.jsonl' }
     $por = @{ passou = 0; falhou = 0; inconclusivo = 0 }
     foreach ($l in $linhas) { $por[[string]$l.veredito]++ }
@@ -568,7 +638,7 @@ function Resumo-AoVivo([string]$Saida, [datetime]$Janela) {
         foreach ($l in @(Get-Content -LiteralPath $log -Tail 20000 -Encoding UTF8)) {
             if ($l -notmatch '"status":4\d\d') { continue }
             try { $e = $l | ConvertFrom-Json } catch { continue }
-            if ([DateTimeOffset]::Parse([string]$e.time).UtcDateTime -ge $corte) { $ruins += $e }
+            try { if ([DateTimeOffset]::Parse([string](Prop $e 'time')).UtcDateTime -ge $corte) { $ruins += $e } } catch { continue }
         }
         $grupos = @($ruins | Group-Object { "$($_.status) $($_.path)" })
         $resumo = ($grupos | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; '
@@ -581,93 +651,173 @@ function Resumo-AoVivo([string]$Saida, [datetime]$Janela) {
 }
 
 $ProbeS13 = @'
-"""S13: o llama-server do b12973 manda o andamento da leitura do prompt? (gerado por noite-fase3.ps1)"""
-import json, sys, time, threading, subprocess, urllib.request
+"""S13: o llama-server de cada modelo manda o andamento da leitura do prompt? (gerado por noite-fase3.ps1)
+
+Uso: python -B s13-probe.py <kit> <saida.json>
+Sobe cada modelo com o comando do roteador (llama-swap.canary.yaml, degrau 32k), na porta da sonda: o Gemma
+no runtime de produção e o Qwen 4 no runtime do manifesto. Um modelo que não carrega fica registrado e a
+sonda segue para o próximo.
+"""
+import json, os, shlex, subprocess, sys, threading, time, urllib.request
 sys.path.insert(0, sys.argv[1])
 import comum as C
+import yaml
 
-out = {"quando": time.strftime("%Y-%m-%d %H:%M:%S")}
-args = C.server_args("b12973", "q1", [*C.ctx("32k"), *C.kv("q8_0"), *C.moe_cpu("todos")])
-log = open(sys.argv[2] + ".llama.log", "w", encoding="utf-8")
-proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=C.env_for("b12973"), creationflags=C.NW["creationflags"])
-base = "http://127.0.0.1:" + C.PORT
+SAIDA = sys.argv[2]
+ROTEADOR = r"C:\IA\local-ai-v2\config\llama-swap.canary.yaml"
+MODELOS = ["gemma4-12b-qat-ud-q4xl-256k", "qwen4-35b-a3b-iq3xxs-512k"]
+BASE = "http://127.0.0.1:" + C.PORT
+
+
+def comando_do_roteador(model_id, placement, alias, tirar_tambem=()):
+    """O comando com que o roteador sobe este modelo neste degrau, na porta da sonda, e o ambiente dele."""
+    with open(ROTEADOR, encoding="utf-8") as fh:
+        entrada = yaml.safe_load(fh)["models"][f"{model_id}--{placement}"]
+    partes = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p
+              for p in shlex.split(entrada["cmd"], posix=False)]
+    com_valor, sem_valor = {"--port", "--api-key-file", "--alias", "--host"}, {"--log-disable", *tirar_tambem}
+    args, i = [], 0
+    while i < len(partes):
+        if partes[i] in com_valor:
+            i += 2
+        elif partes[i] in sem_valor:
+            i += 1
+        else:
+            args.append(partes[i])
+            i += 1
+    args += ["--host", "127.0.0.1", "--port", C.PORT, "--alias", alias]
+    env = dict(os.environ)
+    for item in entrada.get("env") or []:
+        chave, _, valor = item.partition("=")
+        env[chave] = valor
+    env["PATH"] = os.path.dirname(args[0]) + r";C:\Windows\System32\downlevel;" + env.get("PATH", "")
+    return args, env, entrada.get("metadata") or {}
+
+
+def fim_do_log(caminho, linhas=4):
+    try:
+        with open(caminho, encoding="utf-8", errors="replace") as fh:
+            return " | ".join(l.strip() for l in fh.read().strip().splitlines()[-linhas:])
+    except OSError:
+        return ""
+
 
 def get(path, timeout=10):
-    with urllib.request.urlopen(base + path, timeout=timeout) as r:
+    with urllib.request.urlopen(BASE + path, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
-try:
-    t0 = time.time()
-    while True:
-        if proc.poll() is not None:
-            raise SystemExit("o llama-server saiu na carga (rc=%s)" % proc.returncode)
-        try:
-            get("/health"); break
-        except Exception:
-            time.sleep(3)
-        if time.time() - t0 > 900:
-            raise SystemExit("a carga passou de 15 min")
-    out["carga_s"] = round(time.time() - t0, 1)
-    try:
-        out["slots_antes"] = json.loads(get("/slots"))
-    except Exception as e:
-        out["slots_antes"] = "erro: %s" % e
-    texto = ("Registro de teste numero %d: a sala de maquinas tem tres bombas e dois filtros. " * 1)
-    corpo = "".join(texto % i for i in range(1, 900))  # ~20 mil tokens
-    req = {"model": "noite-q1", "stream": True, "max_tokens": 8, "temperature": 0, "cache_prompt": False,
-           "return_progress": True, "messages": [{"role": "user", "content": corpo + "\nResponda so com a palavra ok."}],
-           "chat_template_kwargs": {"enable_thinking": False}}
-    slots = []
-    parar = threading.Event()
-    def sondar():
-        while not parar.wait(1.0):
-            try:
-                slots.append({"t": round(time.time() - t1, 1), "slots": json.loads(get("/slots", 5))})
-            except Exception as e:
-                slots.append({"t": round(time.time() - t1, 1), "erro": str(e)})
-    t1 = time.time()
-    th = threading.Thread(target=sondar, daemon=True); th.start()
-    chunks, progresso, chaves = 0, [], set()
-    data = json.dumps(req).encode("utf-8")
-    r = urllib.request.Request(base + "/v1/chat/completions", data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(r, timeout=1800) as resp:
-        for raw in resp:
-            linha = raw.decode("utf-8", "replace").strip()
-            if not linha.startswith("data:") or linha == "data: [DONE]":
-                continue
-            try:
-                obj = json.loads(linha[5:])
-            except ValueError:
-                continue
-            chunks += 1
-            chaves.update(obj.keys())
-            if "prompt_progress" in obj:
-                progresso.append({"t": round(time.time() - t1, 1), "prompt_progress": obj["prompt_progress"]})
-    parar.set(); th.join(5)
-    out["stream"] = {"chunks": chunks, "chaves_de_topo": sorted(chaves), "andamento_no_stream": len(progresso) > 0,
-                     "andamento_amostras": len(progresso), "primeiros": progresso[:3], "ultimo": progresso[-1:] }
-    campos = set()
-    for s in slots:
-        for sl in (s.get("slots") or []):
-            if isinstance(sl, dict):
-                campos.update(sl.keys())
-                nxt = sl.get("next_token")
-                if isinstance(nxt, dict):
-                    campos.update("next_token." + k for k in nxt.keys())
-    out["slots_durante"] = {"leituras": len(slots), "campos": sorted(campos), "amostra": slots[:2] + slots[-2:]}
-    out["resposta_do_slots_mostra_andamento"] = any(("n_prompt_tokens_processed" in c) or ("n_decoded" in c) for c in campos)
-finally:
-    proc.terminate()
-    try:
-        proc.wait(timeout=30)
-    except Exception:
-        proc.kill()
-    log.close()
-    with open(sys.argv[2], "w", encoding="utf-8") as fh:
+
+out = {"quando": time.strftime("%Y-%m-%d %H:%M:%S"), "modelos": {}}
+
+
+def gravar():
+    with open(SAIDA, "w", encoding="utf-8") as fh:
         json.dump(out, fh, ensure_ascii=False, indent=1)
-print(json.dumps({k: out.get(k) for k in ("carga_s",)}))
-print("andamento no stream:", out.get("stream", {}).get("andamento_no_stream"))
-print("campos do /slots:", out.get("slots_durante", {}).get("campos"))
+
+
+falhas = 0
+for mid in MODELOS:
+    r = out["modelos"][mid] = {}
+    try:
+        args, env, meta = comando_do_roteador(mid, "32k", "noite-s13")
+    except Exception as e:
+        r["erro"] = "sem a entrada do roteador: %s" % e
+        falhas += 1
+        gravar()
+        continue
+    r["runtime"] = meta.get("runtime")
+    r["args"] = args
+    log_path = SAIDA + "." + mid + ".llama.log"
+    log = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=C.NW["creationflags"])
+    try:
+        t0 = time.time()
+        while True:
+            if proc.poll() is not None:
+                raise RuntimeError("o llama-server saiu na carga (rc=%s): %s" % (proc.returncode, fim_do_log(log_path)))
+            try:
+                get("/health")
+                break
+            except Exception:
+                time.sleep(3)
+            if time.time() - t0 > 900:
+                raise RuntimeError("a carga passou de 15 min")
+        r["carga_s"] = round(time.time() - t0, 1)
+        try:
+            r["slots_antes"] = json.loads(get("/slots"))
+        except Exception as e:
+            r["slots_antes"] = "erro: %s" % e
+        texto = "Registro de teste numero %d: a sala de maquinas tem tres bombas e dois filtros. "
+        corpo = "".join(texto % i for i in range(1, 900))  # ~20 mil tokens
+        req = {"model": "noite-s13", "stream": True, "max_tokens": 8, "temperature": 0, "cache_prompt": False,
+               "return_progress": True, "messages": [{"role": "user", "content": corpo + "\nResponda so com a palavra ok."}],
+               "chat_template_kwargs": {"enable_thinking": False}}
+        slots = []
+        parar = threading.Event()
+        t1 = time.time()
+
+        def sondar():
+            while not parar.wait(1.0):
+                try:
+                    slots.append({"t": round(time.time() - t1, 1), "slots": json.loads(get("/slots", 5))})
+                except Exception as e:
+                    slots.append({"t": round(time.time() - t1, 1), "erro": str(e)})
+
+        th = threading.Thread(target=sondar, daemon=True)
+        th.start()
+        chunks, progresso, chaves = 0, [], set()
+        pedido = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(req).encode("utf-8"),
+                                        headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(pedido, timeout=1800) as resp:
+                for raw in resp:
+                    linha = raw.decode("utf-8", "replace").strip()
+                    if not linha.startswith("data:") or linha == "data: [DONE]":
+                        continue
+                    try:
+                        obj = json.loads(linha[5:])
+                    except ValueError:
+                        continue
+                    chunks += 1
+                    chaves.update(obj.keys())
+                    if "prompt_progress" in obj:
+                        progresso.append({"t": round(time.time() - t1, 1), "prompt_progress": obj["prompt_progress"]})
+        finally:
+            parar.set()
+            th.join(5)
+        r["leitura_s"] = round(time.time() - t1, 1)
+        r["stream"] = {"chunks": chunks, "chaves_de_topo": sorted(chaves), "andamento_no_stream": len(progresso) > 0,
+                       "andamento_amostras": len(progresso), "primeiros": progresso[:3], "ultimo": progresso[-1:]}
+        campos = set()
+        for s in slots:
+            for sl in (s.get("slots") or []):
+                if isinstance(sl, dict):
+                    campos.update(sl.keys())
+                    nxt = sl.get("next_token")
+                    if isinstance(nxt, dict):
+                        campos.update("next_token." + k for k in nxt.keys())
+        r["slots_durante"] = {"leituras": len(slots), "campos": sorted(campos), "amostra": slots[:2] + slots[-2:]}
+        r["slots_mostram_andamento"] = any(("n_prompt_tokens_processed" in c) or ("n_decoded" in c) for c in campos)
+    except Exception as e:
+        falhas += 1
+        r["erro"] = str(e)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except Exception:
+            proc.kill()
+        log.close()
+        gravar()
+        time.sleep(5)
+
+for mid, r in out["modelos"].items():
+    if "erro" in r:
+        print(mid, "ERRO:", r["erro"])
+    else:
+        print(mid, "carga %ss, leitura %ss; andamento no stream: %s; campos do /slots: %s" % (
+            r.get("carga_s"), r.get("leitura_s"), r["stream"]["andamento_no_stream"], r["slots_durante"]["campos"]))
+sys.exit(1 if falhas == len(MODELOS) else 0)
 '@
 
 function Step-S13 {
@@ -675,17 +825,27 @@ function Step-S13 {
     $json = Join-Path $Pasta 's13.json'
     Write-Texto $py $ProbeS13
     $p = Start-Filho 'python.exe' @('-B', $py, $Kit, $json) $Kit (Join-Path $Pasta 's13.out') 'BelowNormal'
-    $estado = Wait-Passo $p @($Pasta) 10
+    $estado = Wait-Passo $p @($Pasta) 20
     $nota = 'sem s13.json'
     if (Test-Path -LiteralPath $json) {
+        # Um resultado por modelo (o Gemma no runtime de produção, o Qwen 4 no do manifesto).
         $j = Get-Content -Raw -LiteralPath $json | ConvertFrom-Json
-        $stream = $null
-        if ($j.PSObject.Properties['stream']) { $stream = $j.stream }
-        if ($null -ne $stream) {
-            $nota = "andamento no stream (return_progress): $($stream.andamento_no_stream) ($($stream.andamento_amostras) amostras); chaves: $($stream.chaves_de_topo -join ',')"
-            if ($j.PSObject.Properties['slots_durante']) { $nota += " | campos do /slots: $($j.slots_durante.campos -join ',')" }
+        $partes = @()
+        $modelos = Prop $j 'modelos'
+        if ($null -ne $modelos) {
+            foreach ($prop in $modelos.PSObject.Properties) {
+                $m = $prop.Value
+                $stream = Prop $m 'stream'
+                if ($null -ne $stream) {
+                    $parte = "$($prop.Name) ($(Prop $m 'runtime')): andamento no stream $($stream.andamento_no_stream) ($($stream.andamento_amostras) amostras)"
+                    $slots = Prop $m 'slots_durante'
+                    if ($null -ne $slots) { $parte += "; campos do /slots: $(@($slots.campos) -join ',')" }
+                    $partes += $parte
+                }
+                else { $partes += "$($prop.Name): $([string](Prop $m 'erro'))" }
+            }
         }
-        else { $nota = 'o probe não chegou ao stream; veja s13.out' }
+        if ($partes.Count -gt 0) { $nota = $partes -join ' | ' } else { $nota = 'o probe não chegou ao stream; veja s13.out' }
     }
     Write-Log "  S13: $nota"
     if ($estado -eq 'ok' -and $p.ExitCode -ne 0) { $estado = 'falhou' }
@@ -694,39 +854,80 @@ function Step-S13 {
 
 # ---- Visão (A27 do app, S15 do servidor): o llama-server lê foto e quadros de vídeo? ------------
 $ProbeVisao = @'
-"""Visao: o llama-server b12973 le foto e quadros de video com o mmproj? (gerado por noite-fase3.ps1)
+"""Visao: cada modelo le foto e quadros de video com o mmproj? (gerado por noite-fase3.ps1)
 
 Uso: python -B visao-probe.py <kit> <saida.json> [--seco]
-Manda os pedidos no mesmo formato do app (A27): uma legenda por anexo e as imagens em data URL.
-Com --seco so gera as imagens e os pedidos, sem llama-server, para conferir o probe sem GPU.
+Sobe cada modelo com o comando do roteador (llama-swap.canary.yaml, degrau 32k) mais o --mmproj, primeiro com
+o projetor na GPU e depois na CPU (--no-mmproj-offload): o Gemma no runtime de producao e o Qwen 4 no runtime
+do manifesto. Manda os pedidos no mesmo formato do app (A27): uma legenda por anexo e as imagens em data URL.
+Com --seco so gera as imagens e os pedidos, sem llama-server, para conferir a sonda sem GPU.
 """
-import base64, json, os, struct, subprocess, sys, time, unicodedata, urllib.error, urllib.request, zlib
+import base64, json, os, shlex, struct, subprocess, sys, time, unicodedata, urllib.error, urllib.request, zlib
 KIT, SAIDA = sys.argv[1], sys.argv[2]
 SECO = "--seco" in sys.argv[3:]
 sys.path.insert(0, KIT)
 import comum as C
+import yaml
 
 PASTA = os.path.dirname(os.path.abspath(SAIDA))
-GEMMA = r"C:\IA\models\gemma-4-12B-it-qat-GGUF"
+ROTEADOR = r"C:\IA\local-ai-v2\config\llama-swap.canary.yaml"
 MODELOS = [
-    {"id": "qwen4-q3", "modelo": str(C.MODELS["q3"]), "mmproj": r"C:\IA\models\Qwen4-35B-A3B-GGUF\mmproj-F16.gguf",
-     "extra": [*C.PER_MODEL["q3"], *C.moe_cpu("todos")], "kwargs": {"enable_thinking": False}},
-    {"id": "gemma4-12b-qat", "modelo": GEMMA + r"\gemma-4-12B-it-qat-UD-Q4_K_XL.gguf", "mmproj": GEMMA + r"\mmproj-F16.gguf",
-     "extra": ["--temp", "1.0", "--top-p", "0.95", "--top-k", "64"], "kwargs": {}},
+    {"id": "qwen4-35b-a3b-iq3xxs-512k", "mmproj": r"C:\IA\models\Qwen4-35B-A3B-GGUF\mmproj-F16.gguf",
+     "kwargs": {"enable_thinking": False}},
+    {"id": "gemma4-12b-qat-ud-q4xl-256k", "mmproj": r"C:\IA\models\gemma-4-12B-it-qat-GGUF\mmproj-F16.gguf", "kwargs": {}},
 ]
+VARIANTES = [("gpu", []), ("cpu", ["--no-mmproj-offload"])]
 BASE = "http://127.0.0.1:" + C.PORT
+
+
+def comando_do_roteador(model_id, placement, alias, tirar_tambem=()):
+    """O comando com que o roteador sobe este modelo neste degrau, na porta da sonda, e o ambiente dele."""
+    with open(ROTEADOR, encoding="utf-8") as fh:
+        entrada = yaml.safe_load(fh)["models"][f"{model_id}--{placement}"]
+    partes = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p
+              for p in shlex.split(entrada["cmd"], posix=False)]
+    com_valor, sem_valor = {"--port", "--api-key-file", "--alias", "--host"}, {"--log-disable", *tirar_tambem}
+    args, i = [], 0
+    while i < len(partes):
+        if partes[i] in com_valor:
+            i += 2
+        elif partes[i] in sem_valor:
+            i += 1
+        else:
+            args.append(partes[i])
+            i += 1
+    args += ["--host", "127.0.0.1", "--port", C.PORT, "--alias", alias]
+    env = dict(os.environ)
+    for item in entrada.get("env") or []:
+        chave, _, valor = item.partition("=")
+        env[chave] = valor
+    env["PATH"] = os.path.dirname(args[0]) + r";C:\Windows\System32\downlevel;" + env.get("PATH", "")
+    return args, env, entrada.get("metadata") or {}
+
+
+def fim_do_log(caminho, linhas=4):
+    try:
+        with open(caminho, encoding="utf-8", errors="replace") as fh:
+            return " | ".join(l.strip() for l in fh.read().strip().splitlines()[-linhas:])
+    except OSError:
+        return ""
+
 
 def png(w, h, linha):
     cru = b"".join(b"\x00" + linha(y) for y in range(h))
+
     def bloco(tag, dados):
         return struct.pack(">I", len(dados)) + tag + dados + struct.pack(">I", zlib.crc32(tag + dados) & 0xFFFFFFFF)
     return (b"\x89PNG\r\n\x1a\n" + bloco(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
             + bloco(b"IDAT", zlib.compress(cru, 6)) + bloco(b"IEND", b""))
 
+
 AZUL, VERMELHO, PRETO, BRANCO = bytes((30, 80, 200)), bytes((220, 30, 30)), bytes((0, 0, 0)), bytes((255, 255, 255))
+
 
 def foto(w, h):
     cx, cy, r = w // 2, h // 2, int(min(w, h) * 0.3)
+
     def linha(y):
         d = r * r - (y - cy) ** 2
         if d <= 0:
@@ -736,25 +937,31 @@ def foto(w, h):
         return AZUL * x0 + VERMELHO * (x1 - x0) + AZUL * (w - x1)
     return png(w, h, linha)
 
+
 def quadro(i, w=768, h=432, lado=90):
     x0, y0 = 60 + i * 200, (h - lado) // 2
+
     def linha(y):
         if y0 <= y < y0 + lado:
             return PRETO * x0 + BRANCO * lado + PRETO * (w - x0 - lado)
         return PRETO * w
     return png(w, h, linha)
 
+
 def url(dados):
     return "data:image/png;base64," + base64.b64encode(dados).decode("ascii")
+
 
 PERGUNTA_FOTO = "Descreva a imagem em uma frase: que forma aparece, de que cor ela é e de que cor é o fundo?"
 PERGUNTA_VIDEO = ("O quadrado branco se move para que lado ao longo dos quadros: da esquerda para a direita "
                   "ou da direita para a esquerda? Responda só com a direção.")
 
+
 def conteudo_foto(nome, dados):
     return [{"type": "text", "text": 'Imagem "%s":' % nome},
             {"type": "image_url", "image_url": {"url": url(dados)}},
             {"type": "text", "text": PERGUNTA_FOTO}]
+
 
 def conteudo_video(quadros):
     partes = [{"type": "text", "text": 'Vídeo "quadrado.mp4": %d quadros em ordem, de 0:00 a 0:0%d.' % (len(quadros), len(quadros) - 1)}]
@@ -762,23 +969,29 @@ def conteudo_video(quadros):
     partes.append({"type": "text", "text": PERGUNTA_VIDEO})
     return partes
 
+
 def simples(t):
     return "".join(c for c in unicodedata.normalize("NFD", (t or "").lower()) if unicodedata.category(c) != "Mn")
+
 
 def viu_foto(resposta):
     t = simples(resposta)
     return (("vermelh" in t) or ("red" in t)) and (("azul" in t) or ("blue" in t))
 
+
 def viu_video(resposta):
     t = simples(resposta)
     return ("esquerda para a direita" in t) or ("left to right" in t) or ("direita" in t and "esquerda" not in t)
+
 
 def get(caminho, timeout=10):
     with urllib.request.urlopen(BASE + caminho, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
+
 def pedir(conteudo, kwargs):
-    corpo = {"model": "noite-visao", "stream": False, "temperature": 0, "max_tokens": 300,
+    # 1500 tokens: o Gemma 4 pensa antes de responder, e 300 podiam acabar no raciocinio.
+    corpo = {"model": "noite-visao", "stream": False, "temperature": 0, "max_tokens": 1500,
              "messages": [{"role": "user", "content": conteudo}]}
     if kwargs:
         corpo["chat_template_kwargs"] = kwargs
@@ -796,10 +1009,14 @@ def pedir(conteudo, kwargs):
     return {"tempo_s": round(time.time() - t0, 1), "bytes_do_pedido": len(dados), "resposta": (msg.get("content") or "")[:400],
             "raciocinio": (msg.get("reasoning_content") or "")[:200], "uso": j.get("usage"), "timings": j.get("timings")}
 
+
 out = {"quando": time.strftime("%Y-%m-%d %H:%M:%S"), "modelos": []}
+
+
 def gravar():
     with open(SAIDA, "w", encoding="utf-8") as fh:
         json.dump(out, fh, ensure_ascii=False, indent=1)
+
 
 imagens_dir = os.path.join(PASTA, "visao-imagens")
 os.makedirs(imagens_dir, exist_ok=True)
@@ -816,79 +1033,110 @@ PEDIDOS = [
 ]
 if SECO:
     out["seco"] = {nome: len(json.dumps(c)) for nome, c, _ in PEDIDOS}
+    out["comandos"] = {}
+    for m in MODELOS:
+        try:
+            out["comandos"][m["id"]] = comando_do_roteador(m["id"], "32k", "noite-visao", ("--no-mmproj",))[0]
+        except Exception as e:
+            out["comandos"][m["id"]] = "erro: %s" % e
     gravar()
     print("seco:", out["seco"])
+    for mid, cmd in out["comandos"].items():
+        print(mid, cmd if isinstance(cmd, str) else " ".join(cmd))
     sys.exit(0)
 
-falhou = False
+falhas, tentativas = 0, 0
 for m in MODELOS:
-    r = {"id": m["id"], "modelo": m["modelo"], "mmproj": m["mmproj"]}
-    out["modelos"].append(r)
-    if not os.path.exists(m["mmproj"]):
-        r["estado"] = "sem mmproj"; gravar(); continue
-    if not os.path.exists(m["modelo"]):
-        r["estado"] = "sem o modelo"; gravar(); continue
-    comuns = [a for a in C.COMMON if a != "--no-mmproj"]
-    args = [str(C.RUNTIMES["b12973"] / "llama-server.exe"), "--model", m["modelo"], "--mmproj", m["mmproj"],
-            "--alias", "noite-visao", "--device", C.device("b12973"), *comuns, *C.ctx("32k"), *C.kv("q8_0"), *m["extra"]]
-    r["args"] = args
-    log = open(SAIDA + "." + m["id"] + ".llama.log", "w", encoding="utf-8")
-    proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=C.env_for("b12973"), creationflags=C.NW["creationflags"])
-    try:
-        t0 = time.time()
-        while True:
-            if proc.poll() is not None:
-                raise RuntimeError("o llama-server saiu na carga (rc=%s); veja o .llama.log" % proc.returncode)
-            try:
-                get("/health"); break
-            except Exception:
-                time.sleep(3)
-            if time.time() - t0 > 900:
-                raise RuntimeError("a carga passou de 15 min")
-        r["carga_s"] = round(time.time() - t0, 1)
-        try:
-            r["modalidades"] = json.loads(get("/props")).get("modalities")
-        except Exception as e:
-            r["modalidades"] = "erro: %s" % e
-        try:
-            r["memoria_depois_da_carga"] = C.sample(proc.pid)
-        except Exception as e:
-            r["memoria_depois_da_carga"] = "erro: %s" % e
-        r["pedidos"] = {}
-        for nome, conteudo, conferir in PEDIDOS:
-            res = pedir(conteudo, m["kwargs"])
-            if conferir and "erro" not in res:
-                res["viu"] = conferir(res.get("resposta", "") + " " + res.get("raciocinio", ""))
-            r["pedidos"][nome] = res
+    carga_falhou = None
+    for variante, extra in VARIANTES:
+        r = {"id": "%s@mmproj-%s" % (m["id"], variante), "modelo": m["id"], "mmproj": m["mmproj"], "projetor": variante}
+        out["modelos"].append(r)
+        if not os.path.exists(m["mmproj"]):
+            r["estado"] = "sem mmproj"
             gravar()
-        def tokens(nome):
-            return ((r["pedidos"][nome].get("uso") or {}).get("prompt_tokens"))
-        base = tokens("base")
-        if base is not None:
-            r["tokens_das_imagens"] = {n: (tokens(n) - base if tokens(n) is not None else None) for n in ("foto", "grande", "video")}
-        vistos = {n: r["pedidos"][n].get("viu") for n in ("foto", "video", "grande")}
-        erros = [n for n in ("foto", "video", "grande") if "erro" in r["pedidos"][n]]
-        r["estado"] = "erro nos pedidos" if erros else ("viu" if all(vistos.values()) else "errou")
-        r["resumo"] = "foto %s, vídeo %s, grande %s; tokens %s; carga %s s" % (
-            vistos["foto"], vistos["video"], vistos["grande"], r.get("tokens_das_imagens"), r["carga_s"])
+            continue
+        if carga_falhou:
+            r["estado"] = "pulado"
+            r["erro"] = "o modelo nao carregou com o projetor na GPU: " + carga_falhou
+            gravar()
+            continue
+        tentativas += 1
         try:
-            r["memoria_no_fim"] = C.sample(proc.pid)
+            args, env, meta = comando_do_roteador(m["id"], "32k", "noite-visao", ("--no-mmproj",))
         except Exception as e:
-            r["memoria_no_fim"] = "erro: %s" % e
-    except Exception as e:
-        falhou = True
-        r["estado"] = "falhou"; r["erro"] = str(e)
-    finally:
-        proc.terminate()
+            falhas += 1
+            r["estado"] = "falhou"
+            r["erro"] = "sem a entrada do roteador: %s" % e
+            gravar()
+            break
+        args += ["--mmproj", m["mmproj"], *extra]
+        r["runtime"] = meta.get("runtime")
+        r["args"] = args
+        log_path = SAIDA + "." + m["id"] + "-" + variante + ".llama.log"
+        log = open(log_path, "w", encoding="utf-8")
+        proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=env, creationflags=C.NW["creationflags"])
         try:
-            proc.wait(timeout=30)
-        except Exception:
-            proc.kill()
-        log.close()
-        gravar()
+            t0 = time.time()
+            while True:
+                if proc.poll() is not None:
+                    motivo = fim_do_log(log_path)
+                    carga_falhou = motivo
+                    raise RuntimeError("o llama-server saiu na carga (rc=%s): %s" % (proc.returncode, motivo))
+                try:
+                    get("/health")
+                    break
+                except Exception:
+                    time.sleep(3)
+                if time.time() - t0 > 900:
+                    raise RuntimeError("a carga passou de 15 min")
+            r["carga_s"] = round(time.time() - t0, 1)
+            try:
+                r["modalidades"] = json.loads(get("/props")).get("modalities")
+            except Exception as e:
+                r["modalidades"] = "erro: %s" % e
+            try:
+                r["memoria_depois_da_carga"] = C.sample(proc.pid)
+            except Exception as e:
+                r["memoria_depois_da_carga"] = "erro: %s" % e
+            r["pedidos"] = {}
+            for nome, conteudo, conferir in PEDIDOS:
+                res = pedir(conteudo, m["kwargs"])
+                if conferir and "erro" not in res:
+                    res["viu"] = conferir(res.get("resposta", "") + " " + res.get("raciocinio", ""))
+                r["pedidos"][nome] = res
+                gravar()
+
+            def tokens(nome):
+                return ((r["pedidos"][nome].get("uso") or {}).get("prompt_tokens"))
+            base = tokens("base")
+            if base is not None:
+                r["tokens_das_imagens"] = {n: (tokens(n) - base if tokens(n) is not None else None) for n in ("foto", "grande", "video")}
+            vistos = {n: r["pedidos"][n].get("viu") for n in ("foto", "video", "grande")}
+            erros = [n for n in ("foto", "video", "grande") if "erro" in r["pedidos"][n]]
+            r["estado"] = "erro nos pedidos" if erros else ("viu" if all(vistos.values()) else "errou")
+            r["resumo"] = "foto %s, vídeo %s, grande %s; tokens %s; carga %s s; foto em %s s" % (
+                vistos["foto"], vistos["video"], vistos["grande"], r.get("tokens_das_imagens"), r["carga_s"],
+                r["pedidos"]["foto"].get("tempo_s"))
+            try:
+                r["memoria_no_fim"] = C.sample(proc.pid)
+            except Exception as e:
+                r["memoria_no_fim"] = "erro: %s" % e
+        except Exception as e:
+            falhas += 1
+            r["estado"] = "falhou"
+            r["erro"] = str(e)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=30)
+            except Exception:
+                proc.kill()
+            log.close()
+            gravar()
+            time.sleep(5)
 for r in out["modelos"]:
     print(r["id"], r.get("estado"), r.get("resumo", r.get("erro", "")))
-sys.exit(1 if falhou else 0)
+sys.exit(1 if tentativas and falhas == tentativas else 0)
 '@
 
 function Step-Visao {
@@ -928,16 +1176,28 @@ function Step-Kit([string]$Grupos, [int]$Minutos, [int]$LimiteMin) {
     if ($null -ne $deadline -and ($null -eq $limite -or $deadline -lt $limite)) { $limite = $deadline }
     if ($null -ne $limite) { $argumentos += @('--ate', $limite.ToString('HH:mm')) }
     Write-Log "kit: python $($argumentos -join ' ')"
+    $noiteLog = Join-Path $Kit 'resultados\noite.log'
+    # Só as linhas desta rodada: o log do kit acumula as noites anteriores.
+    $linhasAntes = 0
+    if (Test-Path -LiteralPath $noiteLog) { $linhasAntes = @(Get-Content -LiteralPath $noiteLog -Encoding UTF8).Count }
     $p = Start-Filho 'python.exe' $argumentos $Kit (Join-Path $Pasta "kit-$($Grupos -replace ',', '-').out") 'Idle'
     $estado = Wait-Passo $p @((Join-Path $Kit 'resultados')) $Minutos 'parar.py'
     $resumo = Join-Path $Kit 'resultados\RESUMO.md'
-    $nota = "kit rc=$($p.ExitCode); veja $resumo e $(Join-Path $Kit 'resultados\noite.log')"
-    $noiteLog = Join-Path $Kit 'resultados\noite.log'
+    $nota = "kit rc=$($p.ExitCode); veja $resumo e $noiteLog"
     if (Test-Path -LiteralPath $noiteLog) {
-        $tail = @(Get-Content -LiteralPath $noiteLog -Tail 400 -Encoding UTF8)
-        $nao = @($tail | Where-Object { $_ -match 'TRANSBORDOU|NADA_CARREGOU|VRAM_OCUPADA|MEMORIA_BAIXA' })
+        $novas = @(Get-Content -LiteralPath $noiteLog -Encoding UTF8 | Select-Object -Skip $linhasAntes)
+        $nao = @($novas | Where-Object { $_ -match 'TRANSBORDOU|NADA_CARREGOU|VRAM_OCUPADA|MEMORIA_BAIXA' })
         if ($nao.Count -gt 0) { $nota += " | ocorrências: " + (($nao | Select-Object -Last 4) -join ' ; ') }
-        if ($tail -match 'NADA_CARREGOU') { $estado = 'falhou' }
+        if (@($novas | Where-Object { $_ -match 'NADA_CARREGOU' }).Count -gt 0) { $estado = 'falhou' }
+        # O kit escreve "fim: <etapa> (rc=N)" por etapa. Todas com rc diferente de zero = nada carregou
+        # (em 07/12 o kit saiu com RODADA_CONCLUIDA e o passo ficou "ok" com as quatro cargas falhando).
+        # Uma etapa que transbordou também sai com rc=1, mas é resultado ("não coube"), não falha.
+        $fins = @($novas | Where-Object { $_ -match 'fim: \S+ \(rc=-?\d+\)' })
+        $ruins = @($fins | Where-Object { $_ -notmatch '\(rc=0\)' -and $_ -notmatch 'TRANSBORDOU' })
+        if ($fins.Count -gt 0 -and $ruins.Count -eq $fins.Count) {
+            $estado = 'falhou'
+            $nota += " | nenhuma etapa terminou bem: $(($ruins | ForEach-Object { ($_ -replace '^.*fim: ', '') }) -join ', ')"
+        }
     }
     if ($estado -eq 'ok' -and $p.ExitCode -ne 0) { $estado = 'falhou' }
     return @{ Estado = $estado; Nota = $nota }
@@ -1031,40 +1291,42 @@ $Catalogo = @(
     @{ Id = 's0-verificacao'; Noite = 1; Min = 5; Gpu = $false; Modo = 'pausa'; Edge = $false
         Desc = 'servidor instalado (versão e commit), programas pesados, VRAM em repouso, reboot, ferramentas'
         Cmd = 'Confirm-Servidor + checagens (só lê)'; Run = { Step-Verificacao } },
-    @{ Id = 'ao-vivo-gemma'; Noite = 1; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true
+    # Runtime: o llama-server que o passo usa; a verificação inicial confere se ele enxerga a GPU.
+    # Min: a estimativa que o -Ate usa (o ao-vivo-gemma levou 15 min em 07/12; o prazo do passo segue em 100).
+    @{ Id = 'ao-vivo-gemma'; Noite = 1; Min = 35; Gpu = $true; Modo = 'matar'; Edge = $true; Runtime = 'gemma'
         Desc = 'Fase B no Gemma 12B QAT: chat, chat-longo (cruza degrau), 3 motores, memória, recusa "Não cabe agora", pasta por projeto, permissões Planejar e Aceitar edições; A24.3/.4/.5'
         Cmd = 'desktop-ao-vivo.exe the_app_against_the_real_server --ignored --nocapture  (IA_SH_LIVE=1, IA_SH_ACP_TRACE=1)'
         Run = { Step-AoVivo 'ao-vivo-gemma' '' 'gemma4-12b-qat-ud-q4xl-256k' '' 100 900 $true } },
-    @{ Id = 's13'; Noite = 1; Min = 15; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
-        Desc = 'S13: o llama-server b12973 manda o andamento da leitura do prompt (return_progress e /slots)?'
-        Cmd = 'python -B s13-probe.py (llama-server b12973, Qwen 4 IQ1_M, 32k, porta 19397)'; Run = { Step-S13 } },
-    @{ Id = 'kit-fumaca'; Noite = 1; Min = 26; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true
+    @{ Id = 's13'; Noite = 1; Min = 20; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
+        Desc = 'S13: o llama-server manda o andamento da leitura do prompt (return_progress e /slots)? Gemma 12B no runtime de produção e Qwen 4 no do manifesto, com o comando do roteador; um modelo que não carrega não derruba o outro'
+        Cmd = 'python -B s13-probe.py (comando do roteador, degrau 32k, porta 19397)'; Run = { Step-S13 } },
+    @{ Id = 'kit-fumaca'; Noite = 1; Min = 26; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'kit'
         Desc = 'Qwen 4: os dois arquivos carregam no b12973 a 32k? Velocidade, com e sem MTP'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos fumaca'; Run = { Step-Kit 'fumaca' 26 0 } },
     @{ Id = 'visao'; Noite = 1; Min = 30; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
-        Desc = 'Visão (A27/S15): com o mmproj, o llama-server b12973 lê uma foto e 4 quadros de vídeo no formato do app? Qwen 4 IQ3_XXS e Gemma 12B QAT a 32k; tokens por imagem e tempo. Pula se os mmproj não foram baixados'
-        Cmd = 'python -B visao-probe.py (llama-server b12973 com --mmproj, porta 19397)'; Run = { Step-Visao } },
-    @{ Id = 'contratos-qwen4'; Noite = 1; Min = 50; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
+        Desc = 'Visão (A27/S15): com o mmproj, cada modelo lê uma foto e 4 quadros de vídeo no formato do app? Gemma 12B QAT (runtime de produção) e Qwen 4 IQ3_XXS (runtime do manifesto), com o comando do roteador a 32k, o projetor na GPU e depois na CPU; tokens por imagem, tempo e memória. Pula se os mmproj não foram baixados'
+        Cmd = 'python -B visao-probe.py (comando do roteador + --mmproj, porta 19397)'; Run = { Step-Visao } },
+    @{ Id = 'contratos-qwen4'; Noite = 1; Min = 50; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'qwen4'
         Desc = 'Contratos do Qwen 4 (IQ3_XXS e IQ1_M, 32k, com a saída longa): só então as capacidades viram true'
         Cmd = 'Test-V2ProfileContracts.ps1 -ModelId <id> -ContextTier 32k -CheckLongOutput'
         Run = { Step-Contratos @($Q3, $Q1) '32k' $true $Manifest 'qwen4' 25 } },
-    @{ Id = 'ao-vivo-qwen4'; Noite = 1; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true
-        Desc = 'App com o Qwen 4 IQ3_XXS: chat, chat-longo, os 3 motores, memória, projeto (esforço, degraus 512k/1M, anel)'
+    @{ Id = 'ao-vivo-qwen4'; Noite = 1; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true; Runtime = 'qwen4'
+        Desc = 'App com o Qwen 4 IQ3_XXS: chat, chat-longo, os 3 motores, memória, permissões, projeto (esforço, degraus 512k/1M, anel)'
         Cmd = "desktop-ao-vivo.exe ...  IA_SH_LIVE_AGENT_MODEL=$Q3 IA_SH_LIVE_CHAT_MODEL=$Q3 IA_SH_LIVE_STEPS=<todos menos chat-recusa>"
-        Run = { Step-AoVivo 'ao-vivo-qwen4' $Q3 $Q3 'chat,chat-cancelar,chat-longo,agente-escrever,agente-negar,memoria-liberar,memoria-negar,agente-cancelar,agente-projeto' 100 1200 $false } },
-    @{ Id = 'kit-longo-a'; Noite = 1; Min = 135; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true
+        Run = { Step-AoVivo 'ao-vivo-qwen4' $Q3 $Q3 'chat,chat-cancelar,chat-longo,agente-escrever,agente-negar,agente-planejar,agente-aceitar-edicoes,memoria-liberar,memoria-negar,agente-cancelar,agente-projeto' 100 1200 $false } },
+    @{ Id = 'kit-longo-a'; Noite = 1; Min = 135; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true; Runtime = 'kit'
         Desc = 'Contexto longo, primeira parte: q1 a 256k e 512k (q4_0) e q3 a 512k (q4_0), ~130 min. Retoma na noite 2'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos longo --ate <HH:mm>'; Run = { Step-Kit 'longo' 135 130 } },
-    @{ Id = 'kit-longo-b'; Noite = 2; Min = 285; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true
+    @{ Id = 'kit-longo-b'; Noite = 2; Min = 285; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true; Runtime = 'kit'
         Desc = 'Contexto longo, o resto: q1 a 512k q8_0 e o 1M experimental (q1 e q3), ~280 min'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos longo --ate <HH:mm>'; Run = { Step-Kit 'longo' 285 0 } },
-    @{ Id = 'kit-divisao'; Noite = 2; Min = 36; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true
+    @{ Id = 'kit-divisao'; Noite = 2; Min = 36; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'kit'
         Desc = 'Divisão dos experts a 128k: quantas camadas voltam para a GPU sem transbordar'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos divisao'; Run = { Step-Kit 'divisao' 36 0 } },
-    @{ Id = 'kit-qualidade'; Noite = 2; Min = 60; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true
+    @{ Id = 'kit-qualidade'; Noite = 2; Min = 60; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'kit'
         Desc = 'Suítes chat, tools, literal_tools e json a 32k (T=0), comparáveis com o Gemma 12B QAT da G1'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos qualidade'; Run = { Step-Kit 'qualidade' 60 0 } },
-    @{ Id = 'b12973'; Noite = 2; Min = 70; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
+    @{ Id = 'b12973'; Noite = 2; Min = 70; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'b12973'
         Desc = 'Gemma 12B QAT e gpt-oss no b12973: contratos e qualificação a 32k, para comparar com a G1 (runtime único)'
         Cmd = 'Test-V2ProfileContracts.ps1 e Invoke-V2ProfileQualification.ps1 com -RuntimeRoot b12973 (manifest derivado em manifest-b12973)'
         Run = { Step-B12973 } }
@@ -1137,7 +1399,14 @@ $inicioNoite = Get-Date
 try {
     foreach ($s in $selecionados) {
         if ($script:Abortou) { break }
-        if ($null -ne $deadline -and $s.Id -ne 's0-verificacao' -and -not $s.ComAte -and (Get-Date).AddMinutes($s.Min) -gt $deadline) {
+        if ($s.ContainsKey('Runtime') -and $script:RuntimeSemGpu.ContainsKey($s.Runtime)) {
+            Write-Log "fica de fora: $($s.Id) (runtime '$($s.Runtime)' sem GPU)"
+            [void]$Resultados.Add([pscustomobject]@{ Id = $s.Id; Estado = 'pulado (runtime sem GPU)'; Min = 0; Nota = $script:RuntimeSemGpu[$s.Runtime] })
+            continue
+        }
+        # ContainsKey: no modo estrito, ler uma chave que falta na hashtable é erro (ComAte só existe nos passos do kit longo).
+        $comAte = $s.ContainsKey('ComAte') -and $s.ComAte
+        if ($null -ne $deadline -and $s.Id -ne 's0-verificacao' -and -not $comAte -and (Get-Date).AddMinutes($s.Min) -gt $deadline) {
             Write-Log "sem tempo até $($deadline.ToString('HH:mm')): $($s.Id) (~$($s.Min) min) fica para depois"
             [void]$Resultados.Add([pscustomobject]@{ Id = $s.Id; Estado = 'pulado (sem tempo)'; Min = 0; Nota = '' })
             continue

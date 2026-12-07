@@ -157,6 +157,15 @@ impl AgentStore {
             })
             .collect()
     }
+
+    /// Das sessões guardadas: o título que o motor guardou (`session/set_title`), se aceitou um.
+    #[cfg(test)]
+    pub fn titles(&self) -> Vec<Option<String>> {
+        self.entries
+            .iter()
+            .map(|s| s.entry.session.info().title_applied.clone())
+            .collect()
+    }
 }
 
 impl Inner {
@@ -508,6 +517,7 @@ impl Inner {
         kind: EngineKind,
         key: SessionKey,
         settings: &Settings,
+        title: String,
         sink: &EventSink,
     ) -> Result<AgentEntry, String> {
         let endpoint = self.model_endpoint(kind, &key)?;
@@ -569,6 +579,7 @@ impl Inner {
             mcp_servers,
             decider,
             on_event,
+            title: Some(title),
         })
         .await;
         match started {
@@ -590,6 +601,28 @@ impl Inner {
             }
         }
     }
+}
+
+/// Tamanho máximo do título que o app dá à sessão do motor.
+const SESSION_TITLE_CHARS: usize = 60;
+
+/// O título que o app dá à sessão do motor (`session/set_title`): a primeira linha da mensagem que
+/// abre a sessão, com os espaços juntados e cortada em [`SESSION_TITLE_CHARS`]. O app é quem
+/// mostra os títulos; este só existe para o motor não gerar outro com uma chamada ao modelo.
+pub(super) fn session_title(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    if first.is_empty() {
+        return "Conversa do IA_SH_2".into();
+    }
+    if first.chars().count() <= SESSION_TITLE_CHARS {
+        return first;
+    }
+    let cut: String = first.chars().take(SESSION_TITLE_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// O motor não oferece o modo de permissão pedido: a rodada falha em vez de seguir num modo mais
@@ -913,7 +946,13 @@ async fn turn(
             if let Some(old) = stale {
                 inner.close_entry(old).await;
             }
-            let start = inner.start_session(target.kind, wanted, target.settings, sink);
+            let start = inner.start_session(
+                target.kind,
+                wanted,
+                target.settings,
+                session_title(&req.text),
+                sink,
+            );
             let started = tokio::select! {
                 biased;
                 _ = cancel.notified() => return Ok(Finish::Cancelled),
@@ -1226,6 +1265,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_session_title_is_the_first_line_of_the_message() {
+        assert_eq!(
+            session_title("\n  crie   o arquivo\nsegunda linha"),
+            "crie o arquivo"
+        );
+        assert_eq!(session_title("   \n\t"), "Conversa do IA_SH_2");
+        let long = "á".repeat(80);
+        let title = session_title(&long);
+        assert_eq!(title.chars().count(), SESSION_TITLE_CHARS);
+        assert!(title.ends_with('…'));
+    }
 
     fn live(phase: &str, output_tokens: u32, elapsed_ms: u64) -> edge_client::LiveRequest {
         edge_client::LiveRequest {

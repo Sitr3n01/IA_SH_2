@@ -1197,6 +1197,21 @@ fn assert_route_and_key(kind: EngineKind, mock: &MockServer) {
         .filter(|r| !r.path.ends_with("/count_tokens"))
         .collect();
     assert!(!requests.is_empty(), "{}: nenhuma requisição", kind.id());
+    // Todo pedido do motor usa o modelo da sessão, inclusive os auxiliares que o `model_requests`
+    // deixa de fora (o título): o edge não conhece outro e responde 404. Na noite de 07/12 o
+    // `codex-acp` pedia o título ao `gpt-5.6-luna`, fixo no adaptador.
+    let configured = requests[0].body["model"].clone();
+    for r in mock.recorded() {
+        if let Some(model) = r.body.get("model") {
+            assert_eq!(
+                model,
+                &configured,
+                "{}: o pedido {} usou outro modelo",
+                kind.id(),
+                r.path
+            );
+        }
+    }
     for r in requests {
         assert!(
             r.path.ends_with(suffix),
@@ -1276,6 +1291,19 @@ async fn agent_turns_reuse_one_session_per_conversation_and_forward_text(kind: E
     );
     assert_eq!(h.backend.mode_state().await.unwrap().holder, Holder::Free);
     assert_eq!(h.backend.inner().agents.lock().await.len(), 1);
+    // o Codex e o Claude anunciam `sessionCapabilities.title`: o app dá o título, e eles não
+    // gastam uma chamada ao modelo para gerar outro
+    if matches!(kind, EngineKind::Codex | EngineKind::Claude) {
+        assert_eq!(
+            h.backend.inner().agents.lock().await.titles(),
+            [Some(format!("diga olá {MARK_ONE}"))]
+        );
+        let asked_for_a_title = h.mock.recorded().iter().any(|r| {
+            let body = r.body.to_string();
+            body.contains("generate a very short title") || body.contains("Write the title")
+        });
+        assert!(!asked_for_a_title, "{}: o motor pediu um título", kind.id());
+    }
 
     let second = Events::default();
     h.backend

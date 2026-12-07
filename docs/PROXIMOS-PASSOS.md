@@ -531,10 +531,17 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Itens:**
   1. **Erro devolvido como texto:** um erro do edge que o Codex devolve como mensagem aparece como resposta concluída. O app devia mostrá-lo como erro.
   2. ~~**Mensagem da proteção de 90 s**~~ (feito em 03/12): agora ela diz que nem o motor nem o servidor avançaram e cita as duas causas. A proteção também passou a contar como progresso o que a telemetria do edge mostra avançando (tokens gerados ou leitura do prompt na mesma requisição), porque o Claude pensava mais de 90 s em silêncio e era cancelado vivo.
-  3. **Metadados do modelo no Codex:** dar ao Codex um catálogo na casa isolada, como o `codex-model-catalog.json` que o servidor gera. Hoje toda resposta começa com "Model metadata … not found", e o Gemma chama o `apply_patch` pelo shell.
-  5. **Pedidos 400 de 0 ms na rota Anthropic:** durante os passos do Claude, o edge recusou algumas chamadas auxiliares do CLI sem parar o turno. Capturar o corpo (`IA_SH_ACP_TRACE=1` ou o falso) e ver o que o edge recusa.
-  4. **Peso do prompt de sistema do Claude:** a telemetria mostrou 1,3 a 1,9 mil tokens, o que deve ser a primeira chamada auxiliar. Conferir com `--dump-requests`.
-- **Arquivos:** `apps/desktop/src/real/{agent.rs,sink.rs}` e `crates/engines/src/launch.rs`.
+  3. ~~**Metadados do modelo no Codex**~~: o catálogo na casa isolada resolveu. Na noite de 07/12 a mensagem "Model metadata … not found" não apareceu mais.
+  5. **Pedidos 400 de 0 ms na rota Anthropic:** durante os passos do Claude, o edge recusou algumas chamadas auxiliares do CLI sem parar o turno. Na noite de 07/12 foram seis, em duas rajadas de três.
+     - Contra o falso, o pedido de título do Claude não explica os 400 (o conversor do edge aceita o `output_config.format`).
+     - Para fechar: o edge registrar o motivo do 4xx no `cia-edge.jsonl`, ou passar os pedidos do Claude gravados no `mock-llm` pelo conversor Anthropic num teste do servidor.
+     - Desde 07/12 o Claude também não pede mais título (item 6), então vale olhar de novo na próxima rodada real.
+  4. **Peso do prompt de sistema do Claude:** na noite de 07/12, o contexto inicial do `agente-escrever` foi de 3.146 tokens e o final de 13.220. O inicial é a chamada auxiliar; o prompt com as ferramentas pesa perto de 13 mil.
+  6. ~~**404 de `/v1/responses` no Codex**~~ (feito em 07/12):
+     - **Causa:** o `codex-acp` pedia o título da sessão a um modelo fixo (`gpt-5.6-luna`), que o edge não tem.
+     - **Correção:** o app dá o título pelo `session/set_title` do ACP logo depois do `session/new` (`crates/engines/src/session.rs`, `SessionConfig::title`), e o motor não gera outro. Vale para todo motor que anuncia `sessionCapabilities.title`: o Codex e o Claude, que também deixa de gastar uma chamada ao modelo com o título.
+     - **Teste:** o `assert_route_and_key` exige o modelo da sessão em todo pedido gravado no falso.
+- **Arquivos:** `apps/desktop/src/real/{agent.rs,sink.rs}`, `crates/engines/src/{launch.rs,session.rs}`.
 - **Autorização:** não, para o código. Conferir contra o servidor real pede o OK do dono.
 
 ## A25. Caber modelos maiores: o lado do app
@@ -577,7 +584,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
     - no modo agente, um botão ao lado do seletor de modo escolhe o projeto (`ui/pasta.js`).
   - **"Não cabe agora" (A25, 3.2-5 e 7c):**
     - o 503 `insufficient_capacity` vira `EdgeError::Capacity` com o texto do edge, e a rodada sai como `ChatEvent::Error { refusal: { model, fits } }`;
-    - `fits` é o degrau do veredicto do status quando o teto não cabe (`CapacityView::tier`);
+    - `fits` é o degrau do veredicto do status quando o teto não cabe (`CapacityView::tier`). Quando o teto cabe, o edge não nomeia degrau, e desde 07/12 o app oferece o teto do perfil (`auto_ceiling`). Na noite de 07/12 o 1M foi recusado e o "Tentar com" sumiu. O teste é `tests_qwen4::a_refused_1m_offers_the_ceiling_when_the_status_names_no_tier`, com o `set_capacity_ceiling_fits` novo do `mock-llm`;
     - "Tentar com 512k" manda `ChatRequest { context, retry }`: o degrau vale só nesta rodada, e a mensagem repetida não é gravada de novo;
     - a bandeja mostra o texto do edge como veio;
     - o `mock-llm` ganhou `set_capacity_refusal`, só acrescentando.

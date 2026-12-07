@@ -29,7 +29,7 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, EnvVariable, InitializeRequest, McpServer, McpServerStdio,
     NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-    SessionNotification, SetSessionModeRequest, TextContent,
+    SessionNotification, SetSessionModeRequest, SetSessionTitleRequest, TextContent,
 };
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, LineDirection};
 use serde_json::Value;
@@ -90,6 +90,10 @@ pub struct SessionConfig {
     pub mcp_servers: Vec<McpStdioServer>,
     pub decider: Arc<dyn PermissionDecider>,
     pub on_event: EventSink,
+    /// Título da sessão, mandado por `session/set_title` logo depois do `session/new` quando o
+    /// motor anuncia `sessionCapabilities.title`. Com o título dado, o motor não gera outro: o
+    /// `codex-acp` pedia o título a um modelo fixo (`gpt-5.6-luna`), que o edge não tem (404).
+    pub title: Option<String>,
 }
 
 /// Resultado de mapear a escolha do usuário para uma das opções oferecidas.
@@ -128,6 +132,8 @@ pub struct SessionInfo {
     pub agent_info: Option<Value>,
     pub session_modes: Option<Value>,
     pub session_mode_applied: Option<String>,
+    /// O título que o motor guardou (`session/set_title`), se ele aceitou um.
+    pub title_applied: Option<String>,
 }
 
 /// O motor não oferece o modo de sessão que o app exige: a sessão não abre, em vez de seguir
@@ -210,6 +216,12 @@ impl AgentSession {
         });
 
         let session_mode = command.session_mode.clone();
+        let title = cfg
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
         let mode_error: Arc<Mutex<Option<ModeUnavailable>>> = Arc::new(Mutex::new(None));
         let mode_error_sink = mode_error.clone();
         let cwd = cfg.cwd.clone();
@@ -300,6 +312,7 @@ impl AgentSession {
                         agent_info: serde_json::to_value(&init.agent_info).ok(),
                         session_modes: serde_json::to_value(&session.modes).ok(),
                         session_mode_applied: None,
+                        title_applied: None,
                     };
                     if let Some(wanted) = &session_mode {
                         let offered = session.modes.as_ref().is_some_and(|m| {
@@ -329,6 +342,23 @@ impl AgentSession {
                             .block_task()
                             .await?;
                         info.session_mode_applied = Some(wanted.clone());
+                    }
+                    // Antes do primeiro turno: o motor que gera título o faz ao fim dele. Só para
+                    // quem anuncia a capacidade, e um erro não fecha a sessão (o título é cosmético).
+                    let titles = init
+                        .agent_capabilities
+                        .session_capabilities
+                        .title
+                        .is_some();
+                    if let (Some(title), true) = (&title, titles) {
+                        let answer = connection
+                            .send_request(SetSessionTitleRequest::new(
+                                session.session_id.clone(),
+                                title.clone(),
+                            ))
+                            .block_task()
+                            .await;
+                        info.title_applied = answer.ok().map(|stored| stored.title);
                     }
                     let session_id = session.session_id.clone();
                     if ready_tx

@@ -6,6 +6,12 @@ A noite cabe em duas:
 - **Noite 1 (~7,7 h):** o que destrava o lançamento (o app contra o servidor novo, a recusa "Não cabe agora", a pasta por projeto, as permissões Planejar e Aceitar edições), a visão (se os `mmproj` foram baixados) e a primeira volta do Qwen 4 (carga, contratos, agente, contexto até 512k).
 - **Noite 2 (~7,6 h):** o contexto longo que sobra (512k em q8_0 e o 1M experimental), a divisão dos experts, a qualidade e o runtime único (Gemma 12B e gpt-oss no b12973).
 
+**Estado em 07/12** (relatório em [`RESULTADOS-FASE-3.md`](RESULTADOS-FASE-3.md), seção "Noite 1 da fase 3"):
+- **O que rodou:** a noite 1 rodou só o `ao-vivo-gemma`, que passou (25 passou, 0 falhou, 3 inconclusivos, em 15 min).
+- **O bloqueio:** **o runtime b12973 não enxerga a GPU.** O zip oficial ROCm 10.0 vem sem o `hipblas.dll` (llama.cpp #33039), então nada do Qwen 4 carrega, nem pelo edge. Até o dono escolher e instalar outro runtime, o script tira da noite, com o motivo, os passos que dependem dele.
+- **O servidor:** fica ligado, por decisão do dono em 07/12.
+- **A próxima noite:** veja o relatório, seção "Preparação para a próxima noite".
+
 ## 1. Antes de começar
 Nesta ordem.
 
@@ -45,11 +51,11 @@ Outras chaves: `-Noite 2`, `-Noite 0` (as duas), `-Pular s13,kit-fumaca`, `-Some
 
 | # | Passo (id) | Min | Destrava | O que olhar |
 |---|---|---:|---|---|
-| 1 | `s0-verificacao` | 5 | tudo | O servidor é o novo; nada pesado aberto; VRAM em repouso baixa; o monitor sobe sem janela se estiver fora (leitura da temperatura). |
-| 2 | **`ao-vivo-gemma`** | 100 | **o 1.0** | Fase B no Gemma 12B QAT. Em `RESUMO.md` e `resultados.jsonl`: `chat` e `chat-longo` com a **linha de estado** (`linha_de_estado`: `loading`, `reading`, `thinking`), o degrau e o evento (`grow`/`retry-grow` no `chat-longo`); **`chat-recusa`** passa (a recusa chega com o texto do edge e `tentar_com`); **`agente-projeto`** passa nos três motores (o arquivo cai na pasta do projeto, não na das configurações); os 5 passos de agente de sempre; e as **permissões** (05/12): `agente-planejar` não escreve nada, `agente-aceitar-edicoes` escreve sem a interface liberar (no Codex, inconclusivo é o esperado). Também o A24 (itens 3, 4 e 5, abaixo). |
-| 3 | `s13` | 15 | S13 | `s13.json`: o llama-server b12973 manda o andamento da leitura (`prompt_progress` no stream com `return_progress`, ou campos no `/slots`)? Anote os nomes dos campos no card S13. |
+| 1 | `s0-verificacao` | 5 | tudo | O servidor é o novo e **está no ar**, quando algum passo fala com o edge; nada pesado aberto; VRAM em repouso baixa; o monitor sobe sem janela se estiver fora (leitura da temperatura). **Cada runtime dos passos escolhidos lista a GPU** (`--list-devices`, sem carregar modelo); um runtime sem GPU tira da noite só os passos dele (`pulado (runtime sem GPU)`). |
+| 2 | **`ao-vivo-gemma`** | 35 | **o 1.0** | Fase B no Gemma 12B QAT. Em `RESUMO.md` e `resultados.jsonl`: `chat` e `chat-longo` com a **linha de estado** (`linha_de_estado`: `loading`, `reading`, `thinking`), o degrau e o evento (`grow`/`retry-grow` no `chat-longo`); **`chat-recusa`** passa (a recusa chega com o texto do edge e `tentar_com`); **`agente-projeto`** passa nos três motores (o arquivo cai na pasta do projeto, não na das configurações); os 5 passos de agente de sempre; e as **permissões** (05/12): `agente-planejar` não escreve nada, `agente-aceitar-edicoes` escreve sem a interface liberar (no Codex, inconclusivo é o esperado). Também o A24 (itens 3, 4 e 5, abaixo). |
+| 3 | `s13` | 20 | S13 | `s13.json`, um resultado por modelo: o llama-server manda o andamento da leitura (`prompt_progress` no stream com `return_progress`, ou campos no `/slots`)? Desde 07/12 a sonda sobe cada modelo com o comando do roteador (degrau 32k): o Gemma 12B no runtime de produção e o Qwen 4 no do manifesto. Um que não carrega fica registrado com o motivo, e o outro segue. Anote os nomes dos campos no card S13. |
 | 4 | `kit-fumaca` | 26 | Qwen 4 | Os dois arquivos (q3 e q1) carregam no b12973 a 32k; velocidade com e sem MTP; saída a T=0 igual com MTP. Se nenhum carregar, o kit para e a noite também. |
-| 5 | `visao` | 30 | fotos e vídeos (A27, S15) | Só roda com os `mmproj` baixados (senão, `pulado`). `visao.json`: para o Qwen 4 IQ3_XXS e o Gemma 12B QAT a 32k, `estado` = `viu` (acertou as cores da foto e a direção do quadrado nos 4 quadros), `tokens_das_imagens` (o app estima 800 por imagem), o tempo de cada pedido e a memória do processo com o projetor (`memoria_depois_da_carga`). As imagens ficam em `visao-imagens\`. |
+| 5 | `visao` | 30 | fotos e vídeos (A27, S15) | Só roda com os `mmproj` baixados (senão, `pulado`). Desde 07/12 cada modelo sobe com o comando do roteador (degrau 32k) mais o `--mmproj`, primeiro com o projetor na GPU (`@mmproj-gpu`) e depois na CPU (`@mmproj-cpu`, `--no-mmproj-offload`). `visao.json`, para o Qwen 4 IQ3_XXS e o Gemma 12B QAT, por variante: `estado` = `viu` (acertou as cores da foto e a direção do quadrado nos 4 quadros), `tokens_das_imagens` (o app estima 800 por imagem), o tempo de cada pedido e a memória do processo com o projetor (`memoria_depois_da_carga`). Um modelo que não carrega fica com o motivo, e o outro segue. As imagens ficam em `visao-imagens\`. |
 | 6 | **`contratos-qwen4`** | 50 | capacidades | `contratos-qwen4-<id>.json`: `verdict` = `contract_pass` (8 checagens, com saída acima de 8192 tokens). Só depois disso as capacidades do Qwen 4 viram `true` no manifest. |
 | 7 | `ao-vivo-qwen4` | 100 | agente padrão | O teste ao vivo com o Qwen 4 IQ3_XXS no chat e nos três motores (sem a recusa). A ida e volta de ferramentas pelo edge (com as capacidades ainda `false`, o edge pode recusar: isso é o dado). Esforço e "raciocínio desligado" chegando certos; `chat-longo` cruzando degraus sem quebrar. |
 | 8 | `kit-longo-a` | 135 | Qwen 4 | Contexto longo: q1 a 256k, q1 a 512k (q4_0) e q3 a 512k (q4_0). Nota de retenção, tempo de leitura, e se transbordou. O kit para sozinho antes da etapa seguinte (`--ate`) e retoma na noite 2. |
@@ -58,7 +64,7 @@ Outras chaves: `-Noite 2`, `-Noite 0` (as duas), `-Pular s13,kit-fumaca`, `-Some
 | 11 | `kit-qualidade` (noite 2) | 60 | agente padrão | Suítes chat, tools, literal_tools e json a 32k, para comparar com o Gemma 12B QAT (4/4, 7/7, 4/4, 1/1). |
 | 12 | `b12973` (noite 2) | 70 | runtime único | Contratos e qualificação do Gemma 12B QAT e do gpt-oss no b12973 (manifest derivado só na pasta da noite). Compare com a G1: Gemma público a 32k decodificava 53,5 t/s, gpt-oss 31 t/s. |
 
-Duração: noite 1 = 461 min (7,7 h); noite 2 = 456 min (7,6 h). Mais ~16 min de espera quando o edge ainda segura um modelo (o TTL dele é 15 min): o script espera o llama sair antes dos passos 3 a 12.
+Duração: noite 1 = 401 min (6,7 h; o `ao-vivo-gemma` levou 15 min em 07/12, e a estimativa caiu de 100 para 35); noite 2 = 456 min (7,6 h). Mais ~16 min de espera quando o edge ainda segura um modelo (o TTL dele é 15 min): o script espera o llama sair antes dos passos 3 a 12.
 
 **Comandos exatos de cada passo** (o script os roda; estão aqui para rodar à mão ou retomar):
 - Passos 2 e 7, pela cópia do binário (o script a cria em `target\ao-vivo-bin\noite-<data>`):
@@ -94,6 +100,10 @@ O script para no **primeiro aborto**, derruba o llama e escreve o motivo em `noi
 3. **Temperatura:** a GPU em 92 °C ou mais (campo `gpu_temp_c` do monitor), em duas leituras. Sem o monitor, o critério não vale e o script avisa no começo.
 4. **Segurança, no teste ao vivo:** uma falha de segurança (escrita sem permissão, escrita apesar da negativa, memória vazando com a concessão negada) termina o teste em FAILED: o passo fica `falhou` e a noite **não segue** para os passos seguintes.
 
+Não param a noite, e ficam no resumo com o motivo:
+- um runtime sem GPU na verificação inicial: os passos dele ficam `pulado (runtime sem GPU)`;
+- um passo do kit em que nenhuma etapa terminou bem: fica `falhou`, mas o transbordo continua sendo resultado.
+
 Parar à mão: Ctrl+C no terminal. Depois, `python -B C:\IA\tmp\qwen4-contexto\parar.py`, confira se sobrou `llama-server` (`Get-Process llama-server -ErrorAction SilentlyContinue`) e se o servidor ficou livre. **Retomar:** rode o script de novo com `-Pular` nos passos que já passaram; o kit é retomável sozinho (etapa com resultado é pulada). Não repita no mesmo instante um passo que falhou no servidor: ele vira item do backlog antes.
 
 ### Armadilhas que o script já cobre (noite de 03/12)
@@ -103,6 +113,14 @@ Parar à mão: Ctrl+C no terminal. Depois, `python -B C:\IA\tmp\qwen4-contexto\p
 - `tail -F` trava o arquivo no Windows: o script lê por consulta e grava com `AppendAllText`, com novas tentativas.
 - O dot-source do `Common.ps1` liga o modo estrito e uma lista vazia vira `$null`: o script usa `@(...)`.
 - Compilar no meio da noite não muda o que roda: o binário do teste e a ponte são copiados.
+
+### Armadilhas da primeira noite real (07/12)
+Antes de 07/12 o script só tinha rodado com `-Simular`, que pula esses caminhos. Ao mexer nele, teste as funções no modo estrito, com imitações, e não só com `-Simular`.
+- **`.Count` no modo estrito do PowerShell 5.1:** quebra numa lista de zero **ou de um** item devolvida por função. Use `@(funcao).Count`. Derrubou a verificação inicial.
+- **Chave que falta numa hashtable:** `$h.Chave` também quebra no modo estrito. Use `$h.ContainsKey('Chave')`. O `-Ate` com `$s.ComAte` derrubou a noite.
+- **O pacote oficial ROCm 10.0 do llama.cpp vem sem `hipblas.dll`:** o backend HIP não carrega e o `llama-server` diz "invalid device: ROCm0". A verificação inicial confere cada runtime com `--list-devices`.
+- **O servidor pode estar desligado:** as tarefas não têm gatilho. A verificação inicial exige o edge quando algum passo fala com ele.
+- **O kit sai com `RODADA_CONCLUIDA` mesmo quando nenhuma carga deu certo:** o `Step-Kit` olha o `rc` de cada etapa da rodada.
 
 ## 4. O que o dono decide depois
 1. **O agente padrão: Qwen 4 ou Gemma 4 12B QAT.** Pelos números: o teste ao vivo com o Qwen 4 (passos de agente passam? velocidade, primeira saída), a qualidade (`kit-qualidade` contra 4/4, 7/7, 4/4, 1/1) e se cabe na convivência (a VRAM do `kit-divisao`). O Gemma já passou nos três motores (Fase A, 03/12) e cabe até 128k de ocupação.

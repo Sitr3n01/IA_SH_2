@@ -381,6 +381,74 @@ async fn the_served_1m_window_reaches_the_ring_without_overflowing() {
     assert_eq!(json["tier"], "1024k");
 }
 
+/// A recusa da noite de 07/12: o 1M (experimental) não cabe, mas o teto de 512k cabe, e o edge
+/// diz no status só que o modelo está disponível, sem nomear o degrau. O "Tentar com" oferece o
+/// teto do perfil em vez de sumir.
+#[tokio::test]
+async fn a_refused_1m_offers_the_ceiling_when_the_status_names_no_tier() {
+    let h = qwen4(true, None).await;
+    save(&h, RunMode::Chat, json!({"context": "1024k"})).await;
+    h.mock.set_capacity_refusal(Some(mock_llm::CapacityRefusal {
+        model: QWEN4_ID.into(),
+        message: "Não há VRAM livre para o modelo no contexto de 1024k agora. Faltam 0,8 GiB."
+            .into(),
+        fits: None,
+    }));
+    h.mock.set_capacity_ceiling_fits(true);
+    let events = send(&h, "r1", "c1", "oi").await;
+    let refusal = events
+        .all()
+        .into_iter()
+        .find_map(|e| match e {
+            ChatEvent::Error {
+                refusal: Some(refusal),
+                ..
+            } => Some(refusal),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sem recusa: {:?}", events.all()));
+    assert_eq!(refusal.model, QWEN4_ID);
+    assert_eq!(refusal.fits.as_deref(), Some("512k"));
+
+    // sem o teto cabendo, o modelo inteiro não cabe: nada a oferecer
+    h.mock.set_capacity_ceiling_fits(false);
+    let again = send(&h, "r2", "c2", "oi").await;
+    let none = again.all().into_iter().find_map(|e| match e {
+        ChatEvent::Error {
+            refusal: Some(refusal),
+            ..
+        } => Some(refusal),
+        _ => None,
+    });
+    assert_eq!(none.and_then(|r| r.fits), None);
+}
+
+/// Pedido já no teto que não coube: o teto não é oferecido de novo como "Tentar com".
+#[tokio::test]
+async fn the_ceiling_is_not_offered_again_when_it_was_the_tier_refused() {
+    let h = qwen4(true, None).await;
+    save(&h, RunMode::Chat, json!({"context": "512k"})).await;
+    h.mock.set_capacity_refusal(Some(mock_llm::CapacityRefusal {
+        model: QWEN4_ID.into(),
+        message: "Não há VRAM livre para o modelo agora.".into(),
+        fits: None,
+    }));
+    h.mock.set_capacity_ceiling_fits(true);
+    let events = send(&h, "r1", "c1", "oi").await;
+    let refusal = events
+        .all()
+        .into_iter()
+        .find_map(|e| match e {
+            ChatEvent::Error {
+                refusal: Some(refusal),
+                ..
+            } => Some(refusal),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sem recusa: {:?}", events.all()));
+    assert_eq!(refusal.fits, None);
+}
+
 // ---- O corte do histórico com 512k e 1M ------------------------------------------------------
 
 #[tokio::test]

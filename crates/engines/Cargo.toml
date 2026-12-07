@@ -8,7 +8,8 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agent-client-protocol.workspace = true
+# `session/set_title` (instável no ACP): o app dá o título da sessão, e o motor não gera outro.
+agent-client-protocol = { workspace = true, features = ["unstable_session_set_title"] }
 anyhow.workspace = true
 async-trait = "0.1"
 serde.workspace = true
