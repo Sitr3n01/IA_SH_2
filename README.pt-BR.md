@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/desktop/icons/icon.png" width="112" alt="O ícone do IA_SH_2">
+</p>
+
 # IA_SH_2
 
 **[English](README.md)** · **Português (Brasil)**
@@ -12,9 +16,9 @@
 [![Plataforma](https://img.shields.io/badge/plataforma-Windows%2011-0078D6?logo=windows)](#instalar)
 
 <p align="center">
-  <img src="design/ahri/evidencias/tipografia-20261207/agente-escuro.jpg" width="880" alt="O IA_SH_2 no modo agente, tema escuro: a barra lateral com projetos e conversas recentes, uma resposta formatada do agente, uma ferramenta esperando aprovação e o compositor com a pasta, o modo de permissão e o modelo">
+  <img src="docs/images/agent-permission-dark.png" width="880" alt="O IA_SH_2 no modo agente, tema escuro: o agente pede permissão para rodar cargo test --workspace, com Negar, Permitir nesta sessão e Permitir uma vez no compositor, que mostra também a pasta, o modo Perguntar e o modelo">
   <br>
-  <sub>Modo agente, tema escuro.</sub>
+  <sub>Modo agente, tema escuro: o agente pergunta antes de rodar um comando. Dados de demonstração.</sub>
 </p>
 
 ## Por quê
@@ -32,8 +36,8 @@ O IA_SH_2 é a frente que eu construí para a minha máquina. Ele fala com o [Lo
 
 | | |
 |---|---|
-| **Chat** | Fala direto com o servidor local. A interface é o [Llama Chat](apps/desktop/llama-chat/ORIGEM.md), a interface web do `llama-server`. O app serve o Llama Chat com o próprio tema, em português, ligado à mesma vaga na GPU e às mesmas preferências de modelo. Fotos e vídeos vão para os modelos que leem imagens. |
-| **Agente** | Usa harnesses de código prontos pelo [Agent Client Protocol](https://agentclientprotocol.com): **OpenCode**, **Claude Agent** e **Codex**, trocados no menu de modelos. Cada motor roda isolado, com uma pasta própria, e os hooks do seu `~/.claude` nunca disparam. |
+| **Chat** | Fala direto com o servidor local. A interface é o [Llama Chat](apps/desktop/llama-chat/ORIGEM.md), a interface web do `llama-server`. O app serve o Llama Chat com o próprio tema, em português, ligado à mesma vaga na GPU e às mesmas preferências de modelo. Fotos e vídeos vão para os modelos que leem imagens. A pesquisa na web passa pelo Exa, ligada por padrão e desligável em Configurações → Chat. |
+| **Agente** | Usa harnesses de código prontos pelo [Agent Client Protocol](https://agentclientprotocol.com): **OpenCode**, **Claude Agent** e **Codex**, trocados no menu de modelos. Cada motor roda com uma pasta de configuração própria e nunca vê as suas credenciais. No Claude Agent, o app importa só as suas skills, os hooks e o `CLAUDE.md` (uma chave nas Configurações). |
 | **Projetos** | Um projeto é uma pasta do computador. As conversas dele ficam embaixo dele na barra lateral, e o agente trabalha dentro dela. |
 | **Linha de estado** | Enquanto a resposta não mostra nada novo, uma linha discreta diz o que o servidor faz: carregando o modelo (com a porcentagem), lendo o contexto, pensando ou na fila. |
 | **"Não cabe agora"** | Quando o servidor recusa um modelo por falta de VRAM, RAM ou commit, a recusa aparece na resposta com os números do servidor. Um botão repete a rodada num contexto que cabe. |
@@ -43,14 +47,24 @@ O IA_SH_2 é a frente que eu construí para a minha máquina. Ele fala com o [Lo
 
 <table>
   <tr>
-    <td><img src="design/ahri/evidencias/permissao-no-compositor.jpg" alt="Um agente pedindo permissão para rodar cargo test, com Negar, Permitir nesta sessão e Permitir uma vez"></td>
-    <td><img src="design/ahri/evidencias/ux-20261206/nativa-servidor-completo.jpg" alt="O painel do servidor: estado ocioso, RAM, commit, GPU, velocidade, energia, temperatura e CPU"></td>
+    <td width="50%"><img src="docs/images/chat-llama-light.png" alt="O modo chat: o Llama Chat dentro do app, com uma pergunta, o raciocínio recolhido e a resposta"></td>
+    <td width="50%"><img src="docs/images/server-panel-light.png" alt="O painel do servidor: estado ocioso, o modelo e o contexto carregados, RAM, commit, GPU, velocidade, energia, temperatura e CPU"></td>
   </tr>
   <tr>
-    <td align="center"><sub>O pedido de permissão fica preso ao compositor.</sub></td>
+    <td align="center"><sub>Chat: o Llama Chat dentro do app, aqui contra o mock de teste.</sub></td>
     <td align="center"><sub>O painel do servidor só lê.</sub></td>
   </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/settings-memory-light.png" alt="Configurações, Memória: o que os agentes podem ler (sobre você, projetos, memórias salvas), tudo desligado, e as memórias salvas"></td>
+    <td width="50%"><img src="docs/images/settings-diagnostics-light.png" alt="Configurações, Modelos e agentes: o diagnóstico, com sete de nove itens prontos e os dois que faltam com os botões Copiar comando e Escolher"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Memória: o agente não lê nada sem a sua liberação, e cada leitura fica no histórico.</sub></td>
+    <td align="center"><sub>Diagnóstico: cada item que falta vem com o conserto.</sub></td>
+  </tr>
 </table>
+
+<sub>Capturas do build de demonstração, com dados de exemplo. Cada mudança da interface e a captura dela estão no [registro do design](design/ahri/README.md).</sub>
 
 ## Como funciona
 
@@ -123,21 +137,48 @@ $env:IA_SH_DEMO = '1'; cargo run -p desktop
 
 Sem o Tauri, a interface abre no navegador: `python -I -m http.server 8766 --bind 127.0.0.1 --directory apps/desktop/ui` (ela cai nos dados de demonstração).
 
+## Versões
+
+| Versão | Data | O que mudou |
+|---|---|---|
+| [1.0.1](https://github.com/Sitr3n01/IA_SH_2/releases/tag/v1.0.1) | 07/12/2026 | O ícone do app fica nítido nos tamanhos pequenos: de 16 a 48 px só a cabeça, e a janela e a bandeja pedem ao Windows o quadro da escala da tela. |
+| [1.0.0](https://github.com/Sitr3n01/IA_SH_2/releases/tag/v1.0.0) | 07/12/2026 | Primeira versão pública: o chat pelo Llama Chat, os agentes pelo ACP, a memória com concessão, a bandeja, o painel do servidor, o diagnóstico e o instalador NSIS por usuário. |
+
+O histórico completo está no [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Estado
 
-A **1.0** é a primeira versão pública (a 1.0.1 deixa o ícone nítido nos tamanhos pequenos). O que falta:
+O que falta:
 
 - O **Qwen 4 35B-A3B** ainda não carrega no runtime oficial do llama.cpp nesta GPU. Os contratos, as rodadas de agente e os testes de contexto de 512k a 1M ficam para a próxima rodada.
 - O motor **Hermes** está desativado: ele trava no Windows depois de uma escrita aprovada (`IA_SH_ENABLE_HERMES=1` reativa).
 - Só Windows, preso à instalação do Local AI Provider, e a interface é em português.
 
+## Estrutura do repositório
+
+| Caminho | O que tem |
+|---|---|
+| [`apps/`](apps) | O app desktop, a ponte de memória `central-mcp` e a CLI de teste dos motores |
+| [`crates/`](crates) | As bibliotecas: árbitro de modos, cliente do servidor, memória, motores e o LLM falso |
+| [`design/`](design) | O guia da interface Ahri e o registro das capturas ([`design/ahri`](design/ahri/README.md)), e os tokens do Pergaminho ([`design/pergaminho`](design/pergaminho)) |
+| [`docs/`](docs/README.md) | Arquitetura, guias, relatórios de testes e roteiros internos, com um índice |
+| [`scripts/`](scripts) | PowerShell: instalar e atualizar, o instalador NSIS, os adaptadores ACP, o empacotamento e a noite de testes com GPU |
+| [`ferramentas/`](ferramentas) | As versões presas dos adaptadores ACP (lockfile do npm) |
+| [`.github/`](.github/workflows/ci.yml) | O CI: formatação, clippy e testes no Windows |
+| [`AGENTS.md`](AGENTS.md) | Regras, mapa do código e comandos para pessoas e agentes de código (o `CLAUDE.md` aponta para ele) |
+
 ## Documentação
 
-- [`AGENTS.md`](AGENTS.md): regras, mapa do código e comandos, para pessoas e agentes de código
+Comece pelo [índice dos docs](docs/README.md), que separa a referência, os resultados e os roteiros internos.
+
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): decisões e arquitetura
 - [`docs/GUIA.md`](docs/GUIA.md) e [`docs/INSTALACAO.md`](docs/INSTALACAO.md): uso, solução de problemas, instalação e atualização
 - [`design/ahri/README.md`](design/ahri/README.md): a interface Ahri, cada refino aprovado e a captura dele
 - [`CHANGELOG.md`](CHANGELOG.md)
+
+## Segurança
+
+O modelo de segurança e como relatar um problema em particular estão no [`SECURITY.md`](SECURITY.md) (em inglês).
 
 ## Licença
 

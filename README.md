@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="apps/desktop/icons/icon.png" width="112" alt="The IA_SH_2 app icon">
+</p>
+
 # IA_SH_2
 
 **English** · **[Português (Brasil)](README.pt-BR.md)**
@@ -12,9 +16,9 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D6?logo=windows)](#install)
 
 <p align="center">
-  <img src="design/ahri/evidencias/tipografia-20261207/agente-escuro.jpg" width="880" alt="IA_SH_2 in agent mode, dark theme: the sidebar with projects and recent conversations, a formatted agent answer, a tool call waiting for approval, and the composer with the work folder, the permission mode and the model">
+  <img src="docs/images/agent-permission-dark.png" width="880" alt="IA_SH_2 in agent mode, dark theme: the agent asks for permission to run cargo test --workspace, with Deny, Allow for this session and Allow once on the composer, which also shows the work folder, the Ask permission mode and the model">
   <br>
-  <sub>Agent mode, dark theme. The UI is in Portuguese.</sub>
+  <sub>Agent mode, dark theme: the agent asks before it runs a command. Demo data; the UI is in Portuguese.</sub>
 </p>
 
 ## Why
@@ -32,8 +36,8 @@ IA_SH_2 is the front end I built for my own machine. It talks to [Local AI Provi
 
 | | |
 |---|---|
-| **Chat** | Talks straight to the local server. The chat UI is [Llama Chat](apps/desktop/llama-chat/ORIGEM.md), the web UI of `llama-server`, served by the app, themed like the rest of it, translated to Portuguese and wired to the same GPU slot and model preferences. Photos and videos attach to models that read images. |
-| **Agent** | Runs ready-made coding harnesses over the [Agent Client Protocol](https://agentclientprotocol.com): **OpenCode**, **Claude Agent** and **Codex**, switchable from the model menu. Each engine runs isolated, with its own home folder, so your real `~/.claude` hooks never fire. |
+| **Chat** | Talks straight to the local server. The chat UI is [Llama Chat](apps/desktop/llama-chat/ORIGEM.md), the web UI of `llama-server`, served by the app, themed like the rest of it, translated to Portuguese and wired to the same GPU slot and model preferences. Photos and videos attach to models that read images. Web search goes through Exa, on by default and off in Settings → Chat. |
+| **Agent** | Runs ready-made coding harnesses over the [Agent Client Protocol](https://agentclientprotocol.com): **OpenCode**, **Claude Agent** and **Codex**, switchable from the model menu. Each engine runs with its own config folder and never sees your credentials. For Claude Agent, the app imports only your skills, hooks and `CLAUDE.md` (a switch in Settings). |
 | **Projects** | A project is a folder on disk. Its conversations live under it in the sidebar, and the agent works inside it. |
 | **Status line** | While an answer shows nothing new, one quiet line says what the server is doing: loading the model (with a percentage), reading the context, thinking, or queued. |
 | **"Doesn't fit right now"** | When the server refuses a model for lack of VRAM, RAM or commit, the refusal shows up in the answer with the server's numbers and a one-click retry at a context size that fits. |
@@ -43,14 +47,24 @@ IA_SH_2 is the front end I built for my own machine. It talks to [Local AI Provi
 
 <table>
   <tr>
-    <td><img src="design/ahri/evidencias/permissao-no-compositor.jpg" alt="An agent asking permission to run cargo test, with Deny, Allow for this session and Allow once"></td>
-    <td><img src="design/ahri/evidencias/ux-20261206/nativa-servidor-completo.jpg" alt="The server panel: idle state, RAM, commit, GPU, speed, energy, temperature and CPU"></td>
+    <td width="50%"><img src="docs/images/chat-llama-light.png" alt="Chat mode: Llama Chat inside the app, with a question, the collapsed reasoning and the answer"></td>
+    <td width="50%"><img src="docs/images/server-panel-light.png" alt="The server panel: idle state, the loaded model and context, RAM, commit, GPU, speed, power, temperature and CPU"></td>
   </tr>
   <tr>
-    <td align="center"><sub>The permission request sits on the composer.</sub></td>
+    <td align="center"><sub>Chat: Llama Chat inside the app, here against the test mock.</sub></td>
     <td align="center"><sub>The server panel only reads.</sub></td>
   </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/settings-memory-light.png" alt="Settings, Memory: what agents may read (about you, projects, saved memories), all off, and the saved memories"></td>
+    <td width="50%"><img src="docs/images/settings-diagnostics-light.png" alt="Settings, Models and agents: the diagnostics list, seven of nine checks ready, the two missing ones with a copy-command and a choose-folder button"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Memory: agents read nothing until you allow it, and every read is logged.</sub></td>
+    <td align="center"><sub>Diagnostics: each missing piece comes with its fix.</sub></td>
+  </tr>
 </table>
+
+<sub>Screenshots from the demo build, with sample data. Every UI change and its screenshot is in the [design log](design/ahri/README.md).</sub>
 
 ## How it works
 
@@ -123,23 +137,48 @@ $env:IA_SH_DEMO = '1'; cargo run -p desktop
 
 Without Tauri, the UI previews in a browser: `python -I -m http.server 8766 --bind 127.0.0.1 --directory apps/desktop/ui` (it falls back to demo data).
 
+## Releases
+
+| Version | Date | What changed |
+|---|---|---|
+| [1.0.1](https://github.com/Sitr3n01/IA_SH_2/releases/tag/v1.0.1) | Dec 7, 2026 | The app icon stays sharp at small sizes: head-only frames from 16 to 48 px, and the window and tray ask Windows for the frame that matches the display scale. |
+| [1.0.0](https://github.com/Sitr3n01/IA_SH_2/releases/tag/v1.0.0) | Dec 7, 2026 | First public release: chat through Llama Chat, agents over ACP, consent-gated memory, tray, server panel, diagnostics and a per-user NSIS installer. |
+
+The full history, in Portuguese, is in [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Status
 
-**1.0** is the first public release (1.0.1 sharpens the app icon at small sizes). Still open:
+Still open:
 
 - **Qwen 4 35B-A3B** doesn't load on the official llama.cpp runtime on this GPU yet. Its contracts, agent runs and 512k-to-1M context tests are the next round.
 - The **Hermes** engine is disabled: it hangs on Windows after an approved write (`IA_SH_ENABLE_HERMES=1` turns it back on).
 - Windows only, tied to the Local AI Provider layout, and the UI is in Portuguese.
 
+## Repository layout
+
+| Path | What's there |
+|---|---|
+| [`apps/`](apps) | The desktop app, the `central-mcp` memory bridge and the engine test CLI |
+| [`crates/`](crates) | The libraries: mode arbiter, server client, memory, engines and the mock LLM |
+| [`design/`](design) | The Ahri UI guide and its screenshot log ([`design/ahri`](design/ahri/README.md)), and the Pergaminho design tokens ([`design/pergaminho`](design/pergaminho)) |
+| [`docs/`](docs/README.md) | Architecture, guides, test reports and internal runbooks, with an index |
+| [`scripts/`](scripts) | PowerShell: install and update, the NSIS installer, the ACP adapters, packaging and the GPU test night |
+| [`ferramentas/`](ferramentas) | The pinned versions of the ACP adapters (npm lockfile) |
+| [`.github/`](.github/workflows/ci.yml) | CI: formatting, clippy and tests on Windows |
+| [`AGENTS.md`](AGENTS.md) | Rules, code map and commands for people and coding agents (`CLAUDE.md` points here) |
+
 ## Docs
 
-The project docs are in Portuguese.
+The project docs are in Portuguese. Start with the [docs index](docs/README.md), which groups them into reference, results and internal runbooks.
 
-- [`AGENTS.md`](AGENTS.md): rules, code map and commands, for people and coding agents
 - [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md): decisions and architecture
 - [`docs/GUIA.md`](docs/GUIA.md) and [`docs/INSTALACAO.md`](docs/INSTALACAO.md): usage, troubleshooting, install and update
 - [`design/ahri/README.md`](design/ahri/README.md): the Ahri UI, every approved refinement and its screenshot
 - [`CHANGELOG.md`](CHANGELOG.md)
+
+## Security
+
+The security model and how to report a problem privately are in [`SECURITY.md`](SECURITY.md).
 
 ## License
 
