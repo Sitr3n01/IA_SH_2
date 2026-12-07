@@ -2,6 +2,27 @@
 
 Formato livre, do mais novo para o mais antigo. Datas em dia/mês de 2026.
 
+## 1.0.0 (07/12)
+
+Primeira versão pública, no GitHub (`Sitr3n01/IA_SH_2`), com o instalador NSIS na release. O dono decidiu em 07/12 publicar esta versão como a final por agora. A rodada do Qwen 4 fica para a noite, com o OK dele.
+
+### Novidades
+- **Ícone novo** (escolhido pelo dono em 07/12): `apps/desktop/icons/origem.png`. O `gen_icon.py` gera dele o `icon.png` (256) e o `icon.ico` (16 a 256), que valem para o executável, o instalador, a janela e a bandeja.
+- **Respostas do agente formatadas** (07/12): títulos, listas, código e destaques pelo Marked 18.3.0, montados como elementos DOM. HTML recebido aparece como texto, e o botão Copiar usa o Markdown original.
+- **Revisão da interface (06/12):** Ctrl + Enter vale no Llama Chat, a busca dele sombreia o app inteiro até fechar, e o resto do Llama Chat fica em português.
+- **Repositório público:** README em inglês e em português, licença Apache-2.0 (`LICENSE`) e `NOTICE` com as partes de terceiros (Llama Chat e Marked, MIT). O ícone fica fora da licença.
+
+### Correções
+- **"Tentar com" vazio:** quando o servidor diz que o modelo cabe sem nomear o degrau, a recusa oferece o teto automático do perfil.
+- **Codex e o título da sessão:** o app define o título logo depois de abrir a sessão, então o `codex-acp` não pede mais o título a um modelo que o servidor não conhece (os 404 de `/v1/responses`). O Claude também deixa de gastar uma chamada com o título.
+
+### Validação
+- **Rodada ao vivo de 07/12** (Gemma 4 12B QAT, servidor `fc23428` com degraus): chat 4/4, agente nos três motores com 0 falhas e 0 falhas de segurança (3 inconclusivos do Codex, em que o modelo não tentou escrever). Veja [`docs/RESULTADOS-FASE-3.md`](docs/RESULTADOS-FASE-3.md).
+- **Qwen 4 35B-A3B:** ainda não medido. O runtime oficial b12973 não enxerga a GPU; a rodada pela mix b13042 espera o OK do dono.
+
+### Mudanças de versão
+- `tauri.conf.json`: 1.0.0-rc.1 → 1.0.0. Os crates (`version.workspace`) passam de 0.1.0 a 1.0.0, e a licença do workspace de `UNLICENSED` a `Apache-2.0`.
+
 ## 1.0.0-rc.1 (04/12)
 
 Primeira versão candidata: o IA_SH_2 como a frente do IA Local, pronto para instalar no PC do dono.

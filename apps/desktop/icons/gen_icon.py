@@ -1,36 +1,36 @@
-"""Gera icons/icon.png e icons/icon.ico (marca do Pergaminho: moldura, cruz e diagonais em tinta sobre pergaminho).
+"""Gera icons/icon.png e icons/icon.ico a partir de icons/origem.png (o ícone escolhido pelo dono em 07/12).
 
-Uso: python icons/gen_icon.py   (requer Pillow)
+O icon.ico vai no executável e no instalador, e o tray.rs usa o mesmo ícone na bandeja.
+
+Uso: python -I apps/desktop/icons/gen_icon.py   (requer Pillow)
 """
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
-PARCHMENT = (0xFA, 0xF8, 0xF5, 255)
-INK = (0x27, 0x25, 0x1E, 255)
-SCALE = 4  # supersampling para suavizar as diagonais
+ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 
 
-def render(size: int) -> Image.Image:
-    big = size * SCALE
-    img = Image.new("RGBA", (big, big), PARCHMENT)
-    d = ImageDraw.Draw(img)
-    lo, hi = round(big * 0.19), round(big * 0.81)
-    mid = big // 2
-    w = max(SCALE, round(big * 0.055))
-    d.rectangle([lo, lo, hi, hi], outline=INK, width=w)
-    d.line([lo, mid, hi, mid], fill=INK, width=w)
-    d.line([mid, lo, mid, hi], fill=INK, width=w)
-    d.line([lo, lo, hi, hi], fill=INK, width=w)
-    d.line([hi, lo, lo, hi], fill=INK, width=w)
-    return img.resize((size, size), Image.LANCZOS)
+def square(img: Image.Image) -> Image.Image:
+    """Centraliza a imagem num quadrado transparente, sem cortar nada."""
+    side = max(img.size)
+    out = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    out.paste(img, ((side - img.width) // 2, (side - img.height) // 2), img)
+    return out
 
 
 def main() -> None:
     here = Path(__file__).resolve().parent
-    render(256).save(here / "icon.png")
-    sizes = [16, 24, 32, 48, 64, 128, 256]
-    render(256).save(here / "icon.ico", sizes=[(s, s) for s in sizes])
+    src = square(Image.open(here / "origem.png").convert("RGBA"))
+    big = src.resize((256, 256), Image.LANCZOS)
+    big.save(here / "icon.png", optimize=True)
+    # Cada tamanho sai direto da origem, para os pequenos não perderem nitidez num redimensionamento em cadeia.
+    frames = [src.resize((s, s), Image.LANCZOS) for s in ICO_SIZES]
+    frames[-1].save(
+        here / "icon.ico",
+        sizes=[(s, s) for s in ICO_SIZES],
+        append_images=frames[:-1],
+    )
 
 
 if __name__ == "__main__":

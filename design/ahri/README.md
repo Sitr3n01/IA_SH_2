@@ -637,3 +637,14 @@ Pedido do dono: resolver todas as pendências do chat de uma vez. O trabalho foi
 ![A recusa por memória com "Tentar com 32k"](evidencias/llama-tentar-com-20261206.jpg)
 
 ![A mesma janela no tema escuro](evidencias/llama-tentar-com-escuro-20261206.jpg)
+
+## Refino: o ícone do app (07/12/2026)
+
+Pedido do dono: trocar o ícone do app pela imagem que ele escolheu, para a versão 1.0.0 publicada no GitHub.
+
+- A imagem fica em `apps/desktop/icons/origem.png` (340 × 340, com fundo transparente). O `gen_icon.py` gera dela o `icon.png` (256) e o `icon.ico` (16, 20, 24, 32, 40, 48, 64, 96, 128 e 256), cada tamanho direto da origem.
+- O mesmo ícone vale para o executável, o instalador, a barra de título e a bandeja (`tray.rs` usa o ícone padrão da janela).
+- O ícone tem cor, como as imagens; a interface continua monocromática.
+- O ícone não entra na licença Apache-2.0 do repositório (`NOTICE`).
+
+![O ícone novo em todos os tamanhos do icon.ico, nos fundos claro e escuro](evidencias/icone-20261207.png)

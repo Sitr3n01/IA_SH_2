@@ -285,13 +285,13 @@ Pela regra do design (Ahri definida, só refino), elas entram nas superfícies q
 - **Disco C::** 110 GB livres. Um release Final copia os artefatos (~73 GB com o roster novo).
 
 ## 8. Decisões do dono
-1. ~~"Lançamento" é o 1.0 para uso diário nesta máquina, ou publicar para outras pessoas?~~ **Decidido em 04/12: é para o PC do dono.** Fica fora do escopo: licença, instalador assinado e o servidor instalável sem o `C:\IA`. A fase 0 começou no mesmo dia.
+1. ~~"Lançamento" é o 1.0 para uso diário nesta máquina, ou publicar para outras pessoas?~~ **Decidido em 04/12: é para o PC do dono.** Fica fora do escopo: licença, instalador assinado e o servidor instalável sem o `C:\IA`. A fase 0 começou no mesmo dia. **Mudou em 07/12:** o dono pediu para publicar no GitHub, para mostrar em candidaturas a vagas. O app saiu como 1.0.0 em `Sitr3n01/IA_SH_2` (público), com a licença Apache-2.0 e o instalador NSIS sem assinatura. O servidor instalável sem o `C:\IA` continua fora do escopo.
 2. ~~**O IA_SH_2 vira a entrada única** e o `cia-tray` sai da inicialização?~~ **Decidido em 04/12: sim.** A opção "Abrir o IA_SH_2 com o Windows" desabilita a bandeja antiga (falta a ADR no servidor).
 3. **Canary ou Final no lançamento?** **Proposta:** canary até a fase 3 passar, e Final depois, se houver disco.
 4. **Instalador:** NSIS por usuário com o `tauri-cli` (download), ou só a pasta do `empacotar.ps1`? **Proposta:** NSIS.
 5. **Adaptadores (`.tools`, ~1 GB) e o Node:** dentro do instalador, ou fora, com o diagnóstico mostrando o comando? **Proposta:** fora, com a versão presa.
 6. ~~**O servidor sobe junto com o app?**~~ **Decidido em 04/12:** opção ligada por padrão.
 7. ~~**Onde ficam o diagnóstico e o "não cabe"** (seção 5)?~~ **Decidido em 04/12, depois de uma prévia:** o diagnóstico no topo de Configurações → Modelos e agentes, com uma linha no início quando algo falta. O "não cabe" fica na própria resposta, com o texto do edge e "Tentar com" o degrau que cabe. O progresso da leitura é a linha de estado na resposta.
-8. **Remoto do app:** GitHub privado ou só bundle local?
+8. ~~**Remoto do app:** GitHub privado ou só bundle local?~~ **Decidido em 07/12:** GitHub público, `Sitr3n01/IA_SH_2`, só com o `main` e as tags (o branch `codex/ahri-ui-preview-20261128` fica local).
 9. **O Eigent continua no fluxo?** Se sim, troca o modelo dele e decide o patch S7.
 10. ~~O push e os PRs do servidor (S3)~~ **Decidido em 04/12: tudo local antes.** A fase 1 parte do `e4d19f6` num branch local, com commits locais e sem push. O PR público fica para depois, quando o dono quiser.

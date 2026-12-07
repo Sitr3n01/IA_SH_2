@@ -2,6 +2,15 @@
 
 Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e os comandos. O que já existe está em [`RESULTADOS-FASE-2.md`](RESULTADOS-FASE-2.md). O backlog do servidor e da campanha com GPU fica em `C:\IA\IA_local_server\docs\plans\PROXIMOS-PASSOS-20261128.md`.
 
+## Estado em 07/12
+- **1.0.0 publicada no GitHub** (pedido do dono, 07/12, para candidaturas a vagas): `Sitr3n01/IA_SH_2`, público, só com o `main` e a tag `v1.0.0`. A release traz o instalador NSIS e o `SHA256SUMS`.
+  - Muda a decisão de 04/12 ("para o PC do dono, não é para publicar"): veja a decisão 1 do [plano](PLANO-MIGRACAO-LANCAMENTO.md#8-decisões-do-dono).
+  - **Antes de publicar:** o histórico do `main` foi conferido. Não há chaves nem tokens, o único e-mail é o do autor (já público nos outros repositórios dele), e as capturas usam dados de demonstração. A arte do branch `codex/ahri-ui-preview-20261128` não foi publicada.
+  - **Licença:** Apache-2.0, como o `local-ai-provider`. O `NOTICE` lista o Llama Chat e o Marked (MIT). O ícone fica fora da licença.
+  - **Ícone novo**, escolhido pelo dono: `apps/desktop/icons/origem.png`, com o `gen_icon.py` gerando o `icon.png` e o `icon.ico`.
+- **O repositório é público:** um commit não pode levar chave, token, dado pessoal nem captura com dados reais. O push continua só com o pedido do dono (regra 2 do `AGENTS.md`).
+- **A rodada do Qwen 4 fica para a noite de 07/12, com o OK do dono.** Siga o [`GUIA-OPERADOR-NOITE.md`](GUIA-OPERADOR-NOITE.md) e o [`NOITE-FASE3.md`](NOITE-FASE3.md) (a mix b13042, `-RuntimeQwen4`).
+
 ## Estado em 04/12
 - **Plano de migração e lançamento:** [`PLANO-MIGRACAO-LANCAMENTO.md`](PLANO-MIGRACAO-LANCAMENTO.md).
   - O pedido: o IA_SH_2 como frente do IA Local, com o servidor novo, antes de testar os modelos.
