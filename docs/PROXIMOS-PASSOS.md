@@ -8,6 +8,7 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Antes de publicar:** o histórico do `main` foi conferido. Não há chaves nem tokens, o único e-mail é o do autor (já público nos outros repositórios dele), e as capturas usam dados de demonstração. A arte do branch `codex/ahri-ui-preview-20261128` não foi publicada.
   - **Licença:** Apache-2.0, como o `local-ai-provider`. O `NOTICE` lista o Llama Chat e o Marked (MIT). O ícone fica fora da licença.
   - **Ícone novo**, escolhido pelo dono: `apps/desktop/icons/origem.png`, com o `gen_icon.py` gerando o `icon.png` e o `icon.ico`.
+- **CI no GitHub Actions** (pedido do dono, 07/12): `.github/workflows/ci.yml` roda o `fmt`, o `clippy -D warnings` e os testes do workspace no `windows-latest`, com o Rust 1.99.1 preso e as actions presas por SHA. O runner não tem OpenCode nem `.tools`, então os testes dos motores reais são pulados lá; aqui eles rodam. O selo fica nos dois READMEs.
 - **O repositório é público:** um commit não pode levar chave, token, dado pessoal nem captura com dados reais. O push continua só com o pedido do dono (regra 2 do `AGENTS.md`).
 - **A rodada do Qwen 4 fica para a noite de 07/12, com o OK do dono.** Siga o [`GUIA-OPERADOR-NOITE.md`](GUIA-OPERADOR-NOITE.md) e o [`NOITE-FASE3.md`](NOITE-FASE3.md) (a mix b13042, `-RuntimeQwen4`).
 

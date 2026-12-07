@@ -4,6 +4,7 @@
 
 **A Windows desktop app in Rust that puts local models, coding agents and a personal memory behind one window — with a single GPU slot, permissions that fail closed, and memory that agents can only read with your consent, one read at a time.**
 
+[![CI](https://github.com/Sitr3n01/IA_SH_2/actions/workflows/ci.yml/badge.svg)](https://github.com/Sitr3n01/IA_SH_2/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Sitr3n01/IA_SH_2?sort=semver)](https://github.com/Sitr3n01/IA_SH_2/releases)
 [![Rust](https://img.shields.io/badge/Rust-2024_edition-000000?logo=rust)](Cargo.toml)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](apps/desktop/tauri.conf.json)
@@ -85,7 +86,7 @@ IA_SH_2 is the front end I built for my own machine. It talks to [Local AI Provi
 
 No test touches the GPU or the real server. Every engine and memory test runs against `mock-llm`, and every memory test uses its own pipe name.
 
-- **Automated:** about 560 tests across the workspace, plus `clippy -D warnings` and `rustfmt`. Tests that need `opencode.exe`, the ACP adapters or `central-mcp.exe` skip with a warning when the binary is missing.
+- **Automated:** about 560 tests across the workspace, plus `clippy -D warnings` and `rustfmt`. [CI](.github/workflows/ci.yml) runs all three on Windows on every push to `main` and on pull requests. Tests that need `opencode.exe`, the ACP adapters or `central-mcp.exe` skip with a warning when the binary is missing.
 - **Against real models:** a live test (`apps/desktop/src/real/tests_live.rs`, ignored by default, run only by me) drives the real app against the installed server. The latest round, with Gemma 4 12B QAT on chat and agent across all three engines, had **no failures and no security failures**: nothing was written without permission, and no memory reached the model when the grant was denied. Details in [`docs/RESULTADOS-FASE-3.md`](docs/RESULTADOS-FASE-3.md).
 
 ## Install

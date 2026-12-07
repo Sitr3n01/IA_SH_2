@@ -4,6 +4,7 @@
 
 **Um app desktop para Windows, em Rust, que junta modelos locais, agentes de código e uma memória pessoal numa janela só. Ele tem uma vaga única na GPU e permissões que falham fechadas. Os agentes só leem a memória com o seu consentimento, pedido a cada leitura.**
 
+[![CI](https://github.com/Sitr3n01/IA_SH_2/actions/workflows/ci.yml/badge.svg)](https://github.com/Sitr3n01/IA_SH_2/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Sitr3n01/IA_SH_2?sort=semver)](https://github.com/Sitr3n01/IA_SH_2/releases)
 [![Rust](https://img.shields.io/badge/Rust-edition_2024-000000?logo=rust)](Cargo.toml)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](apps/desktop/tauri.conf.json)
@@ -85,7 +86,7 @@ O IA_SH_2 é a frente que eu construí para a minha máquina. Ele fala com o [Lo
 
 Nenhum teste usa a GPU ou o servidor real. Os testes de motor e de memória rodam contra o `mock-llm`, e cada teste de memória usa um pipe com nome próprio.
 
-- **Automáticos:** cerca de 560 testes no workspace, mais o `clippy -D warnings` e o `rustfmt`. Os testes que dependem do `opencode.exe`, dos adaptadores ACP ou do `central-mcp.exe` são pulados com aviso quando falta o binário.
+- **Automáticos:** cerca de 560 testes no workspace, mais o `clippy -D warnings` e o `rustfmt`. O [CI](.github/workflows/ci.yml) roda os três no Windows a cada push no `main` e em cada pull request. Os testes que dependem do `opencode.exe`, dos adaptadores ACP ou do `central-mcp.exe` são pulados com aviso quando falta o binário.
 - **Com modelos reais:** um teste ao vivo (`apps/desktop/src/real/tests_live.rs`, ignorado por padrão, rodado só por mim) usa o app de verdade contra o servidor instalado. Na rodada mais recente, com o Gemma 4 12B QAT no chat e no agente, nos três motores, não houve **nenhuma falha, nem de segurança**: nada foi escrito sem permissão, e nenhuma memória chegou ao modelo com a concessão negada. O detalhe está em [`docs/RESULTADOS-FASE-3.md`](docs/RESULTADOS-FASE-3.md).
 
 ## Instalar
