@@ -370,8 +370,11 @@ document.querySelectorAll("[data-memory]").forEach(el => el.addEventListener("cl
 document.addEventListener("click", async event => {
   const button = event.target.closest("[data-copy]");
   if (!button) return;
-  // só os parágrafos da resposta: o raciocínio (details.reasoning) fica dentro da mesma mensagem
-  try { await navigator.clipboard.writeText([...button.closest(".pg-msg").querySelectorAll(":scope > p")].map(p => p.textContent).join("\n\n")); toast("Resposta copiada."); }
+  const message = button.closest(".pg-msg");
+  const answer = message.querySelector(":scope > .message-answer");
+  const refusal = message.querySelector(":scope > .refusal__text");
+  const text = AgentAnswer.source(answer) + (refusal ? "\n\n" + refusal.textContent : "");
+  try { await navigator.clipboard.writeText(text); toast("Resposta copiada."); }
   catch { toast("Não foi possível copiar. Selecione o texto para copiar."); }
 });
 updateForms();

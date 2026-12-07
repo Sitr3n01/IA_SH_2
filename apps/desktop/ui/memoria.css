@@ -156,7 +156,7 @@ button.prj-back { padding: 0; border: 0; background: transparent; font: inherit;
 .prj-folder__path--default { font-family: inherit; color: var(--ink-muted); }
 .prj-danger .pg-btn { gap: 6px; }
 /* O projeto de uma memória: um chip que abre a página dele nas configurações. */
-button.mem-chip { background: transparent; font: inherit; cursor: pointer; }
+button.mem-chip { min-height: 24px; background: transparent; font: inherit; cursor: pointer; }
 @media (prefers-reduced-motion: no-preference) {
   .mem-note__actions { transition: opacity 120ms ease; }
   .mem-history__title .pg-icon { transition: transform 180ms var(--ease-out); }

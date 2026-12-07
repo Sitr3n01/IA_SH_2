@@ -222,7 +222,7 @@ function showRefusal(run, event) {
   clearPlaceholder(run);
   const message = run.target.closest(".pg-msg");
   message.classList.add("pg-msg--refusal");
-  run.target.textContent = "Não cabe agora.";
+  AgentAnswer.literal(run.target, "Não cabe agora.");
   run.target.classList.add("refusal__title");
   const text = document.createElement("p"); text.className = "refusal__text"; text.textContent = event.message;
   const actions = document.createElement("div"); actions.className = "refusal__actions";
@@ -232,7 +232,7 @@ function showRefusal(run, event) {
     retry.addEventListener("click", () => {
       if (activeRun) { toast("Espere a resposta terminar ou toque em Parar."); return; }
       text.remove(); actions.remove(); message.classList.remove("pg-msg--refusal");
-      run.target.classList.remove("refusal__title"); run.target.textContent = "";
+      run.target.classList.remove("refusal__title"); AgentAnswer.literal(run.target, "");
       startRun({ mode: run.mode, route: run.route, conversationId: run.conversationId, text: run.text, target: run.target,
         context: event.refusal.fits, retry: true, attachments: run.attachments });
     });
@@ -299,7 +299,9 @@ function handleChatEvent(run, event) {
     case "started": clearPlaceholder(run); break;
     case "delta":
       clearPlaceholder(run); clearContextGrowing();
-      run.answer += event.text; run.target.textContent += event.text; keepScrolledDown();
+      run.answer += event.text;
+      if (run.mode === "agent") AgentAnswer.stream(run.target, run.answer);
+      else { run.target.textContent += event.text; keepScrolledDown(); }
       break;
     case "reasoning": appendReasoning(run, event.text); keepScrolledDown(); break;
     case "status": showRunStatus(run, event); break;
@@ -317,7 +319,10 @@ function handleChatEvent(run, event) {
       clearContextGrowing(); hideRunStatus(run);
       if (event.refusal) { showRefusal(run, event); break; }
       // retract: o texto mostrado era o próprio erro (o Codex devolve o erro do servidor como resposta)
-      if (run.fresh || event.retract) clearPlaceholder(run), run.target.textContent = event.message;
+      if (run.fresh || event.retract) {
+        clearPlaceholder(run);
+        AgentAnswer.literal(run.target, event.message);
+      }
       failure(event.message);
       break;
   }

@@ -246,10 +246,11 @@ const serverPanel = (function () {
   }
   function renderModels(focus) {
     const list = document.querySelector("#server-models");
+    const focusedModel = list.contains(document.activeElement) ? document.activeElement.dataset.modelId : null;
     document.querySelector("#server-models-count").textContent = snapshot.models.length ? snapshot.models.length + (snapshot.models.length === 1 ? " modelo" : " modelos") : "";
     list.replaceChildren(...snapshot.models.map(model => {
       const verdict = fit(model);
-      const row = el("button", { type: "button", class: "server-model", "aria-pressed": String(Boolean(focus && focus.id === model.id)),
+      const row = el("button", { type: "button", class: "server-model", "data-model-id": model.id, "aria-pressed": String(Boolean(focus && focus.id === model.id)),
         title: "Ver os recursos para este modelo" },
         el("span", { class: "server-model__top" }, el("span", { class: "server-model__name", text: model.name || model.id }),
           el("span", { class: "server-tag", "data-tone": verdict.tone, text: verdict.tag })),
@@ -257,6 +258,7 @@ const serverPanel = (function () {
       row.addEventListener("click", () => { pickedModel = model.id; render(); });
       return el("li", null, row);
     }));
+    if (focusedModel) list.querySelector(`[data-model-id="${CSS.escape(focusedModel)}"]`)?.focus({ preventScroll: true });
   }
   function render() {
     const [phase, detail] = phaseText();

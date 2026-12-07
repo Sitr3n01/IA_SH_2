@@ -60,12 +60,19 @@
   }
 
   /* ---- Mensagens ---- */
-  function messageNode(role, text, attachments = []) {
+  function messageNode(role, text, mode, attachments = []) {
     const user = role === "user";
+    const markdown = !user && mode === "agent";
+    const body = h(markdown ? "div" : "p");
+    if (!user) body.classList.add("message-answer");
+    if (markdown) {
+      body.classList.add("agent-answer");
+      AgentAnswer.render(body, text);
+    } else body.textContent = text;
     const article = h("article", { class: user ? "pg-msg pg-msg--user" : "pg-msg", "aria-label": user ? "Sua mensagem" : "Resposta do assistente" },
       user && attachments.length ? Attachments.strip(attachments) : null,
       // só anexos, sem texto: o balão fica só com as miniaturas
-      user && attachments.length && !text ? null : h("p", { text }));
+      user && attachments.length && !text ? null : body);
     if (!user) {
       article.append(h("div", { class: "message-actions" },
         h("button", { type: "button", class: "pg-icon-btn", "data-copy": true, "aria-label": "Copiar resposta" }, icon("#i-copy"))));
@@ -78,7 +85,7 @@
     info.loading = true;
     Api.conversationGet(info.conversationId).then(detail => {
       info.loading = false; info.loaded = true;
-      const nodes = detail.messages.map(message => messageNode(message.role, message.content, message.attachments || []));
+      const nodes = detail.messages.map(message => messageNode(message.role, message.content, info.mode, message.attachments || []));
       if (mountedRoute === route) placeNodes(info.view, nodes); else threadCache.set(route, nodes);
       if (activeRoute === route) requestAnimationFrame(() => { const area = document.querySelector("#scroll-area"); area.scrollTop = area.scrollHeight; });
     }).catch(error => {
@@ -110,12 +117,12 @@
       toast("Espere a conversa terminar de carregar."); return false;
     }
     const info = routes[route];
-    const user = messageNode("user", text, attachments);
-    const reply = messageNode("assistant", "");
+    const user = messageNode("user", text, info.mode, attachments);
+    const reply = messageNode("assistant", "", info.mode);
     if (mountedRoute === route) placeNodes(info.view, [user, reply]);
     else threadCache.set(route, [...(threadCache.get(route) || []), user, reply]);
     navigate(route);
-    startRun({ mode: info.mode, route, conversationId: info.conversationId, text, target: reply.querySelector("p"), projectId, attachments });
+    startRun({ mode: info.mode, route, conversationId: info.conversationId, text, target: reply.querySelector(".message-answer"), projectId, attachments });
     return true;
   };
 

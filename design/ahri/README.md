@@ -1,5 +1,19 @@
 # Prévia da interface Ahri
 
+## Hierarquia visual e respostas do Agente em 07/12/2026
+
+O dono aprovou esta versão do Ahri como design final em 07/12/2026.
+
+- As descrições usam peso 400, rótulos e nomes de ferramentas usam 500, e títulos de seção e avisos que exigem atenção usam 600. A conversa atual, a aba do Servidor e o modelo selecionado na gaveta ficam visíveis em repouso. O foco de teclado do cartão de ferramenta fica dentro do contorno.
+- **Abrir o diagnóstico** ganhou uma área de 28 px de altura. As etiquetas de projeto da Memória têm no mínimo 24 px.
+- As respostas do Agente exibem Markdown essencial durante a geração e no histórico. O negrito usa peso 700 no corpo da resposta. Copiar leva o texto original, incluindo a marcação. [Verificações e comparação](../../docs/RESULTADOS-TIPOGRAFIA-20261207.md).
+
+![Preferências com título, rótulo e descrição em pesos distintos](evidencias/tipografia-20261207/configuracoes-claro.jpg)
+
+![Agente no tema escuro com Markdown e foco no cartão de ferramenta](evidencias/tipografia-20261207/agente-escuro.jpg)
+
+![A aba ativa do Servidor fica visível mesmo sem foco](evidencias/tipografia-20261207/servidor-claro.jpg)
+
 Prévia visual isolada do IA_SH_2, preparada em 28/11/2026. A abertura usa fundo neutro, sem imagens ou partículas, com o compositor flutuante no centro da tela (desde 29/11/2026; antes ficava junto à base). O botão lateral é “Novo”, sem contorno. Não há seletor de personagem, cartões de sugestões nem painel de boas-vindas.
 
 Os temas claro e escuro usam destaques em branco, preto e cinzas, sem rosa ou violeta na paleta da interface. Imagens mantêm suas cores naturais. Seleções, ações e menus abertos têm contraste definido; o vidro continua presente, com reflexos discretos.

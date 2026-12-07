@@ -752,6 +752,12 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Era a decisão:** a aba Amostragem do Llama Chat tem seis campos sem efeito, porque o app manda `apply=override` (esconder esses campos ou mandar `apply=fill` nos pedidos do Llama Chat).
   - **Ficou (fechado em 06/12, veja abaixo):** o botão "Tentar com <degrau>" na recusa por memória dentro do Llama Chat; preencher `default_generation_settings.params` no `/props`; no servidor, a rota `/v1/chat/completions/control` (para o "Pular o raciocínio" voltar) e um `/props` por modelo; conferir no app Tauri real a pílula e o aviso das ferramentas.
 
+## A29. Hierarquia visual do Ahri e Markdown no Agente
+
+- **Design final aprovado em 07/12.** Configurações, barra do Agente, cartões, Servidor e bandeja usam pesos coerentes com os papéis do texto. Seleções, foco e áreas clicáveis dos controles compactos foram refinados.
+- **Respostas do Agente.** Markdown essencial no stream e no histórico, com cópia integral do texto original. A verificação incluiu o fluxo compartilhado do Chat Personalizado.
+- **Verificação.** 238 testes do desktop passaram, com 2 ignorados. A revisão visual do WebView2 usou demonstração e mock. A bandeja foi conferida na prévia de navegador. [Medições, capturas e cobertura](RESULTADOS-TIPOGRAFIA-20261207.md)
+
 ## Decisões que esperam o dono
 1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.
 2. ~~O atalho do ping de saúde do Claude Desktop~~: fica ligado (dono, 03/12).
