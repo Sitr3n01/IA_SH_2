@@ -8,7 +8,10 @@ A noite cabe em duas:
 
 **Estado em 07/12** (relatório em [`RESULTADOS-FASE-3.md`](RESULTADOS-FASE-3.md), seção "Noite 1 da fase 3"):
 - **O que rodou:** a noite 1 rodou só o `ao-vivo-gemma`, que passou (25 passou, 0 falhou, 3 inconclusivos, em 15 min).
-- **O bloqueio:** **o runtime b12973 não enxerga a GPU.** O zip oficial ROCm 10.0 vem sem o `hipblas.dll` (llama.cpp #33039), então nada do Qwen 4 carrega, nem pelo edge. Até o dono escolher e instalar outro runtime, o script tira da noite, com o motivo, os passos que dependem dele.
+- **O bloqueio:** **o runtime b12973 não enxerga a GPU.** O zip oficial ROCm 10.0 vem sem o `hipblas.dll` (llama.cpp #33039), então nada do Qwen 4 carrega, nem pelo edge.
+- **A saída (07/12, com o OK do dono):** a mix da Unsloth `b13042-mix-4eb7550` (ROCm gfx120X, com hipBLAS e rocBLAS) está em `C:\IA\runtimes\llama.cpp\b13042-mix-4eb7550-rocm-gfx120X`, com o `PROVENANCE.json`, e enxerga a RX 9070 XT.
+  - **Fora do edge, a noite já mede o Qwen 4 nela** (`-RuntimeQwen4`): o kit, os contratos (com uma cópia do manifesto na pasta da noite), a visão e o S13.
+  - **O `ao-vivo-qwen4` passa pelo edge** e espera o deploy do dono, com o runtime novo no manifesto. Até lá, sai da noite com o motivo.
 - **O servidor:** fica ligado, por decisão do dono em 07/12.
 - **A próxima noite:** veja o relatório, seção "Preparação para a próxima noite".
 

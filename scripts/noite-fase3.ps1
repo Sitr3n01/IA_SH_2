@@ -42,6 +42,9 @@ param(
     [int]$TravadaMin = 15,
     # Modelos do passo b12973 (Gemma 12B e gpt-oss no runtime novo).
     [string[]]$ModelosB12973 = @('gemma4-12b-qat-ud-q4xl-256k', 'gptoss-20b-mxfp4-128k'),
+    # Runtime candidato do Qwen 4: a noite o usa fora do edge (kit, contratos, sondas) quando o runtime
+    # do manifesto não enxerga a GPU (o b12973 oficial vem sem hipblas.dll; 07/12).
+    [string]$RuntimeQwen4 = 'C:\IA\runtimes\llama.cpp\b13042-mix-4eb7550-rocm-gfx120X',
     [switch]$SemTemperatura,
     [switch]$SemExigirCommit,
     # Teste do próprio script: passos de mentira, sem processo, sem rede, sem GPU.
@@ -70,6 +73,8 @@ $Resultados = New-Object System.Collections.ArrayList
 $script:Abortou = $false
 # Runtime (chave Runtime do catálogo) -> motivo, para os que a verificação inicial achou sem GPU.
 $script:RuntimeSemGpu = @{}
+# O llama-server em que a noite mede o Qwen 4 fora do edge (Get-RuntimeQwen4Noite), decidido uma vez.
+$script:Qwen4NoiteExe = $null
 
 # Modelos do Qwen 4 no manifest instalado.
 $Q3 = 'qwen4-35b-a3b-iq3xxs-512k'
@@ -440,22 +445,74 @@ function Get-ExeRoteador([string]$Id) {
     return $null
 }
 
-# O caminho do llama-server de cada runtime que um passo usa (a chave Runtime do catálogo).
+# O caminho do llama-server de cada runtime que um passo usa (a chave Runtime do catálogo):
+# - gemma e qwen4: o do roteador, o que o edge usa (o qwen4 só vale para o ao-vivo-qwen4);
+# - qwen4-noite: onde a noite mede o Qwen 4 fora do edge (kit, contratos), veja Get-RuntimeQwen4Noite;
+# - b12973: o runtime oficial do passo de runtime único.
 function Get-ExeRuntime([string]$Runtime) {
     switch ($Runtime) {
         'gemma' { return (Get-ExeRoteador 'gemma4-12b-qat-ud-q4xl-256k') }
         'qwen4' { return (Get-ExeRoteador $Q3) }
-        'kit' { return (Join-Path $RuntimeB12973 'llama-server.exe') }  # o kit fixa o b12973 em comum.py
+        'qwen4-noite' { return (Get-RuntimeQwen4Noite) }
         'b12973' { return (Join-Path $RuntimeB12973 'llama-server.exe') }
     }
     return $null
+}
+
+# O llama-server em que a noite mede o Qwen 4 fora do edge: o do manifesto, quando ele enxerga a GPU;
+# senão, o candidato -RuntimeQwen4. Em 07/12 o do manifesto (b12973) não enxergava, e o candidato é a
+# mix da Unsloth b13042. Depois do deploy com o runtime novo no manifesto, volta a valer o do manifesto.
+function Get-RuntimeQwen4Noite {
+    if ($null -eq $script:Qwen4NoiteExe) {
+        $doManifesto = Get-ExeRoteador $Q3
+        if ($doManifesto -and -not (Test-RuntimeGpu $doManifesto)) { $script:Qwen4NoiteExe = $doManifesto }
+        else { $script:Qwen4NoiteExe = Join-Path $RuntimeQwen4 'llama-server.exe' }
+    }
+    return $script:Qwen4NoiteExe
+}
+
+# O Qwen 4 é medido fora do runtime do manifesto? (Então a noite o mede no candidato.)
+function Test-Qwen4ForaDoManifesto {
+    return (Get-RuntimeQwen4Noite) -ne (Get-ExeRoteador $Q3)
+}
+
+# O manifesto para os contratos do Qwen 4: o instalado, ou, com o Qwen 4 fora do manifesto, uma cópia
+# só na pasta da noite com um runtime a mais (o candidato, com o dispositivo e o ambiente do original).
+function Get-ManifestoQwen4 {
+    if (-not (Test-Qwen4ForaDoManifesto)) { return $Manifest }
+    $doc = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json
+    $ids = @($Q3, $Q1)
+    $original = Get-ModeloManifest $doc $Q3
+    $base = @($doc.runtimes | Where-Object { $_.id -eq $original.runtime })[0]
+    $exe = Get-RuntimeQwen4Noite
+    $novo = $base | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    $novo.id = 'noite-qwen4'
+    $novo.version_label = Split-Path -Leaf (Split-Path -Parent $exe)
+    if ($novo.PSObject.Properties['build_commit']) { $novo.build_commit = '' }
+    $novo.artifact.path = $exe
+    $novo.artifact.bytes = (Get-Item -LiteralPath $exe).Length
+    $novo.artifact.sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+    $doc.runtimes = @($doc.runtimes) + $novo
+    foreach ($id in $ids) {
+        $m = Get-ModeloManifest $doc $id
+        if ($null -eq $m) { throw "o modelo $id não está no manifest instalado" }
+        $m.runtime = 'noite-qwen4'
+    }
+    $dir = Join-Path $Pasta 'manifest-qwen4'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $schema = Join-Path (Split-Path -Parent $Manifest) 'models.schema.json'
+    if (Test-Path -LiteralPath $schema) { Copy-Item -LiteralPath $schema -Destination (Join-Path $dir 'models.schema.json') -Force }
+    $arquivo = Join-Path $dir 'models.yaml'
+    Write-Texto $arquivo ($doc | ConvertTo-Json -Depth 40)
+    Write-Log "contratos do Qwen 4 no runtime da noite ($exe): manifest derivado em $arquivo"
+    return $arquivo
 }
 
 # O runtime enxerga a GPU? Só lista os dispositivos (--list-devices), sem carregar modelo. Em 07/12 o
 # b12973 oficial (ROCm 10.0) não listava nenhum: falta o hipblas.dll no pacote (llama.cpp #33039), e
 # todos os passos do Qwen 4 falharam na carga. Devolve $null quando a GPU aparece, ou o motivo.
 function Test-RuntimeGpu([string]$Exe) {
-    if (-not $Exe) { return 'o roteador não tem o comando desse modelo' }
+    if (-not $Exe) { return 'não achei o llama-server desse runtime (o roteador não tem o comando do modelo?)' }
     if (-not (Test-Path -LiteralPath $Exe)) { return "não existe: $Exe" }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
@@ -686,12 +743,20 @@ def comando_do_roteador(model_id, placement, alias, tirar_tambem=()):
             args.append(partes[i])
             i += 1
     args += ["--host", "127.0.0.1", "--port", C.PORT, "--alias", alias]
+    meta = dict(entrada.get("metadata") or {})
+    # O runtime do manifesto nao enxerga a GPU (o b12973 sem hipblas.dll, 07/12): a noite manda o Qwen 4
+    # para o runtime dela, com o resto do comando do roteador, e o resultado diz qual rodou.
+    substituto = os.environ.get("NOITE_RUNTIME_QWEN4") if model_id.startswith("qwen4") else None
+    if substituto:
+        args[0] = os.path.join(substituto, "llama-server.exe")
+        meta["runtime_do_manifesto"] = meta.get("runtime")
+        meta["runtime"] = "noite: " + os.path.basename(os.path.normpath(substituto))
     env = dict(os.environ)
     for item in entrada.get("env") or []:
         chave, _, valor = item.partition("=")
         env[chave] = valor
     env["PATH"] = os.path.dirname(args[0]) + r";C:\Windows\System32\downlevel;" + env.get("PATH", "")
-    return args, env, entrada.get("metadata") or {}
+    return args, env, meta
 
 
 def fim_do_log(caminho, linhas=4):
@@ -820,12 +885,25 @@ for mid, r in out["modelos"].items():
 sys.exit(1 if falhas == len(MODELOS) else 0)
 '@
 
+# As sondas sobem cada modelo com o comando do roteador. Com o Qwen 4 fora do manifesto, elas trocam
+# só o llama-server dele pelo da noite (NOITE_RUNTIME_QWEN4), e o resultado diz qual rodou.
+function Set-SondaQwen4 {
+    if (Test-Qwen4ForaDoManifesto) {
+        $env:NOITE_RUNTIME_QWEN4 = Split-Path -Parent (Get-RuntimeQwen4Noite)
+        Write-Log "  o Qwen 4 roda em $($env:NOITE_RUNTIME_QWEN4): o runtime do manifesto não enxerga a GPU"
+    }
+}
+
 function Step-S13 {
     $py = Join-Path $Pasta 's13-probe.py'
     $json = Join-Path $Pasta 's13.json'
     Write-Texto $py $ProbeS13
-    $p = Start-Filho 'python.exe' @('-B', $py, $Kit, $json) $Kit (Join-Path $Pasta 's13.out') 'BelowNormal'
-    $estado = Wait-Passo $p @($Pasta) 20
+    Set-SondaQwen4
+    try {
+        $p = Start-Filho 'python.exe' @('-B', $py, $Kit, $json) $Kit (Join-Path $Pasta 's13.out') 'BelowNormal'
+        $estado = Wait-Passo $p @($Pasta) 20
+    }
+    finally { Remove-Item Env:\NOITE_RUNTIME_QWEN4 -ErrorAction SilentlyContinue }
     $nota = 'sem s13.json'
     if (Test-Path -LiteralPath $json) {
         # Um resultado por modelo (o Gemma no runtime de produção, o Qwen 4 no do manifesto).
@@ -897,12 +975,20 @@ def comando_do_roteador(model_id, placement, alias, tirar_tambem=()):
             args.append(partes[i])
             i += 1
     args += ["--host", "127.0.0.1", "--port", C.PORT, "--alias", alias]
+    meta = dict(entrada.get("metadata") or {})
+    # O runtime do manifesto nao enxerga a GPU (o b12973 sem hipblas.dll, 07/12): a noite manda o Qwen 4
+    # para o runtime dela, com o resto do comando do roteador, e o resultado diz qual rodou.
+    substituto = os.environ.get("NOITE_RUNTIME_QWEN4") if model_id.startswith("qwen4") else None
+    if substituto:
+        args[0] = os.path.join(substituto, "llama-server.exe")
+        meta["runtime_do_manifesto"] = meta.get("runtime")
+        meta["runtime"] = "noite: " + os.path.basename(os.path.normpath(substituto))
     env = dict(os.environ)
     for item in entrada.get("env") or []:
         chave, _, valor = item.partition("=")
         env[chave] = valor
     env["PATH"] = os.path.dirname(args[0]) + r";C:\Windows\System32\downlevel;" + env.get("PATH", "")
-    return args, env, entrada.get("metadata") or {}
+    return args, env, meta
 
 
 def fim_do_log(caminho, linhas=4):
@@ -1149,8 +1235,12 @@ function Step-Visao {
     $py = Join-Path $Pasta 'visao-probe.py'
     $json = Join-Path $Pasta 'visao.json'
     Write-Texto $py $ProbeVisao
-    $p = Start-Filho 'python.exe' @('-B', $py, $Kit, $json) $Kit (Join-Path $Pasta 'visao.out') 'BelowNormal'
-    $estado = Wait-Passo $p @($Pasta) 40
+    Set-SondaQwen4
+    try {
+        $p = Start-Filho 'python.exe' @('-B', $py, $Kit, $json) $Kit (Join-Path $Pasta 'visao.out') 'BelowNormal'
+        $estado = Wait-Passo $p @($Pasta) 40
+    }
+    finally { Remove-Item Env:\NOITE_RUNTIME_QWEN4 -ErrorAction SilentlyContinue }
     $nota = 'sem visao.json'
     if (Test-Path -LiteralPath $json) {
         $j = Get-Content -Raw -LiteralPath $json | ConvertFrom-Json
@@ -1180,8 +1270,14 @@ function Step-Kit([string]$Grupos, [int]$Minutos, [int]$LimiteMin) {
     # Só as linhas desta rodada: o log do kit acumula as noites anteriores.
     $linhasAntes = 0
     if (Test-Path -LiteralPath $noiteLog) { $linhasAntes = @(Get-Content -LiteralPath $noiteLog -Encoding UTF8).Count }
-    $p = Start-Filho 'python.exe' $argumentos $Kit (Join-Path $Pasta "kit-$($Grupos -replace ',', '-').out") 'Idle'
-    $estado = Wait-Passo $p @((Join-Path $Kit 'resultados')) $Minutos 'parar.py'
+    # O kit mede o Qwen 4 no runtime da noite (comum.py lê QWEN4_RUNTIME_DIR).
+    $env:QWEN4_RUNTIME_DIR = Split-Path -Parent (Get-RuntimeQwen4Noite)
+    Write-Log "kit: o Qwen 4 roda em $($env:QWEN4_RUNTIME_DIR)"
+    try {
+        $p = Start-Filho 'python.exe' $argumentos $Kit (Join-Path $Pasta "kit-$($Grupos -replace ',', '-').out") 'Idle'
+        $estado = Wait-Passo $p @((Join-Path $Kit 'resultados')) $Minutos 'parar.py'
+    }
+    finally { Remove-Item Env:\QWEN4_RUNTIME_DIR -ErrorAction SilentlyContinue }
     $resumo = Join-Path $Kit 'resultados\RESUMO.md'
     $nota = "kit rc=$($p.ExitCode); veja $resumo e $noiteLog"
     if (Test-Path -LiteralPath $noiteLog) {
@@ -1300,30 +1396,30 @@ $Catalogo = @(
     @{ Id = 's13'; Noite = 1; Min = 20; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
         Desc = 'S13: o llama-server manda o andamento da leitura do prompt (return_progress e /slots)? Gemma 12B no runtime de produção e Qwen 4 no do manifesto, com o comando do roteador; um modelo que não carrega não derruba o outro'
         Cmd = 'python -B s13-probe.py (comando do roteador, degrau 32k, porta 19397)'; Run = { Step-S13 } },
-    @{ Id = 'kit-fumaca'; Noite = 1; Min = 26; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'kit'
-        Desc = 'Qwen 4: os dois arquivos carregam no b12973 a 32k? Velocidade, com e sem MTP'
+    @{ Id = 'kit-fumaca'; Noite = 1; Min = 26; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
+        Desc = 'Qwen 4: os dois arquivos carregam a 32k no runtime da noite (o do manifesto, ou o -RuntimeQwen4 se aquele não enxerga a GPU)? Velocidade, com e sem MTP'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos fumaca'; Run = { Step-Kit 'fumaca' 26 0 } },
     @{ Id = 'visao'; Noite = 1; Min = 30; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true
         Desc = 'Visão (A27/S15): com o mmproj, cada modelo lê uma foto e 4 quadros de vídeo no formato do app? Gemma 12B QAT (runtime de produção) e Qwen 4 IQ3_XXS (runtime do manifesto), com o comando do roteador a 32k, o projetor na GPU e depois na CPU; tokens por imagem, tempo e memória. Pula se os mmproj não foram baixados'
         Cmd = 'python -B visao-probe.py (comando do roteador + --mmproj, porta 19397)'; Run = { Step-Visao } },
-    @{ Id = 'contratos-qwen4'; Noite = 1; Min = 50; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'qwen4'
+    @{ Id = 'contratos-qwen4'; Noite = 1; Min = 50; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
         Desc = 'Contratos do Qwen 4 (IQ3_XXS e IQ1_M, 32k, com a saída longa): só então as capacidades viram true'
         Cmd = 'Test-V2ProfileContracts.ps1 -ModelId <id> -ContextTier 32k -CheckLongOutput'
-        Run = { Step-Contratos @($Q3, $Q1) '32k' $true $Manifest 'qwen4' 25 } },
+        Run = { Step-Contratos @($Q3, $Q1) '32k' $true (Get-ManifestoQwen4) 'qwen4' 25 } },
     @{ Id = 'ao-vivo-qwen4'; Noite = 1; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true; Runtime = 'qwen4'
         Desc = 'App com o Qwen 4 IQ3_XXS: chat, chat-longo, os 3 motores, memória, permissões, projeto (esforço, degraus 512k/1M, anel)'
         Cmd = "desktop-ao-vivo.exe ...  IA_SH_LIVE_AGENT_MODEL=$Q3 IA_SH_LIVE_CHAT_MODEL=$Q3 IA_SH_LIVE_STEPS=<todos menos chat-recusa>"
         Run = { Step-AoVivo 'ao-vivo-qwen4' $Q3 $Q3 'chat,chat-cancelar,chat-longo,agente-escrever,agente-negar,agente-planejar,agente-aceitar-edicoes,memoria-liberar,memoria-negar,agente-cancelar,agente-projeto' 100 1200 $false } },
-    @{ Id = 'kit-longo-a'; Noite = 1; Min = 135; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true; Runtime = 'kit'
+    @{ Id = 'kit-longo-a'; Noite = 1; Min = 135; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true; Runtime = 'qwen4-noite'
         Desc = 'Contexto longo, primeira parte: q1 a 256k e 512k (q4_0) e q3 a 512k (q4_0), ~130 min. Retoma na noite 2'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos longo --ate <HH:mm>'; Run = { Step-Kit 'longo' 135 130 } },
-    @{ Id = 'kit-longo-b'; Noite = 2; Min = 285; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true; Runtime = 'kit'
+    @{ Id = 'kit-longo-b'; Noite = 2; Min = 285; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true; Runtime = 'qwen4-noite'
         Desc = 'Contexto longo, o resto: q1 a 512k q8_0 e o 1M experimental (q1 e q3), ~280 min'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos longo --ate <HH:mm>'; Run = { Step-Kit 'longo' 285 0 } },
-    @{ Id = 'kit-divisao'; Noite = 2; Min = 36; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'kit'
+    @{ Id = 'kit-divisao'; Noite = 2; Min = 36; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
         Desc = 'Divisão dos experts a 128k: quantas camadas voltam para a GPU sem transbordar'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos divisao'; Run = { Step-Kit 'divisao' 36 0 } },
-    @{ Id = 'kit-qualidade'; Noite = 2; Min = 60; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'kit'
+    @{ Id = 'kit-qualidade'; Noite = 2; Min = 60; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
         Desc = 'Suítes chat, tools, literal_tools e json a 32k (T=0), comparáveis com o Gemma 12B QAT da G1'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos qualidade'; Run = { Step-Kit 'qualidade' 60 0 } },
     @{ Id = 'b12973'; Noite = 2; Min = 70; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'b12973'

@@ -160,7 +160,7 @@ Não carrega em nenhum runtime da máquina. Os contratos, o agente e o contexto 
 ## Achados
 1. **O runtime b12973 (ROCm 10.0 oficial) não enxerga a GPU.** O `ggml-hip.dll` importa o `hipblas.dll`, que não está na pasta do runtime nem no sistema. O backend HIP não carrega, e o `llama-server --list-devices` mostra "(none)" com qualquer `HIP_VISIBLE_DEVICES`; com `--device ROCm0`, ele sai com "invalid device". O HIP em si vê as duas GPUs (`hipGetDeviceCount` = 2). O b12728 tem o mesmo defeito, e o plano adaptativo do servidor já o registrava: "zip sem rocBLAS/hipBLASLt (#33039, ainda aberta)", "Bloqueado até a #33039 fechar". Mesmo assim, o b12973 entrou no manifesto como o runtime do Qwen 4 (`amd-rocm-b12973`). O b10549 (ROCm 7.14) e as mix gfx120X enxergam a placa, mas são anteriores ao b12969. **O edge também não carregaria o Qwen 4.** Vai para o backlog do servidor.
 2. **"Tentar com" vazio na recusa (hipótese).** O app só oferece o degrau quando o `/status` traz `capacity.tier` no modelo (`apps/desktop/src/real/server.rs:172-184`). O edge só preenche o `tier` quando o teto do modelo não cabe e ele cai para um degrau menor (`statusCapacity` em `internal/edge/capacity.go:202-213`). Quando o teto não experimental cabe, o veredito é do modelo inteiro, com `tier` vazio. Aqui o 1M (experimental) não cabia, o 512k provavelmente cabia, e o app ficou sem o que oferecer. Não foi conferido no `/status` ao vivo. A correção está em "Correções propostas", item 2.
-3. **Defeitos do `scripts/noite-fase3.ps1` na primeira noite real** (antes ele só tinha rodado em `-Simular`, que não passa por esses caminhos). Os três primeiros vêm do modo estrito do PowerShell 5.1 e foram corrigidos (sem commit):
+3. **Defeitos do `scripts/noite-fase3.ps1` na primeira noite real** (antes ele só tinha rodado em `-Simular`, que não passa por esses caminhos). Os três primeiros vêm do modo estrito do PowerShell 5.1 e foram corrigidos (commit `1fee70d`):
    - `(Get-LlamaProcessos).Count` quebrava sem llama rodando, porque a lista vazia vira `$null`. Isso derrubou a verificação inicial às 03:38. Agora é `@(...)`, nos três lugares.
    - `Resumo-AoVivo` lia `$linhas.Count` sem `@()`. No modo estrito do 5.1, até uma lista de um item só perde o `.Count`, e o resumo quebraria depois de 100 min de teste. A leitura dos 4xx do edge também ficou tolerante a linha sem `time`. Conferido contra os resultados de 03/12.
    - O `-Ate` lia `$s.ComAte`, uma chave que só existe em dois passos. Isso derrubou a noite às 03:41. Agora usa `ContainsKey`. Conferido com `-Simular -Ate`.
@@ -180,6 +180,11 @@ Por ordem de impacto. Os itens 2, 3 e 5 foram feitos em 07/12 (veja "Correções
 
      A verificação inicial da noite confere a GPU antes de qualquer passo.
    - **No backlog do servidor:** o deploy deveria rodar `llama-server --list-devices` em cada runtime do manifesto e recusar um sem GPU. Isso teria pegado o problema em 04/12.
+   - **Andamento (07/12, com o OK do dono):** já havia mix ≥ b12969. A `b13042-mix-4eb7550` (`app-b13042-mix-4eb7550-windows-x64-rocm-gfx120X.zip`, 520.135.464 bytes, SHA-256 `b615af6e…3e01b`, igual ao publicado) foi baixada para `C:\IA\runtimes\llama.cpp\b13042-mix-4eb7550-rocm-gfx120X`.
+     - **O pacote:** traz `hipblas.dll`, `rocblas.dll` e as bibliotecas `rocblas` e `hipblaslt`, e lista a RX 9070 XT no `--list-devices`. Aceita todas as opções do kit e do roteador para o Qwen 4. A procedência está no `PROVENANCE.json` da pasta.
+     - **O kit:** passou a usar a mix (`comum.QWEN4_RUNTIME`, que a noite pode trocar por `QWEN4_RUNTIME_DIR`). Uma cópia dos arquivos antigos ficou na área temporária da sessão.
+     - **O script:** ganhou o `-RuntimeQwen4`. Quando o runtime do manifesto não enxerga a GPU, a noite mede o Qwen 4 nele fora do edge: o kit, os contratos (com uma cópia do manifesto na pasta da noite, que o `-DryRun` do script de contratos aceitou) e as sondas da visão e do S13.
+     - **Falta:** o deploy do dono, com a mix no manifesto. Até lá, o `ao-vivo-qwen4`, que passa pelo edge, sai da noite.
 2. **"Tentar com" vazio (app, sem deploy).**
    - **Proposta:** em `refusal()` (`apps/desktop/src/real/server.rs:172`), quando o `/status` diz que o modelo está disponível mas não traz `capacity.tier`, usar o `context.auto_ceiling` do perfil do modelo. Ele já vem no `/v1/models` (`CiaContext::auto_ceiling`, "o maior degrau não experimental que a admissão aceita agora") e é descartado se for o degrau já tentado.
    - **Teste com o `mock-llm`:** um status com o modelo disponível e sem `tier`, e um perfil com `auto_ceiling = "512k"`, devem dar "Tentar com 512k".
@@ -190,11 +195,11 @@ Por ordem de impacto. Os itens 2, 3 e 5 foram feitos em 07/12 (veja "Correções
 4. **Os 400 do Claude (servidor e app).**
    - **Para fechar o A24.5:** o edge registrar um código curto do motivo de cada 4xx no `cia-edge.jsonl`. Já estava pedido na seção 5 do `NOITE-FASE3.md`.
    - **Enquanto isso, sem GPU:** gravar os pedidos do Claude no `mock-llm`, com o mesmo diagnóstico de hoje, e passar cada um pelo conversor Anthropic do edge num teste do servidor. O pedido recusado aparece.
-5. **O script da noite (feito, sem commit).** Veja a próxima seção.
+5. **O script da noite (feito, commit `1fee70d`).** Veja a próxima seção.
 6. **O OpenCode chamando `fs/write_text_file`:** nada a mudar no app (achado 4). Se o dono quiser, vira um aviso para o OpenCode.
 
 ## Correções feitas (07/12, com o OK do dono)
-Todas sem commit e conferidas só contra o `mock-llm`; a rodada real fica para a próxima noite.
+Todas no commit `1fee70d` e conferidas só contra o `mock-llm`; a rodada real fica para a próxima noite.
 - **"Tentar com" (item 2):**
   - **O que mudou:** quando o `/status` diz que o modelo cabe e não nomeia o degrau, o `refusal()` (`apps/desktop/src/real/server.rs`) oferece o `auto_ceiling` do perfil. O degrau já tentado continua de fora. Isso vale para o chat do app, o agente e o Llama Chat, que usam o mesmo `refusal()`.
   - **No `mock-llm`, só acrescentando:** `set_capacity_ceiling_fits`, o status "o teto cabe, sem degrau".
@@ -212,8 +217,8 @@ Todas sem commit e conferidas só contra o `mock-llm`; a rodada real fica para a
   O binário do teste em `target\noite` já foi recompilado com as correções.
 
 ## Preparação para a próxima noite (manhã de 07/12)
-**Mudanças no `scripts/noite-fase3.ps1`,** todas sem commit:
-- **Runtime sem GPU:** a verificação inicial lista os dispositivos (`--list-devices`, sem carregar modelo) de cada runtime que os passos escolhidos usam. São eles o do Gemma e o do Qwen 4 (tirados do roteador), o do kit e o do b12973. Um runtime sem GPU tira da noite só os passos dele, como `pulado (runtime sem GPU)`, com o motivo. Hoje isso deixa de fora `kit-*`, `contratos-qwen4`, `ao-vivo-qwen4` e `b12973`.
+**Mudanças no `scripts/noite-fase3.ps1`,** todas no commit `1fee70d` (a ligação com a mix, o `-RuntimeQwen4`, veio no commit seguinte):
+- **Runtime sem GPU:** a verificação inicial lista os dispositivos (`--list-devices`, sem carregar modelo) de cada runtime que os passos escolhidos usam. São eles o do Gemma e o do Qwen 4 (tirados do roteador), o do kit e o do b12973. Um runtime sem GPU tira da noite só os passos dele, como `pulado (runtime sem GPU)`, com o motivo. Antes da mix, isso deixava de fora `kit-*`, `contratos-qwen4`, `ao-vivo-qwen4` e `b12973`; com ela, só o `ao-vivo-qwen4` e o `b12973`.
 - **Edge fora do ar:** quando algum passo escolhido fala com o edge, a verificação falha logo, dizendo como ligar o servidor.
 - **`visao` e `s13` refeitos:** cada modelo sobe com o comando do roteador (`llama-swap.canary.yaml`, degrau 32k): o Gemma no runtime de produção (build Unsloth b10225), o Qwen 4 no do manifesto.
   - A visão roda com o projetor na GPU e depois na CPU (`--no-mmproj-offload`), que é a decisão do S15.
@@ -228,20 +233,21 @@ Todas sem commit e conferidas só contra o `mock-llm`; a rodada real fica para a
   - a sonda de visão a seco, com o comando de cada modelo igual ao do roteador;
   - `-Simular` das duas noites e a prévia.
 
-**O que dá para rodar:**
-- **Sem runtime novo para o Qwen 4:**
+**O que dá para rodar** (atualizado depois do download da mix, 07/12):
+- **A próxima noite:**
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\noite-fase3.ps1 -Noite 1 -Iniciar -Pular ao-vivo-gemma -Ate 07:30
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\noite-fase3.ps1 -Noite 1 -Iniciar -Ate 08:30
   ```
-  Rodam o `s13` e a `visao` no Gemma, uns 50 min. O resto sai sozinho, com o motivo. É pouco para uma noite: dá para rodar em qualquer horário com o PC ocioso.
-- **Recomendado, já que as correções 2 e 3 foram feitas:** sem o `-Pular`, o `ao-vivo-gemma` roda de novo (~15 a 35 min) e confere no servidor real o "Tentar com" e o fim dos 404 do Codex. Compile o binário da noite antes.
-- **Com o runtime novo e o deploy:** a noite 1 inteira (~6 h) e depois a noite 2.
+  Roda a noite 1 sem o `ao-vivo-qwen4`, que espera o deploy: uns 301 min (~5 h), mais as esperas do edge.
+  - o `ao-vivo-gemma` confere no servidor real o "Tentar com" e o fim dos 404 do Codex;
+  - o Qwen 4 é medido na mix: fumaça, visão, S13, contratos e o começo do contexto longo.
+- **Depois do deploy com a mix no manifesto:** entra o `ao-vivo-qwen4`, e a noite 2 (o resto do contexto longo, a divisão dos experts e a qualidade).
 
 **Antes de rodar:** compilar o binário do teste se o último commit for mais novo que ele (guia do operador, seção 2, item 3), e o servidor no ar.
 
 ## O que mudou
-- `scripts/noite-fase3.ps1`: as correções do achado 3 (de madrugada) e a preparação acima (de manhã), sem commit.
-- **Código das correções 2 e 3, sem commit:**
+- `scripts/noite-fase3.ps1`: as correções do achado 3 (de madrugada) e a preparação acima (de manhã), no commit `1fee70d`; a ligação com a mix veio no commit seguinte.
+- **Código das correções 2 e 3 (commit `1fee70d`):**
   - `apps/desktop/src/real/{server.rs,agent.rs,tests.rs,tests_qwen4.rs}`;
   - `crates/engines/{Cargo.toml,src/session.rs,src/acp.rs}`;
   - `crates/mock-llm/src/lib.rs` (só acrescenta);

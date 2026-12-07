@@ -73,7 +73,7 @@ Tudo aqui só lê, exceto o item 4.
    ```
    Tem de terminar com "Servidor instalado conferido" e sem "AVISO: não existe". A noite 1 tem 8 passos, cerca de 6,7 h.
    - **A prévia não confere a GPU de cada runtime;** quem confere é a verificação inicial, já com o `-Iniciar`. Um runtime sem GPU tira da noite só os passos dele, com `pulado (runtime sem GPU)` no resumo.
-   - **Até o dono trocar o runtime do Qwen 4,** isso vale para o b12973: na noite 1 sobram o `ao-vivo-gemma`, o `s13` e a `visao`, estes dois só no Gemma. Veja o estado em 07/12 no [`NOITE-FASE3.md`](NOITE-FASE3.md).
+   - **O runtime do Qwen 4:** o do manifesto (b12973) não enxerga a GPU. Desde 07/12 a noite mede o Qwen 4 fora do edge na mix da Unsloth b13042 (`-RuntimeQwen4`): o kit, os contratos, a visão e o S13. Só o `ao-vivo-qwen4` sai da noite, até o deploy do servidor com o runtime novo. Veja o estado no [`NOITE-FASE3.md`](NOITE-FASE3.md).
 6. **O que é do dono, e você confirma com ele antes do `-Iniciar`:**
    - **Programas fechados:** navegador, Steam, Discord, Wallpaper Engine, LightCraft, Eigent, Claude Local e o IA_SH_2.
    - **Aceleração de hardware:** o teste rápido (seção 1, item 4, do roteiro).
