@@ -12,7 +12,7 @@ IA_SH_2 é um app desktop pessoal em Rust (Windows 11, Tauri 2) que centraliza o
 
 Chat e agente nunca rodam juntos. Os dois dividem uma vaga só, numa fila em ordem de chegada, porque o servidor tem uma GPU e uma vaga de inferência.
 
-**O repositório é público desde 07/12** (`github.com/Sitr3n01/IA_SH_2`, versão 1.0.0, licença Apache-2.0). Nada de chave, token, dado pessoal ou captura com dados reais num commit. O push segue a regra 2.
+**O repositório é público desde 07/12** (`github.com/Sitr3n01/IA_SH_2`, versão 1.0.1, licença Apache-2.0). Nada de chave, token, dado pessoal ou captura com dados reais num commit. O push segue a regra 2.
 
 O servidor é outro repositório: `C:\IA\IA_local_server` (Go, Sitr3n01/local-ai-provider). A instalação ativa fica em `C:\IA\local-ai-v2`. A API OpenAI/Anthropic responde em `http://127.0.0.1:18090` e o status em `http://127.0.0.1:18091/api/v1/status`. As tarefas do servidor estão em `C:\IA\IA_local_server\docs\plans\PROXIMOS-PASSOS-20261128.md`.
 

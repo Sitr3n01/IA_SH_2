@@ -65,8 +65,11 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
                 toggle(tray.app_handle(), rect);
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    // o quadro do .ico no tamanho da bandeja; o padrão do Tauri é o de 16 px, ampliado pelo Windows
+    if let Some(icon) = crate::icons::frame(crate::icons::tray_size())
+        .or_else(|| app.default_window_icon().cloned())
+    {
+        builder = builder.icon(icon);
     }
     builder.build(app)?;
     Ok(())

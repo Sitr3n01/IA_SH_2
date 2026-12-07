@@ -648,3 +648,15 @@ Pedido do dono: trocar o ícone do app pela imagem que ele escolheu, para a vers
 - O ícone não entra na licença Apache-2.0 do repositório (`NOTICE`).
 
 ![O ícone novo em todos os tamanhos do icon.ico, nos fundos claro e escuro](evidencias/icone-20261207.png)
+
+## Refino: o ícone nítido nos tamanhos pequenos (07/12/2026, 1.0.1)
+
+Pedido do dono: conferir se o ícone ficava pixelizado no app. Conferido no app em demonstração, numa tela em 125%: não havia serrilhado, mas o ícone ficava borrado e o rosto sumia.
+
+- **A causa:** o Tauri monta o ícone da janela e da bandeja com o primeiro quadro do `.ico`, o de 16 px, e o Windows o ampliava para 20 px. Agora a janela pede ao Windows o quadro do tamanho dela (o recurso 32512 do executável, de novo quando muda de monitor), e a bandeja recebe o quadro do `.ico` do tamanho dela (`src/icons.rs`).
+- **O recorte (escolha do dono entre quatro opções):** de 16 a 48 px, só a cabeça, sem a lâmpada; de 64 a 256 px, a imagem inteira. O `gen_icon.py` tira a lâmpada e os raios porque são formas soltas da personagem, sem cortar nada dela.
+- **Cache do Windows:** a barra de tarefas guarda o ícone pelo caminho do executável. Por cima da 1.0.0, o ícone antigo pode aparecer até o Windows renovar o cache. A captura da barra de tarefas "depois" veio de uma cópia do executável num caminho novo (o vermelho é o botão piscando, porque o app abriu em segundo plano).
+
+![Os quadros do icon.ico: a cabeça de 16 a 48 px e a imagem inteira de 64 a 256 px](evidencias/icone-tamanhos-20261207.png)
+
+![Antes e depois, no app: a barra de título em 20 px e a barra de tarefas em 30 px](evidencias/icone-antes-depois-20261207.png)

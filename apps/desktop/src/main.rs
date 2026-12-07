@@ -9,6 +9,7 @@ mod attachments;
 mod backend;
 mod commands;
 mod demo;
+mod icons;
 mod real;
 mod server_control;
 mod server_view;
@@ -63,6 +64,8 @@ fn main() {
             use tauri::Manager;
             if let Some(window) = app.get_webview_window("main") {
                 let _ = title_bar::paint(&window, false);
+                // o ícone da escala da tela, em vez do de 16 px ampliado pelo Windows
+                let _ = icons::apply(&window.as_ref().window());
                 // a janela nasce oculta (tauri.conf.json) e só aparece quando não foi o logon
                 if !in_tray {
                     let _ = window.show();
@@ -87,6 +90,10 @@ fn main() {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+                // outro monitor, outra escala: o ícone do tamanho novo
+                tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                    let _ = icons::apply(window);
                 }
                 // se ela for destruída mesmo assim, não sobra um app sem janela
                 tauri::WindowEvent::Destroyed => window.app_handle().exit(0),

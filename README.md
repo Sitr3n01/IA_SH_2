@@ -91,7 +91,7 @@ No test touches the GPU or the real server. Every engine and memory test runs ag
 
 ## Install
 
-Download `IA_SH_2_1.0.0_x64-setup.exe` from [Releases](https://github.com/Sitr3n01/IA_SH_2/releases) and check it against `SHA256SUMS`. The installer is per-user (no admin), unsigned, and includes the app and the memory bridge.
+Download `IA_SH_2_1.0.1_x64-setup.exe` from [Releases](https://github.com/Sitr3n01/IA_SH_2/releases) and check it against `SHA256SUMS`. The installer is per-user (no admin), unsigned, and includes the app and the memory bridge.
 
 | Needs | For |
 |---|---|
@@ -125,7 +125,7 @@ Without Tauri, the UI previews in a browser: `python -I -m http.server 8766 --bi
 
 ## Status
 
-**1.0.0** is the first public release. Still open:
+**1.0** is the first public release (1.0.1 sharpens the app icon at small sizes). Still open:
 
 - **Qwen 4 35B-A3B** doesn't load on the official llama.cpp runtime on this GPU yet. Its contracts, agent runs and 512k-to-1M context tests are the next round.
 - The **Hermes** engine is disabled: it hangs on Windows after an approved write (`IA_SH_ENABLE_HERMES=1` turns it back on).

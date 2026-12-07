@@ -2,6 +2,14 @@
 
 Formato livre, do mais novo para o mais antigo. Datas em dia/mês de 2026.
 
+## 1.0.1 (07/12)
+
+O ícone nítido nos tamanhos pequenos (pedido do dono, 07/12).
+
+- **De 16 a 48 px, só a cabeça:** a barra de título, a bandeja e a barra de tarefas mostram a cabeça da imagem, sem a lâmpada (escolha do dono entre quatro recortes). De 64 a 256 px (Alt+Tab, instalador, Explorer) fica a imagem inteira. O `gen_icon.py` tira a lâmpada e os raios pelas formas soltas da imagem e gera os dois grupos de quadros.
+- **O tamanho exato da escala:** o Tauri montava o ícone da janela e da bandeja com o primeiro quadro do `.ico`, o de 16 px, e o Windows o ampliava para 20 px numa tela em 125%. Agora a janela pede ao Windows o quadro do tamanho dela, direto do recurso do executável, e de novo quando muda de monitor; a bandeja recebe o quadro do `.ico` do tamanho dela (`src/icons.rs`, com testes).
+- **Cache de ícones do Windows:** quem atualiza por cima da 1.0.0 pode ver o ícone antigo na barra de tarefas até o Windows renovar o cache (reiniciar resolve).
+
 ## 1.0.0 (07/12)
 
 Primeira versão pública, no GitHub (`Sitr3n01/IA_SH_2`), com o instalador NSIS na release. O dono decidiu em 07/12 publicar esta versão como a final por agora. A rodada do Qwen 4 fica para a noite, com o OK dele.

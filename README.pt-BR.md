@@ -91,7 +91,7 @@ Nenhum teste usa a GPU ou o servidor real. Os testes de motor e de memória roda
 
 ## Instalar
 
-Baixe o `IA_SH_2_1.0.0_x64-setup.exe` em [Releases](https://github.com/Sitr3n01/IA_SH_2/releases) e confira com o `SHA256SUMS`. O instalador é por usuário (sem administrador), não é assinado e traz o app e a ponte da memória.
+Baixe o `IA_SH_2_1.0.1_x64-setup.exe` em [Releases](https://github.com/Sitr3n01/IA_SH_2/releases) e confira com o `SHA256SUMS`. O instalador é por usuário (sem administrador), não é assinado e traz o app e a ponte da memória.
 
 | Precisa de | Para |
 |---|---|
@@ -125,7 +125,7 @@ Sem o Tauri, a interface abre no navegador: `python -I -m http.server 8766 --bin
 
 ## Estado
 
-A **1.0.0** é a primeira versão pública. O que falta:
+A **1.0** é a primeira versão pública (a 1.0.1 deixa o ícone nítido nos tamanhos pequenos). O que falta:
 
 - O **Qwen 4 35B-A3B** ainda não carrega no runtime oficial do llama.cpp nesta GPU. Os contratos, as rodadas de agente e os testes de contexto de 512k a 1M ficam para a próxima rodada.
 - O motor **Hermes** está desativado: ele trava no Windows depois de uma escrita aprovada (`IA_SH_ENABLE_HERMES=1` reativa).
