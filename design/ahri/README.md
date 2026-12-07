@@ -14,6 +14,27 @@ O dono aprovou esta versão do Ahri como design final em 07/12/2026.
 
 ![A aba ativa do Servidor fica visível mesmo sem foco](evidencias/tipografia-20261207/servidor-claro.jpg)
 
+## Revisão da reorganização — 06/12/2026
+
+**Ajuste posterior à captura do dono:** o fundo da busca deixava o cabeçalho do app claro, porque o diálogo está no iframe. A sombra/desfoque agora alcança o cabeçalho, os controles Chat/Agente e o painel externo; eles ficam bloqueados até fechar o diálogo. Conferido no Tauri/WebView2 em demonstração, inclusive a restauração após Escape. A correção anterior não incluía este caso.
+
+![Busca com o cabeçalho também sombreado](evidencias/ux-20261206/nativa-busca-sombra-corrigida.jpg)
+
+Conferidos navegador com CSP e Tauri/WebView2 em demonstração, ligados ao `mock-llm`, nos temas claro/escuro. [Cobertura funcional, medições, testes e limites](../../docs/RESULTADOS-UX-20261206.md).
+
+- Preferências → Ctrl + Enter passa a valer também no Llama Chat, sem desmontar o editor. A opção interna duplicada sai. Conferido no Windows: Enter mantém o rascunho; Ctrl + Enter envia.
+- Abrir o painel completo fecha a lateral e foca o título. A gaveta estreita usa o fundo forte do tema, para o texto da conversa não atravessar os dados.
+- Busca, tempos relativos, recusa de anexos e Parar em português; dicas de modificador com Ctrl no Windows.
+- Mesmas posições dos controles em 960, 1280 e 1600 px; sem redesenho nem mudança nos tokens. Redução de movimento preservada.
+
+![Busca nativa com português e atalhos Windows](evidencias/ux-20261206/nativa-busca-corrigida.jpg)
+
+![Painel completo sem a lateral sobreposta](evidencias/ux-20261206/nativa-servidor-completo.jpg)
+
+![Modo Agente no tema escuro](evidencias/ux-20261206/nativa-agente-escuro.jpg)
+
+## Referência aprovada
+
 Prévia visual isolada do IA_SH_2, preparada em 28/11/2026. A abertura usa fundo neutro, sem imagens ou partículas, com o compositor flutuante no centro da tela (desde 29/11/2026; antes ficava junto à base). O botão lateral é “Novo”, sem contorno. Não há seletor de personagem, cartões de sugestões nem painel de boas-vindas.
 
 Os temas claro e escuro usam destaques em branco, preto e cinzas, sem rosa ou violeta na paleta da interface. Imagens mantêm suas cores naturais. Seleções, ações e menus abertos têm contraste definido; o vidro continua presente, com reflexos discretos.

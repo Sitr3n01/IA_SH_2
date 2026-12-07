@@ -9,6 +9,10 @@ export function readSettings() {
   settings.loadConfig();
 }
 
+export function setSendOnEnter(enabled) {
+  if (settings.config.sendOnEnter !== enabled) settings.updateMultipleConfig({ sendOnEnter: enabled });
+}
+
 export async function readModel() {
   await server.fetch({ background: true });
 }

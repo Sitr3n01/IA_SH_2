@@ -34,6 +34,7 @@
   let loaded = false;
   let llamaHash = "#/";
   let onLlama = false;
+  let llamaModalOpen = false;
   let warned = false;
   let lastModel = null;
   let ready = false; // o Llama Chat abriu e respondeu (pronto)
@@ -48,7 +49,8 @@
   let surfaceTimer;
   const chatInterface = () => stored(INTERFACE_KEY) === "custom" ? "custom" : "llama";
   const themeName = () => document.documentElement.dataset.theme === "dark" ? "escuro" : "claro";
-  const themeMessage = () => ({ tipo: "tema", tema: themeName(), reduzirMovimento: !motionAllowed() });
+  const themeMessage = () => ({ tipo: "tema", tema: themeName(), reduzirMovimento: !motionAllowed(),
+    enviarComEnter: document.querySelector("#send-shortcut").value !== "ctrl-enter" });
 
   function tell(message) {
     if (loaded && llamaOrigin && frame.contentWindow) frame.contentWindow.postMessage(message, llamaOrigin);
@@ -97,6 +99,13 @@
   sidebarToggle.addEventListener("click", () => setSidebar(!sidebarExpanded));
   document.addEventListener("ia:sidebar-request", event => setSidebar(event.detail.expanded));
   narrow.addEventListener("change", renderSidebar);
+  /** Sombra e bloqueio dos controles que ficam fora do iframe. */
+  function renderModal() {
+    const open = onLlama && llamaModalOpen;
+    app.toggleAttribute("data-llama-modal", open);
+    for (const node of document.querySelectorAll(".app-top, .sidebar-controls, #server-panel")) node.inert = open;
+    if (open) closeComposerMenus();
+  }
   /** Põe o Llama Chat no lugar da conversa do app, ou o tira. */
   function setLlama(on) {
     if (on === onLlama && app.dataset.surface) return;
@@ -105,6 +114,7 @@
     surface.hidden = !on;
     mark();
     renderSidebar();
+    renderModal();
   }
 
   /** Vai para o início já, no mesmo quadro da troca: pelo endereço (navigate), a troca de tela
@@ -179,6 +189,10 @@
     if (!llamaOrigin || event.origin !== llamaOrigin || event.source !== frame.contentWindow) return;
     const data = event.data || {};
     if (data.fonte !== "llama-chat") return;
+    if (data.tipo === "modal" && typeof data.aberto === "boolean") {
+      llamaModalOpen = data.aberto;
+      renderModal();
+    }
     if ((data.tipo === "rota" || data.tipo === "pronto") && typeof data.hash === "string" && data.hash.length < 200) llamaHash = data.hash;
     if (data.tipo === "estado") showLlamaStatus(data);
     if (data.tipo === "pronto") {
@@ -250,6 +264,11 @@
     tell({ tipo: "recarregar" });
   });
   // o tema do app vale para o Llama Chat (e para os ajustes dele no balão)
+  // O atalho de envio também é único: a preferência salva vale nos dois compositores.
+  document.addEventListener("ia:settings", () => {
+    tell(themeMessage());
+    if (settingsLoaded && llamaOrigin) settingsFrame.contentWindow.postMessage(themeMessage(), llamaOrigin);
+  });
   new MutationObserver(() => {
     tell(themeMessage());
     if (settingsLoaded && llamaOrigin && settingsFrame.contentWindow) settingsFrame.contentWindow.postMessage(themeMessage(), llamaOrigin);

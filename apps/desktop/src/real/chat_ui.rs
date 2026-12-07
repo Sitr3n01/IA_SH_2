@@ -294,6 +294,39 @@ fn index_html() -> String {
 /// nunca trocar uma tecla ou um identificador com o mesmo nome. A tabela é da versão `b12973`:
 /// o teste `every_translation_finds_its_text` aponta o que sumiu numa versão nova.
 pub(super) const TRANSLATIONS: &[(&str, &str, &str)] = &[
+    (
+        MAIN,
+        "`Images require a vision-capable model`",
+        "`Imagens precisam de um modelo com visão`",
+    ),
+    (
+        MAIN,
+        "`Audio files require an audio-capable model`",
+        "`Áudio precisa de um modelo que aceite áudio`",
+    ),
+    (
+        MAIN,
+        "`Video files require a video-capable model`",
+        "`Vídeos precisam de um modelo que aceite vídeo`",
+    ),
+    (MAIN, "`text files`", "`arquivos de texto`"),
+    (MAIN, "`Recents`", "`Recentes`"),
+    (MAIN, ">Stop</span>", ">Parar</span>"),
+    (
+        MAIN,
+        "n=(e,t)=>`${e} ${t}${e===1?``:`s`} ago`",
+        "n=(e,t)=>`há ${e} ${t===`minute`?`minuto`:t===`hour`?`hora`:`dia`}${e===1?``:`s`}`",
+    ),
+    (MAIN, "`just now`", "`agora`"),
+    (
+        MAIN,
+        "placeholder=\"Search\" role=\"combobox\"",
+        "placeholder=\"Buscar conversas\" role=\"combobox\"",
+    ),
+    (MAIN, "M7(n,()=>`Close`", "M7(n,()=>`Fechar`"),
+    (MAIN, "M7(r,()=>`Navigate`", "M7(r,()=>`Navegar`"),
+    (MAIN, "M7(x(i),()=>`Open`", "M7(x(i),()=>`Abrir`"),
+    (MAIN, "M7(e,()=>`Back`", "M7(e,()=>`Voltar`"),
     (MAIN, ">Hello there</h1>", ">Olá</h1>"),
     (
         MAIN,
@@ -1033,6 +1066,8 @@ const SETTINGS_PAGE: &str = "_app/immutable/nodes/7.6lZRlp0Q.js";
 /// Face. Saem o botão das ações da resposta, o item do menu dela e o do menu da conversa, e o
 /// diálogo não abre mais por nenhum caminho.
 const MODULE_PATCHES: &[(&str, &str, &str)] = &[
+    // O app é Windows; o Llama Chat b12973 desenha o modificador como ⌘ em todo sistema.
+    (MAIN, "<span>⌘</span>", "<span>Ctrl</span>"),
     (
         MAIN,
         "share:A,get showDeleteDialog",

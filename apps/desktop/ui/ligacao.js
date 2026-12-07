@@ -43,7 +43,11 @@ function currentSettings() {
 }
 /** Grava as configurações; a promessa diz se deu certo. */
 function saveSettings() {
-  return Api.settingsSave(currentSettings()).then(saved => { savedSettings = saved; return true; }).catch(error => {
+  return Api.settingsSave(currentSettings()).then(saved => {
+    savedSettings = saved;
+    document.dispatchEvent(new CustomEvent("ia:settings"));
+    return true;
+  }).catch(error => {
     failure(error);
     if (savedSettings) applySettings(savedSettings); // volta ao que está gravado
     return false;
@@ -70,6 +74,7 @@ function applySettings(s) {
   effort = s.effort; // legado: a interface usa o esforço do perfil de cada modelo
   document.querySelector("#experimental-effort").checked = Boolean(s.experimentalEffort);
   renderModels();
+  document.dispatchEvent(new CustomEvent("ia:settings"));
 }
 
 /* ---- Modelos: o chat lista os de chat, o agente os de agente ---- */

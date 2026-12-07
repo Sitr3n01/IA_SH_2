@@ -434,6 +434,11 @@
     const open = typeof activeRoute !== "undefined" && activeRoute === "servidor";
     clearInterval(timer); timer = null;
     if (!open) { picked = null; return; }
+    // A página completa substitui a gaveta, inclusive quando aberta pelo menu do usuário.
+    serverPanel.setOpen(false, { remember: false });
+    const title = page.querySelector("h1");
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
     lastConnection = "";
     refresh();
     timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);

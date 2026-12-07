@@ -137,6 +137,11 @@
     if (tipo === "tema") {
       applyTheme(event.data.tema, true);
       document.documentElement.dataset.reduceMotion = String(Boolean(event.data.reduzirMovimento));
+      if (typeof event.data.enviarComEnter === "boolean") {
+        stateBridge().then(state => state.setSendOnEnter(event.data.enviarComEnter)).catch(() => {
+          tellApp({ tipo: "aviso", texto: "Não foi possível atualizar o atalho de envio do chat." });
+        });
+      }
     }
     else if (tipo === "nova") { location.hash = "#/"; setTimeout(focusComposer, 150); }
     else if (tipo === "foco") focusComposer();
@@ -370,6 +375,17 @@
   }
   const edgeObserver = new ResizeObserver(reportEdge);
   const sidebarObserver = new MutationObserver(reportEdge);
+  let lastModal = null;
+  /** O fundo do diálogo do iframe também precisa alcançar os controles externos do app. */
+  function reportModal() {
+    if (settingsOnly) return;
+    const open = [...document.querySelectorAll('[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"]')]
+      .some(overlay => overlay.getClientRects().length && getComputedStyle(overlay).visibility !== "hidden");
+    if (open === lastModal) return;
+    lastModal = open;
+    tellApp({ tipo: "modal", aberto: open });
+  }
+  window.addEventListener("load", reportModal);
   function hide(element) {
     if (element && !element.hasAttribute("data-ia-sh-escondido")) element.setAttribute("data-ia-sh-escondido", "");
   }
@@ -393,7 +409,7 @@
     // voz (o microfone) e as @-menções a arquivos, que pedem o servidor com áudio e com --tools.
     for (const id of ["showModelsManager", "enableDiscoverModels", "useHuggingFaceHub", "alwaysShowSidebarOnDesktop",
       "showModelCapabilitiesInSelector", "showModelOrgName", "showModelOrgNameOnMobile", "groupModelsByFamily",
-      "autoMicOnEmpty", "mentionSearchMaxDepth", "showFullPathInMentions"]) {
+      "autoMicOnEmpty", "mentionSearchMaxDepth", "showFullPathInMentions", "sendOnEnter"]) {
       hide(document.getElementById(id)?.closest(".space-y-2"));
     }
     // Estes seis o app manda pelo cabeçalho com `apply=override`, e o edge descarta os do corpo
@@ -410,10 +426,13 @@
   }
   let pending = false;
   new MutationObserver(() => {
+    // O bloqueio externo acompanha o diálogo antes da pintura, mesmo com a janela em segundo plano.
+    reportModal();
     if (pending) return;
     pending = true;
     requestAnimationFrame(() => { pending = false; hideSettingsButton(); reportEdge(); offerRetry(); });
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }).observe(document.documentElement, { childList: true, subtree: true,
+    attributes: true, attributeFilter: ["data-state", "open", "hidden"] });
   // o painel que aparece ao passar o mouse muda uma variável no estilo do <html>
   new MutationObserver(reportEdge).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
   window.addEventListener("resize", reportEdge);

@@ -401,6 +401,12 @@ body:has(.app[data-reduce-motion='true']) *,body:has(.app[data-reduce-motion='tr
 .app[data-surface='llama'] .app-top { position: absolute; z-index: 3; top: 0; right: 0; left: 0; background: var(--canvas); transition: left var(--motion-sidebar) var(--ease-out), padding-left var(--motion-sidebar) var(--ease-out); }
 .app[data-surface='llama'][data-sidebar-expanded='true'] .app-top { left: var(--sidebar-width); padding-left: 30px; }
 .app.surface-changing .app-top { transition: none !important; }
+/* O diálogo do Llama Chat fica no iframe; o cabeçalho está por cima dele. O mesmo fundo
+   do b12973 (--surface-overlay: preto a 40%, blur de 2 px) alcança a camada externa. */
+.app[data-llama-modal] .app-top::after { content: ""; position: absolute; inset: 0; background: rgba(0,0,0,.4); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); }
+/* A barra do iframe já está sombreada atrás destes controles transparentes. */
+.app[data-llama-modal] .sidebar-controls,
+.app[data-llama-modal] .server-panel { filter: brightness(.6) blur(2px); }
 [data-reduce-motion='true'] .app-top { transition: none; }
 @media (prefers-reduced-motion: reduce) { .app-top { transition: none; } }
 .llama-surface { display: flex; flex: 1; min-height: 0; }

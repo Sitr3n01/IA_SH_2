@@ -116,7 +116,7 @@
 @media (max-width: 1100px) {
   /* gaveta por cima da conversa: desliza da direita, com um fundo que esmaece e fecha */
   .app.server-open { --srv-col: 0px; }
-  .server-panel { position: fixed; inset: 0 0 0 auto; z-index: 12; width: min(340px, calc(100vw - 40px)); transform: translateX(100%); box-shadow: var(--elev-3); }
+  .server-panel { position: fixed; inset: 0 0 0 auto; z-index: 12; width: min(340px, calc(100vw - 40px)); transform: translateX(100%); background: var(--surface-strong); backdrop-filter: blur(25px); -webkit-backdrop-filter: blur(25px); box-shadow: var(--elev-3); }
   .app.server-open .server-panel { transform: none; }
   .server-scrim { display: block; position: fixed; inset: 0; z-index: 11; border: 0; background: rgba(0,0,0,.12); opacity: 0; pointer-events: none; }
   .app.server-open .server-scrim { opacity: 1; pointer-events: auto; }
