@@ -31,9 +31,51 @@ const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REQUEST_IMAGE_BYTES: usize = 11 * 1024 * 1024;
 /// Caracteres do nome mostrado.
 const MAX_NAME_CHARS: usize = 120;
-/// Tokens estimados por imagem, para o corte do histórico (uma imagem de 1536 px custa de 256 a
-/// pouco mais de 1000 tokens, conforme o modelo).
-pub const TOKENS_PER_IMAGE: u32 = 800;
+/// Começo da legenda de um vídeo nas partes da mensagem ([`parts`]).
+const VIDEO_CAPTION: &str = "Vídeo \"";
+
+/// Tokens que uma imagem custa ao modelo, para o corte do histórico.
+///
+/// Medido em 08/12/2026 com as imagens no tamanho que a interface manda
+/// (`docs/RESULTADOS-FASE-3.md`, "Visão"). O Qwen 4 cresce com a imagem: 795 tokens numa foto de
+/// 1024 px, 1.755 numa de 1536 px e ~352 por quadro de 768 px. O Gemma 4 12B tem orçamento fixo:
+/// 292 por foto, de qualquer tamanho, e ~160 por quadro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageCost {
+    /// Uma foto (lado maior de até 1536 px).
+    pub photo: u32,
+    /// Um quadro de vídeo (até 768 px).
+    pub frame: u32,
+}
+
+impl ImageCost {
+    /// O pior caso medido (o Qwen 4), que vale para um modelo sem medida.
+    pub const WORST: Self = Self {
+        photo: 1800,
+        frame: 360,
+    };
+    /// Os Gemma 4 12B.
+    const GEMMA: Self = Self {
+        photo: 300,
+        frame: 160,
+    };
+
+    /// O custo para o id do modelo no servidor.
+    pub fn for_model(model: &str) -> Self {
+        if model.to_ascii_lowercase().contains("gemma") {
+            Self::GEMMA
+        } else {
+            Self::WORST
+        }
+    }
+
+    fn of(self, kind: AttachmentKind) -> u32 {
+        match kind {
+            AttachmentKind::Image => self.photo,
+            AttachmentKind::Video => self.frame,
+        }
+    }
+}
 
 /// Os formatos que a interface manda.
 const FORMATS: [&str; 3] = ["image/jpeg", "image/png", "image/webp"];
@@ -230,7 +272,7 @@ pub fn parts(list: &[Attachment]) -> Vec<ContentPart> {
                     _ => String::new(),
                 };
                 format!(
-                    "Vídeo \"{name}\": {} quadros em ordem{span}.",
+                    "{VIDEO_CAPTION}{name}\": {} quadros em ordem{span}.",
                     attachment.frames.len()
                 )
             }
@@ -247,9 +289,30 @@ pub fn parts(list: &[Attachment]) -> Vec<ContentPart> {
 }
 
 /// Tokens estimados das imagens dos anexos.
-pub fn image_tokens(list: &[Attachment]) -> u32 {
-    let images: usize = list.iter().map(|a| a.frames.len()).sum();
-    (images as u32).saturating_mul(TOKENS_PER_IMAGE)
+pub fn image_tokens(list: &[Attachment], cost: ImageCost) -> u32 {
+    list.iter()
+        .map(|a| (a.frames.len() as u32).saturating_mul(cost.of(a.kind)))
+        .fold(0, u32::saturating_add)
+}
+
+/// Tokens estimados das imagens de partes montadas por [`parts`]: os quadros de um vídeo vêm
+/// depois da legenda dele.
+pub fn part_image_tokens(list: &[ContentPart], cost: ImageCost) -> u32 {
+    let mut kind = AttachmentKind::Image;
+    let mut total = 0u32;
+    for part in list {
+        match part {
+            ContentPart::Text(caption) => {
+                kind = if caption.starts_with(VIDEO_CAPTION) {
+                    AttachmentKind::Video
+                } else {
+                    AttachmentKind::Image
+                };
+            }
+            ContentPart::Image(_) => total = total.saturating_add(cost.of(kind)),
+        }
+    }
+    total
 }
 
 /// Bytes das imagens dos anexos como vão no pedido (data URL).
@@ -358,7 +421,34 @@ pub(crate) mod tests {
             ContentPart::Text("Vídeo \"praia.mp4\": 2 quadros em ordem, de 0:02 a 1:05.".into())
         );
         assert_eq!(sent.len(), 5);
-        assert_eq!(image_tokens(&[photo("a")]), TOKENS_PER_IMAGE);
+    }
+
+    #[test]
+    fn an_image_costs_what_the_model_measured() {
+        let video = Attachment {
+            kind: AttachmentKind::Video,
+            name: "praia.mp4".into(),
+            thumb: JPEG.into(),
+            frames: vec![
+                Frame {
+                    data: JPEG.into(),
+                    at_ms: Some(0),
+                };
+                4
+            ],
+        };
+        let list = [photo("gato.jpg"), video];
+        let qwen = ImageCost::for_model("qwen4-35b-a3b-iq3xxs-512k");
+        let gemma = ImageCost::for_model("gemma4-12b-qat-ud-q4xl-256k");
+        assert_eq!(qwen, ImageCost::WORST);
+        assert_eq!(image_tokens(&list, qwen), 1800 + 4 * 360);
+        assert_eq!(image_tokens(&list, gemma), 300 + 4 * 160);
+        // um modelo sem medida fica com o pior caso
+        assert_eq!(ImageCost::for_model("outro-modelo"), ImageCost::WORST);
+        // as partes montadas custam o mesmo que os anexos
+        let sent = parts(&list);
+        assert_eq!(part_image_tokens(&sent, qwen), image_tokens(&list, qwen));
+        assert_eq!(part_image_tokens(&sent, gemma), image_tokens(&list, gemma));
     }
 
     #[test]

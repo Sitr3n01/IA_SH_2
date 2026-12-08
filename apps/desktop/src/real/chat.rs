@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 
 use super::sink::emit;
 use super::{Finish, Inner, RunError};
-use crate::attachments::{self, Attachment};
+use crate::attachments::{self, Attachment, ImageCost};
 use crate::backend::{ChatEvent, ChatRequest, EventSink, HistoryMessage, HistoryRole, RunMode};
 
 /// Estimativa grosseira de tokens (português: cerca de 3 caracteres por token).
@@ -21,21 +21,22 @@ fn estimate_tokens(text: &str) -> u32 {
 }
 
 /// Custo estimado de uma fala guardada: o texto e as imagens dos anexos.
-fn history_cost(message: &HistoryMessage) -> u32 {
+fn history_cost(message: &HistoryMessage, cost: ImageCost) -> u32 {
     estimate_tokens(&message.content)
-        .saturating_add(attachments::image_tokens(&message.attachments))
+        .saturating_add(attachments::image_tokens(&message.attachments, cost))
 }
 
 /// Custo estimado de uma mensagem já montada.
-fn wire_cost(message: &ChatMessage) -> u32 {
+fn wire_cost(message: &ChatMessage, cost: ImageCost) -> u32 {
     message
         .parts
         .iter()
-        .map(|part| match part {
-            ContentPart::Text(text) => estimate_tokens(text),
-            ContentPart::Image(_) => attachments::TOKENS_PER_IMAGE,
+        .filter_map(|part| match part {
+            ContentPart::Text(text) => Some(estimate_tokens(text)),
+            ContentPart::Image(_) => None,
         })
         .fold(estimate_tokens(&message.content), u32::saturating_add)
+        .saturating_add(attachments::part_image_tokens(&message.parts, cost))
 }
 
 /// Troca os anexos da fala por uma nota no fim do texto.
@@ -94,22 +95,25 @@ pub fn fit_history(
     text: &str,
     budget_tokens: Option<u32>,
 ) -> Vec<ChatMessage> {
-    fit_history_with(history, text, &[], budget_tokens)
+    fit_history_with(history, text, &[], ImageCost::WORST, budget_tokens)
 }
 
-/// Como [`fit_history`], com os anexos da mensagem nova (que vão sempre, como ela).
+/// Como [`fit_history`], com os anexos da mensagem nova (que vão sempre, como ela) e o custo das
+/// imagens no modelo.
 pub fn fit_history_with(
     history: &[HistoryMessage],
     text: &str,
     attached: &[Attachment],
+    images: ImageCost,
     budget_tokens: Option<u32>,
 ) -> Vec<ChatMessage> {
     let mut kept: Vec<&HistoryMessage> = Vec::new();
     if let Some(total) = budget_tokens {
-        let new_cost = estimate_tokens(text).saturating_add(attachments::image_tokens(attached));
+        let new_cost =
+            estimate_tokens(text).saturating_add(attachments::image_tokens(attached, images));
         let mut budget = total.saturating_sub(new_cost);
         for message in history.iter().rev() {
-            let cost = history_cost(message);
+            let cost = history_cost(message, images);
             if cost > budget {
                 break;
             }
@@ -150,11 +154,12 @@ fn trim_for_overflow(
     prior: &[HistoryMessage],
     text: &str,
     attached: &[Attachment],
+    images: ImageCost,
     sent: &[ChatMessage],
     (n_prompt, n_ctx): (u64, u64),
     output: u32,
 ) -> Vec<ChatMessage> {
-    let estimated: u64 = sent.iter().map(|m| u64::from(wire_cost(m))).sum();
+    let estimated: u64 = sent.iter().map(|m| u64::from(wire_cost(m, images))).sum();
     let target = n_ctx.saturating_sub(u64::from(output)) as f64 * 0.85;
     let scale = if n_prompt == 0 {
         0.5
@@ -162,7 +167,7 @@ fn trim_for_overflow(
         (target / n_prompt as f64).min(0.95)
     };
     let budget = ((estimated as f64 * scale) as u32).min(estimated.saturating_sub(1) as u32);
-    fit_history_with(prior, text, attached, Some(budget))
+    fit_history_with(prior, text, attached, images, Some(budget))
 }
 
 fn overflow_message(n_prompt: u64, n_ctx: u64) -> String {
@@ -207,7 +212,8 @@ pub(super) async fn run(
     } else {
         Cow::Borrowed(prior)
     };
-    let mut messages = fit_history_with(&seen, &req.text, &req.attachments, budget);
+    let images = ImageCost::for_model(&req.model);
+    let mut messages = fit_history_with(&seen, &req.text, &req.attachments, images, budget);
     let base = WireRequest {
         model: req.model.clone(),
         // Modelo sem `cia` (servidor antigo): o esforço global de antes, no corpo. Com `cia`,
@@ -308,6 +314,7 @@ pub(super) async fn run(
             &seen,
             &req.text,
             &req.attachments,
+            images,
             &messages,
             overflow,
             output,
@@ -407,8 +414,15 @@ mod tests {
         let history = long_history(600);
         let sent = fit_history(&history, "agora", None);
         for (n_prompt, n_ctx) in [(700_000, 524_288), (1_200_000, 1_048_576)] {
-            let shorter =
-                trim_for_overflow(&history, "agora", &[], &sent, (n_prompt, n_ctx), 16_384);
+            let shorter = trim_for_overflow(
+                &history,
+                "agora",
+                &[],
+                ImageCost::WORST,
+                &sent,
+                (n_prompt, n_ctx),
+                16_384,
+            );
             assert!(shorter.len() < sent.len(), "{n_ctx}");
             assert!(shorter.len() > 1, "{n_ctx}");
             assert_eq!(shorter.last().unwrap().content, "agora");
@@ -444,15 +458,20 @@ mod tests {
         let mut old = msg(HistoryRole::User, "olha esta");
         old.attachments = vec![photo("velha.jpg")];
         let history = vec![old, msg(HistoryRole::Assistant, "um gato")];
-        let all = fit_history_with(&history, "e esta?", &[photo("nova.jpg")], None);
+        let qwen = ImageCost::for_model("qwen4-35b-a3b-iq1m-512k");
+        let gemma = ImageCost::for_model("gemma4-12b-qat-ud-q4xl-256k");
+        let all = fit_history_with(&history, "e esta?", &[photo("nova.jpg")], qwen, None);
         assert_eq!(all[0].parts.len(), 2, "legenda e imagem");
         assert_eq!(
             all[2].parts[0],
             ContentPart::Text("Imagem \"nova.jpg\":".into())
         );
-        // a imagem antiga custa 800 tokens estimados: com pouco orçamento, a fala dela sai
-        let tight = fit_history_with(&history, "e esta?", &[photo("nova.jpg")], Some(900));
+        // no Qwen 4, cada foto custa 1.800 tokens estimados: com 2.500, a nova cabe e a antiga sai
+        let tight = fit_history_with(&history, "e esta?", &[photo("nova.jpg")], qwen, Some(2500));
         assert_eq!(tight.len(), 1);
+        // no Gemma, 300: as duas cabem
+        let roomy = fit_history_with(&history, "e esta?", &[photo("nova.jpg")], gemma, Some(2500));
+        assert_eq!(roomy.len(), 3);
         assert_eq!(
             tight[0].parts.len(),
             2,
@@ -526,7 +545,15 @@ mod tests {
             })
             .collect();
         let sent = fit_history(&history, "agora", None);
-        let shorter = trim_for_overflow(&history, "agora", &[], &sent, (9000, 6000), 1024);
+        let shorter = trim_for_overflow(
+            &history,
+            "agora",
+            &[],
+            ImageCost::WORST,
+            &sent,
+            (9000, 6000),
+            1024,
+        );
         assert!(
             shorter.len() < sent.len(),
             "{} >= {}",
@@ -538,7 +565,16 @@ mod tests {
         // sem nada para cortar, o resultado não encolhe e quem chama desiste
         let only = fit_history(&[], "agora", None);
         assert_eq!(
-            trim_for_overflow(&[], "agora", &[], &only, (9000, 6000), 1024).len(),
+            trim_for_overflow(
+                &[],
+                "agora",
+                &[],
+                ImageCost::WORST,
+                &only,
+                (9000, 6000),
+                1024
+            )
+            .len(),
             1
         );
     }

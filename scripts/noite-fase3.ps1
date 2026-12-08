@@ -14,17 +14,23 @@ script aborta com a temperatura da GPU alta (monitor) ou se o passo ficar parado
 aborto. Nos passos do kit do Qwen 4 o transbordo é resultado ("não coube", o kit mesmo trata), não
 aborto.
 
+A noite 3 (08/12) valida o elenco definitivo. Os passos fora do edge sobem os perfis do branch do
+elenco direto, com ou sem o deploy. Os passos do app (Deploy = $true no catálogo) só rodam com o
+deploy do elenco aplicado; sem ele, ficam "pulado (sem o deploy do elenco)".
+
 .EXAMPLE
 .\scripts\noite-fase3.ps1                      # prévia da noite 1
 .\scripts\noite-fase3.ps1 -Noite 2             # prévia da noite 2
+.\scripts\noite-fase3.ps1 -Noite 3 -Iniciar -SemExigirCommit -Ate 08:30   # a validação do elenco
 .\scripts\noite-fase3.ps1 -Iniciar             # roda a noite 1
 .\scripts\noite-fase3.ps1 -Iniciar -Pular s13,kit-fumaca -Ate 07:30
 #>
 [CmdletBinding()]
 param(
     [switch]$Iniciar,
-    # 1: o que destrava o lançamento (e o Qwen 4 curto); 2: o resto; 0: tudo.
-    [ValidateSet(0, 1, 2)][int]$Noite = 1,
+    # 1: o que destrava o lançamento (e o Qwen 4 curto); 2: o resto; 3: a validação do elenco
+    # definitivo (08/12); 0: tudo.
+    [ValidateSet(0, 1, 2, 3)][int]$Noite = 1,
     # Ids de passos a pular (veja o plano). Aceita lista separada por vírgula.
     [string[]]$Pular = @(),
     # Só estes passos (a verificação inicial roda sempre).
@@ -79,6 +85,25 @@ $script:Qwen4NoiteExe = $null
 # Modelos do Qwen 4 no manifest instalado.
 $Q3 = 'qwen4-35b-a3b-iq3xxs-512k'
 $Q1 = 'qwen4-35b-a3b-iq1m-512k'
+# O gpt-oss e o runtime em que o perfil dele foi medido (o kit o mede fora do edge, passo kit-gptoss).
+$GptOss = 'gptoss-20b-mxfp4-128k'
+$RuntimeGptOss = 'C:\IA\runtimes\llama.cpp\b10549-rocm-7.14'
+$Gemma = 'gemma4-12b-qat-ud-q4xl-256k'
+
+# A noite 3: o branch do elenco definitivo (config/elenco-definitivo-20261208) no worktree do servidor.
+# O runtime do Qwen 4 no manifesto do elenco diz se o deploy dele já está instalado.
+$ServidorElenco = 'C:\IA\IA_local_server\.claude\worktrees\elenco-definitivo'
+$ScriptsElenco = Join-Path $ServidorElenco 'scripts\v2'
+$ManifestElenco = Join-Path $ServidorElenco 'config\models.yaml'
+$RuntimeElencoQwen4 = 'amd-rocm-b13042-mix'
+# A porta das sondas (a mesma do kit e das sondas S13 e visão).
+$PortaSonda = 19397
+# Os projetores de visão que entram na cópia do manifesto do elenco, para os contratos com imagem
+# (decisão da noite de 08/12: o do Gemma na CPU, o do Qwen 4 na GPU).
+$ProjetoresElenco = @(
+    @{ Ids = @($Gemma); Arquivo = 'C:\IA\models\gemma-4-12B-it-qat-GGUF\mmproj-F16.gguf'; Offload = $false },
+    @{ Ids = @($Q3, $Q1); Arquivo = 'C:\IA\models\Qwen4-35B-A3B-GGUF\mmproj-F16.gguf'; Offload = $true }
+)
 
 # Projetores de visão do passo "visao" (baixados por scripts\baixar-visao.ps1, com o OK do dono).
 $MmprojVisao = @('C:\IA\models\Qwen4-35B-A3B-GGUF\mmproj-F16.gguf', 'C:\IA\models\gemma-4-12B-it-qat-GGUF\mmproj-F16.gguf')
@@ -160,18 +185,30 @@ function Get-Release {
     return (Get-Content -Raw -LiteralPath $f | ConvertFrom-Json)
 }
 
-# O servidor instalado é o novo? Arquivo do release sempre; o /status do edge só com -Iniciar.
+# O deploy do elenco definitivo (08/12) está instalado? O manifesto instalado põe o Qwen 4 na mix b13042.
+function Test-DeployElenco {
+    if (-not (Test-Path -LiteralPath $Manifest)) { return $false }
+    try { $doc = Get-Content -Raw -LiteralPath $Manifest | ConvertFrom-Json } catch { return $false }
+    $m = @($doc.models | Where-Object { $_.id -eq $Q3 })
+    return ($m.Count -gt 0 -and [string]$m[0].runtime -eq $RuntimeElencoQwen4)
+}
+
+# O servidor instalado é o esperado (o -VersaoEsperada e o -CommitEsperado) ou o do deploy do elenco?
+# Arquivo do release sempre; o /status do edge só com -Iniciar, e ele tem de dizer o mesmo release.
 function Confirm-Servidor([bool]$ExigirEdge) {
     $r = Get-Release
     if ($null -eq $r) { return 'release.canary.json não existe em C:\IA\local-ai-v2\config' }
-    if ($r.version -ne $VersaoEsperada) { return "versão instalada $($r.version), esperada ${VersaoEsperada}: aplique o deploy" }
-    if ($r.commit -ne $CommitEsperado) { return "commit instalado $($r.commit), esperado $CommitEsperado" }
+    $esperado = ($r.version -eq $VersaoEsperada -and $r.commit -eq $CommitEsperado)
+    if (-not $esperado -and -not (Test-DeployElenco)) {
+        if ($r.version -ne $VersaoEsperada) { return "versão instalada $($r.version), esperada $VersaoEsperada (ou o deploy do elenco): aplique o deploy" }
+        return "commit instalado $($r.commit), esperado $CommitEsperado"
+    }
     if ($r.status -ne 'installed') { return "release com estado $($r.status)" }
     if ($Iniciar -and -not $Simular) {
         try {
             $s = Invoke-RestMethod -Uri $EdgeStatus -TimeoutSec 8
-            if ($s.version -ne $VersaoEsperada) { return "o edge no ar diz $($s.version), esperado $VersaoEsperada (reinicie as tarefas ou aplique o deploy)" }
-            if ($s.deployment.commit -ne $CommitEsperado) { return "o edge no ar tem o commit $($s.deployment.commit)" }
+            if ($s.version -ne $r.version) { return "o edge no ar diz $($s.version), e o release instalado é $($r.version) (reinicie as tarefas ou aplique o deploy)" }
+            if ($s.deployment.commit -ne $r.commit) { return "o edge no ar tem o commit $($s.deployment.commit), e o release instalado, $($r.commit)" }
         }
         catch {
             if ($ExigirEdge) { return "o edge não respondeu em $EdgeStatus ($($_.Exception.Message))" }
@@ -448,15 +485,24 @@ function Get-ExeRoteador([string]$Id) {
 # O caminho do llama-server de cada runtime que um passo usa (a chave Runtime do catálogo):
 # - gemma e qwen4: o do roteador, o que o edge usa (o qwen4 só vale para o ao-vivo-qwen4);
 # - qwen4-noite: onde a noite mede o Qwen 4 fora do edge (kit, contratos), veja Get-RuntimeQwen4Noite;
-# - b12973: o runtime oficial do passo de runtime único.
+# - b12973: o runtime oficial do passo de runtime único;
+# - gptoss: o do perfil do gpt-oss no roteador (o b10549), onde o kit o mede (kit-gptoss).
 function Get-ExeRuntime([string]$Runtime) {
     switch ($Runtime) {
         'gemma' { return (Get-ExeRoteador 'gemma4-12b-qat-ud-q4xl-256k') }
         'qwen4' { return (Get-ExeRoteador $Q3) }
         'qwen4-noite' { return (Get-RuntimeQwen4Noite) }
         'b12973' { return (Join-Path $RuntimeB12973 'llama-server.exe') }
+        'gptoss' { return (Get-RuntimeGptOss) }
     }
     return $null
+}
+
+# O llama-server do gpt-oss: o do roteador; sem ele, o b10549, onde o perfil foi medido.
+function Get-RuntimeGptOss {
+    $doRoteador = Get-ExeRoteador $GptOss
+    if ($doRoteador) { return $doRoteador }
+    return (Join-Path $RuntimeGptOss 'llama-server.exe')
 }
 
 # O llama-server em que a noite mede o Qwen 4 fora do edge: o do manifesto, quando ele enxerga a GPU;
@@ -585,7 +631,15 @@ function Step-Verificacao {
             if ($null -eq (Get-TemperaturaGpu)) { Write-Log 'aviso: sem leitura de temperatura (monitor); o critério de temperatura não vale esta noite' }
         }
     }
-    foreach ($necessario in @($Kit, (Join-Path $ScriptsServidor 'Test-V2ProfileContracts.ps1'), $Manifest, $RuntimeB12973)) {
+    $necessarios = @($Kit, (Join-Path $ScriptsServidor 'Test-V2ProfileContracts.ps1'), $Manifest, $RuntimeB12973)
+    if (@($selecionados | Where-Object { $_.Noite -eq 3 }).Count -gt 0) {
+        $necessarios += @((Join-Path $ScriptsElenco 'Test-V2ProfileContracts.ps1'), (Join-Path $ScriptsElenco 'eval\edge_contract.py'),
+            $ManifestElenco, (Join-Path $PSScriptRoot 'sondas-elenco.py'))
+        $necessarios += @($ProjetoresElenco | ForEach-Object { $_.Arquivo })
+        if (Test-DeployElenco) { Write-Log 'o deploy do elenco está instalado: os passos do app rodam' }
+        else { Write-Log 'aviso: o deploy do elenco não está instalado; os passos do app (Deploy) ficam de fora' }
+    }
+    foreach ($necessario in $necessarios) {
         if (-not (Test-Path -LiteralPath $necessario)) { $problemas += "não existe: $necessario" }
     }
     if ($problemas.Count -gt 0) {
@@ -1270,14 +1324,25 @@ function Step-Kit([string]$Grupos, [int]$Minutos, [int]$LimiteMin) {
     # Só as linhas desta rodada: o log do kit acumula as noites anteriores.
     $linhasAntes = 0
     if (Test-Path -LiteralPath $noiteLog) { $linhasAntes = @(Get-Content -LiteralPath $noiteLog -Encoding UTF8).Count }
-    # O kit mede o Qwen 4 no runtime da noite (comum.py lê QWEN4_RUNTIME_DIR).
-    $env:QWEN4_RUNTIME_DIR = Split-Path -Parent (Get-RuntimeQwen4Noite)
-    Write-Log "kit: o Qwen 4 roda em $($env:QWEN4_RUNTIME_DIR)"
+    # O kit mede o Qwen 4 no runtime da noite e o gpt-oss no do perfil dele (comum.py lê QWEN4_RUNTIME_DIR
+    # e GPTOSS_RUNTIME_DIR). Só o grupo gptoss dispensa o runtime do Qwen 4.
+    $soGptOss = (@($Grupos -split ',' | Where-Object { $_ -and $_ -ne 'gptoss' }).Count -eq 0)
+    if (-not $soGptOss) {
+        $env:QWEN4_RUNTIME_DIR = Split-Path -Parent (Get-RuntimeQwen4Noite)
+        Write-Log "kit: o Qwen 4 roda em $($env:QWEN4_RUNTIME_DIR)"
+    }
+    if ($Grupos -match 'gptoss') {
+        $env:GPTOSS_RUNTIME_DIR = Split-Path -Parent (Get-RuntimeGptOss)
+        Write-Log "kit: o gpt-oss roda em $($env:GPTOSS_RUNTIME_DIR)"
+    }
     try {
         $p = Start-Filho 'python.exe' $argumentos $Kit (Join-Path $Pasta "kit-$($Grupos -replace ',', '-').out") 'Idle'
         $estado = Wait-Passo $p @((Join-Path $Kit 'resultados')) $Minutos 'parar.py'
     }
-    finally { Remove-Item Env:\QWEN4_RUNTIME_DIR -ErrorAction SilentlyContinue }
+    finally {
+        Remove-Item Env:\QWEN4_RUNTIME_DIR -ErrorAction SilentlyContinue
+        Remove-Item Env:\GPTOSS_RUNTIME_DIR -ErrorAction SilentlyContinue
+    }
     $resumo = Join-Path $Kit 'resultados\RESUMO.md'
     $nota = "kit rc=$($p.ExitCode); veja $resumo e $noiteLog"
     if (Test-Path -LiteralPath $noiteLog) {
@@ -1303,8 +1368,8 @@ function Get-ModeloManifest([object]$Doc, [string]$Id) {
     return @($Doc.models | Where-Object { $_.id -eq $Id })[0]
 }
 
-function Step-Contratos([string[]]$Ids, [string]$Tier, [bool]$CheckLong, [string]$ManifestoUsado, [string]$Rotulo, [int]$MinutosCada) {
-    $script = Join-Path $ScriptsServidor 'Test-V2ProfileContracts.ps1'
+function Step-Contratos([string[]]$Ids, [string]$Tier, [bool]$CheckLong, [string]$ManifestoUsado, [string]$Rotulo, [int]$MinutosCada, [string]$Scripts = $ScriptsServidor) {
+    $script = Join-Path $Scripts 'Test-V2ProfileContracts.ps1'
     $notas = @()
     $estadoFinal = 'ok'
     foreach ($id in $Ids) {
@@ -1381,6 +1446,131 @@ function Step-B12973 {
     return @{ Estado = $estadoFinal; Nota = ($notas -join ' | ') }
 }
 
+# ---- Noite 3: a validação do elenco definitivo (08/12) ---------------------------------------
+# A cópia do manifesto do elenco na pasta da noite, com os projetores de visão ($ProjetoresElenco), para os
+# contratos com imagem. Sem BOM. O manifesto do branch não muda.
+function Get-ManifestoElenco {
+    $dir = Join-Path $Pasta 'manifest-elenco'
+    $arquivo = Join-Path $dir 'models.yaml'
+    if (Test-Path -LiteralPath $arquivo) { return $arquivo }
+    if (-not (Test-Path -LiteralPath $ManifestElenco)) { throw "não existe o manifesto do elenco: $ManifestElenco" }
+    $doc = Get-Content -Raw -Encoding UTF8 -LiteralPath $ManifestElenco | ConvertFrom-Json
+    foreach ($p in $ProjetoresElenco) {
+        if (-not (Test-Path -LiteralPath $p.Arquivo)) { throw "não existe o projetor $($p.Arquivo)" }
+        $prov = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path (Split-Path -Parent $p.Arquivo) 'PROVENANCE-mmproj.json') | ConvertFrom-Json
+        $bytes = (Get-Item -LiteralPath $p.Arquivo).Length
+        if ($bytes -ne [int64]$prov.size) { throw "o projetor $($p.Arquivo) tem $bytes bytes, e o PROVENANCE-mmproj.json diz $($prov.size)" }
+        foreach ($id in $p.Ids) {
+            $m = Get-ModeloManifest $doc $id
+            if ($null -eq $m) { throw "o modelo $id não está no manifesto do elenco" }
+            $mmproj = [pscustomobject][ordered]@{
+                artifact = [pscustomobject][ordered]@{ path = $p.Arquivo; bytes = $bytes; sha256 = ([string]$prov.sha256).ToUpperInvariant() }
+                source   = [pscustomobject][ordered]@{ repository = [string]$prov.repo; revision = [string]$prov.commit; filename = [string]$prov.file; license = [string]$m.source.license }
+                offload  = [bool]$p.Offload
+            }
+            $m | Add-Member -NotePropertyName 'mmproj' -NotePropertyValue $mmproj -Force
+        }
+    }
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $schema = Join-Path $ServidorElenco 'config\models.schema.json'
+    if (Test-Path -LiteralPath $schema) { Copy-Item -LiteralPath $schema -Destination (Join-Path $dir 'models.schema.json') -Force }
+    [IO.File]::WriteAllText($arquivo, ($doc | ConvertTo-Json -Depth 40), [Text.UTF8Encoding]::new($false))
+    Write-Log "  manifesto do elenco com os projetores: $arquivo"
+    return $arquivo
+}
+
+function Step-ContratosImagem {
+    $arq = Get-ManifestoElenco
+    return Step-Contratos @($Gemma, $Q3, $Q1) '32k' $false $arq 'imagem' 15 $ScriptsElenco
+}
+
+# Um PowerShell filho que pede ao script de contratos do servidor (-DryRun, sem iniciar nada) os argumentos
+# do llama-server de cada perfil num degrau, o mesmo construtor do roteador, e grava id, degrau, executável,
+# argumentos e ambiente do runtime. Os valores vão por arquivo (PS 5.1 tira as aspas de JSON em argumentos).
+$ComandosTexto = @'
+param([string]$Script, [string]$Manifesto, [string]$Pedidos, [int]$Porta, [string]$Saida)
+$ErrorActionPreference = 'Stop'
+$doc = Get-Content -Raw -Encoding UTF8 -LiteralPath $Manifesto | ConvertFrom-Json
+$out = @()
+foreach ($pedido in ($Pedidos -split ',')) {
+    $partes = $pedido -split '@'
+    $id = $partes[0]
+    $tier = $partes[1]
+    $r = @(& $Script -ManifestPath $Manifesto -ModelId $id -ContextTier $tier -Port $Porta -DryRun -Quiet |
+        Where-Object { $null -ne $_ -and $_.PSObject.Properties['llama_server_arguments'] })
+    if ($r.Count -eq 0) { throw "sem argumentos para $id@$tier" }
+    $m = @($doc.models | Where-Object { $_.id -eq $id })[0]
+    $rt = @($doc.runtimes | Where-Object { $_.id -eq $m.runtime })[0]
+    $ambiente = [ordered]@{}
+    foreach ($e in $rt.environment.PSObject.Properties) { $ambiente[$e.Name] = [string]$e.Value }
+    $out += [pscustomobject][ordered]@{ id = $id; tier = $tier; runtime = [string]$rt.id; exe = [string]$rt.artifact.path
+        args = [string]$r[-1].llama_server_arguments; env = $ambiente }
+}
+[IO.File]::WriteAllText($Saida, (ConvertTo-Json -InputObject @($out) -Depth 6), [Text.UTF8Encoding]::new($false))
+'@
+
+function New-ComandosElenco([string[]]$Pedidos, [string]$Rotulo) {
+    $ps = Join-Path $Pasta 'comandos-elenco.ps1'
+    Write-Texto $ps $ComandosTexto
+    $saida = Join-Path $Pasta "comandos-$Rotulo.json"
+    $script = Join-Path $ScriptsElenco 'Test-V2ProfileContracts.ps1'
+    $argumentos = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ps, '-Script', $script, '-Manifesto', $ManifestElenco,
+        '-Pedidos', ($Pedidos -join ','), '-Porta', [string]$PortaSonda, '-Saida', $saida)
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentos -WorkingDirectory $Pasta -PassThru -Wait -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $Pasta "comandos-$Rotulo.out") -RedirectStandardError (Join-Path $Pasta "comandos-$Rotulo.out.err")
+    if ($p.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $saida)) { throw "os comandos do elenco não saíram (rc=$($p.ExitCode); veja comandos-$Rotulo.out.err)" }
+    return $saida
+}
+
+# O resumo de uma sonda do elenco (sonda-<rótulo>.json), um perfil por parte.
+function Resumo-SondaElenco([string]$Json) {
+    if (-not (Test-Path -LiteralPath $Json)) { return "sem $(Split-Path -Leaf $Json)" }
+    $j = Get-Content -Raw -Encoding UTF8 -LiteralPath $Json | ConvertFrom-Json
+    $partes = @()
+    foreach ($prop in @($j.perfis.PSObject.Properties)) {
+        $r = $prop.Value
+        $erro = Prop $r 'erro'
+        if ($erro) { $partes += "$($prop.Name): ERRO $erro"; continue }
+        $detalhe = ''
+        switch ([string]$j.modo) {
+            'json' {
+                $v = $r.variantes
+                $detalhe = "json_schema $($v.json_schema.passou), json_object $($v.json_object.passou), sem raciocínio $($v.json_schema_sem_raciocinio.passou)"
+            }
+            'esforco' {
+                $detalhe = (@($r.niveis.PSObject.Properties | ForEach-Object {
+                            "$($_.Name) $($_.Value.raciocinio_chars) car., $($_.Value.tokens_gerados) tok, acertou $($_.Value.acertou_hora -and $_.Value.acertou_km)" }) -join '; ')
+            }
+            'ferramentas' { $detalhe = "$(Prop $r 'veredito') $(Prop $r 'acertos')/$(Prop $r 'de'); falharam: $(@(Prop $r 'falharam') -join ',')" }
+            'janela' {
+                $detalhe = "serviu $(Prop $r 'servida') de $(Prop $r 'declarada'), cortada $(Prop $r 'cortada')"
+                if (Prop $r 'transbordou') { $detalhe += "; $(Prop $r 'transbordou')" }
+            }
+        }
+        $ok = 'NÃO PASSOU'
+        if (Prop $r 'passou') { $ok = 'passou' }
+        $partes += "$($prop.Name): $ok ($detalhe)"
+    }
+    if ($partes.Count -eq 0) { return 'nenhum perfil rodou' }
+    return ($partes -join ' | ')
+}
+
+# Uma sonda do elenco (scripts\sondas-elenco.py, copiada para a pasta da noite): sobe cada perfil direto, com
+# os argumentos que o construtor do servidor gera para o degrau, e grava sonda-<rótulo>.json.
+function Step-SondaElenco([string]$Modo, [string[]]$Pedidos, [string]$Rotulo, [int]$Minutos) {
+    $py = Join-Path $Pasta 'sondas-elenco.py'
+    if (-not (Test-Path -LiteralPath $py)) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'sondas-elenco.py') -Destination $py -Force }
+    $comandos = New-ComandosElenco $Pedidos $Rotulo
+    $json = Join-Path $Pasta "sonda-$Rotulo.json"
+    $argumentos = @('-B', $py, $Kit, $comandos, $Modo, $json, (Join-Path $ScriptsElenco 'eval'), $ManifestElenco)
+    $p = Start-Filho 'python.exe' $argumentos $Kit (Join-Path $Pasta "sonda-$Rotulo.out") 'BelowNormal'
+    $estado = Wait-Passo $p @($Pasta) $Minutos
+    $nota = Resumo-SondaElenco $json
+    Write-Log "  ${Rotulo}: $nota"
+    if ($estado -eq 'ok' -and $p.ExitCode -ne 0) { $estado = 'falhou' }
+    return @{ Estado = $estado; Nota = $nota }
+}
+
 # ---- O catálogo ------------------------------------------------------------------------------
 # modo do vigia: matar = o transbordo derruba o llama e aborta; registrar = o kit trata.
 $Catalogo = @(
@@ -1406,10 +1596,6 @@ $Catalogo = @(
         Desc = 'Contratos do Qwen 4 (IQ3_XXS e IQ1_M, 32k, com a saída longa): só então as capacidades viram true'
         Cmd = 'Test-V2ProfileContracts.ps1 -ModelId <id> -ContextTier 32k -CheckLongOutput'
         Run = { Step-Contratos @($Q3, $Q1) '32k' $true (Get-ManifestoQwen4) 'qwen4' 25 } },
-    @{ Id = 'ao-vivo-qwen4'; Noite = 1; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true; Runtime = 'qwen4'
-        Desc = 'App com o Qwen 4 IQ3_XXS: chat, chat-longo, os 3 motores, memória, permissões, projeto (esforço, degraus 512k/1M, anel)'
-        Cmd = "desktop-ao-vivo.exe ...  IA_SH_LIVE_AGENT_MODEL=$Q3 IA_SH_LIVE_CHAT_MODEL=$Q3 IA_SH_LIVE_STEPS=<todos menos chat-recusa>"
-        Run = { Step-AoVivo 'ao-vivo-qwen4' $Q3 $Q3 'chat,chat-cancelar,chat-longo,agente-escrever,agente-negar,agente-planejar,agente-aceitar-edicoes,memoria-liberar,memoria-negar,agente-cancelar,agente-projeto' 100 1200 $false } },
     @{ Id = 'kit-longo-a'; Noite = 1; Min = 135; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; ComAte = $true; Runtime = 'qwen4-noite'
         Desc = 'Contexto longo, primeira parte: q1 a 256k e 512k (q4_0) e q3 a 512k (q4_0), ~130 min. Retoma na noite 2'
         Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos longo --ate <HH:mm>'; Run = { Step-Kit 'longo' 135 130 } },
@@ -1425,7 +1611,41 @@ $Catalogo = @(
     @{ Id = 'b12973'; Noite = 2; Min = 70; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'b12973'
         Desc = 'Gemma 12B QAT e gpt-oss no b12973: contratos e qualificação a 32k, para comparar com a G1 (runtime único)'
         Cmd = 'Test-V2ProfileContracts.ps1 e Invoke-V2ProfileQualification.ps1 com -RuntimeRoot b12973 (manifest derivado em manifest-b12973)'
-        Run = { Step-B12973 } }
+        Run = { Step-B12973 } },
+    # ---- Noite 3 (08/12): a validação do elenco definitivo. Primeiro os passos fora do edge, que sobem os
+    # perfis do branch do elenco direto e rodam com ou sem o deploy. Por último os do app (Deploy), que pedem o
+    # deploy do elenco instalado: depois deles o edge segura o modelo por 15 min, e um passo direto esperaria.
+    @{ Id = 'kit-gptoss'; Noite = 3; Min = 100; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'gptoss'
+        Desc = 'gpt-oss 20B (08/12): velocidade a 32k com o desktop em repouso; a 128k (teto de treino), 4 e 8 camadas de experts na CPU e a retenção com ~115 mil tokens; a 256k experimental, a retenção com ~230 mil tokens com o YaRN do arquivo (fator 32) e o dobrado (fator 64). Não depende do deploy'
+        Cmd = 'cd C:\IA\tmp\qwen4-contexto; python -B qwen4.py --grupos gptoss'; Run = { Step-Kit 'gptoss' 100 0 } },
+    @{ Id = 'contratos-imagem'; Noite = 3; Min = 45; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
+        Desc = 'Contratos com imagem (S15, A27) a 32k: Gemma 12B QAT (projetor na CPU) e os dois Qwen 4 (projetor na GPU), com os perfis do elenco e o mmproj numa cópia do manifesto na pasta da noite. O contract_pass libera a capacidade vision'
+        Cmd = 'Test-V2ProfileContracts.ps1 (worktree do elenco) -ManifestPath manifest-elenco\models.yaml -ModelId <id> -ContextTier 32k'
+        Run = { Step-ContratosImagem } },
+    @{ Id = 'sonda-json'; Noite = 3; Min = 25; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
+        Desc = 'Saída estruturada (structured_output) a 32k no Gemma, nos dois Qwen 4 e no gpt-oss: response_format json_schema (strict) e json_object, e o json_schema sem raciocínio. A suíte json da qualificação pede o JSON no texto e não serve de prova'
+        Cmd = 'python -B sondas-elenco.py <kit> comandos-json.json json sonda-json.json'
+        Run = { Step-SondaElenco 'json' @("${Gemma}@32k", "${Q3}@32k", "${Q1}@32k", "${GptOss}@32k") 'json' 25 } },
+    @{ Id = 'sonda-esforco'; Noite = 3; Min = 25; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
+        Desc = 'Os níveis de esforço do Qwen 4 IQ3_XXS a 32k (padrão, low, high, xhigh e sem raciocínio) num problema de duas contas: quanto raciocina, se acerta e se bate no orçamento de 6.144 tokens'
+        Cmd = 'python -B sondas-elenco.py <kit> comandos-esforco.json esforco sonda-esforco.json'
+        Run = { Step-SondaElenco 'esforco' @("${Q3}@32k") 'esforco' 25 } },
+    @{ Id = 'sonda-ferramentas'; Noite = 3; Min = 40; Gpu = $true; Modo = 'matar'; Edge = $false; Livre = $true; Runtime = 'qwen4-noite'
+        Desc = 'Ferramentas (function_calling) direto no llama-server, a 32k: o edge_contract.py do servidor (chamada forçada, argumentos aninhados, chamadas em sequência, stream, cancelamento, raciocínio) no Gemma (o controle), nos dois Qwen 4 e no gpt-oss'
+        Cmd = 'python -B sondas-elenco.py <kit> comandos-ferramentas.json ferramentas sonda-ferramentas.json <eval> <manifesto>'
+        Run = { Step-SondaElenco 'ferramentas' @("${Gemma}@32k", "${Q3}@32k", "${Q1}@32k", "${GptOss}@32k") 'ferramentas' 40 } },
+    @{ Id = 'janela-gemma-1m'; Noite = 3; Min = 15; Gpu = $true; Modo = 'registrar'; Edge = $false; Livre = $true; Runtime = 'gemma'
+        Desc = 'O 1M experimental do Gemma (YaRN 4 sobre a janela de treino de 262.144, no b10225) serve 1M ou é cortado em 256k (llama.cpp #17459)? Sobe o degrau, lê /props e /slots e desce na hora; a sonda desce o servidor se a compartilhada passar de 1 GiB'
+        Cmd = 'python -B sondas-elenco.py <kit> comandos-janela.json janela sonda-janela.json'
+        Run = { Step-SondaElenco 'janela' @("${Gemma}@1024k") 'janela' 15 } },
+    @{ Id = 'ao-vivo-qwen4'; Noite = 3; Min = 100; Gpu = $true; Modo = 'matar'; Edge = $true; Deploy = $true; Runtime = 'qwen4'
+        Desc = 'App com o Qwen 4 IQ3_XXS: chat, chat-longo, os 3 motores, memória, permissões, projeto (esforço, degraus 512k/1M, anel). Pede o deploy do elenco'
+        Cmd = "desktop-ao-vivo.exe ...  IA_SH_LIVE_AGENT_MODEL=$Q3 IA_SH_LIVE_CHAT_MODEL=$Q3 IA_SH_LIVE_STEPS=<todos menos chat-recusa>"
+        Run = { Step-AoVivo 'ao-vivo-qwen4' $Q3 $Q3 'chat,chat-cancelar,chat-longo,agente-escrever,agente-negar,agente-planejar,agente-aceitar-edicoes,memoria-liberar,memoria-negar,agente-cancelar,agente-projeto' 100 1200 $false } },
+    @{ Id = 'ao-vivo-gptoss'; Noite = 3; Min = 60; Gpu = $true; Modo = 'matar'; Edge = $true; Deploy = $true; Runtime = 'gptoss'
+        Desc = 'App com o gpt-oss 20B: chat e os 3 motores (sem o chat-longo, porque o teto dele é 32k, e sem a recusa). Com o function_calling ainda false, o edge recusa as ferramentas: isso é o dado. Pede o deploy do elenco'
+        Cmd = "desktop-ao-vivo.exe ...  IA_SH_LIVE_AGENT_MODEL=$GptOss IA_SH_LIVE_CHAT_MODEL=$GptOss"
+        Run = { Step-AoVivo 'ao-vivo-gptoss' $GptOss $GptOss 'chat,chat-cancelar,agente-escrever,agente-negar,agente-planejar,agente-aceitar-edicoes,memoria-liberar,memoria-negar,agente-cancelar,agente-projeto' 60 1200 $false } }
 )
 
 function Select-Passos {
@@ -1478,7 +1698,15 @@ if (-not $Iniciar) {
     Write-Host 'Pular um passo: -Pular <id>. Só alguns: -Somente <id>,<id>. Horário-limite: -Ate 07:30.'
     $erro = Confirm-Servidor $false
     if ($erro) { Write-Host "AVISO: $erro" -ForegroundColor Red }
-    else { Write-Host "Servidor instalado conferido pelo release: $VersaoEsperada, commit $($CommitEsperado.Substring(0, 7))." -ForegroundColor Green }
+    else {
+        $rel = Get-Release
+        $qual = ''
+        if (Test-DeployElenco) { $qual = ' (o deploy do elenco)' }
+        Write-Host "Servidor instalado conferido pelo release: $($rel.version), commit $(([string]$rel.commit).Substring(0, 7))$qual." -ForegroundColor Green
+    }
+    if (@($selecionados | Where-Object { $_.ContainsKey('Deploy') -and $_.Deploy }).Count -gt 0 -and -not (Test-DeployElenco)) {
+        Write-Host 'AVISO: o deploy do elenco não está instalado; os passos do app ficam de fora (C:\IA\Deploy-Canary-20261208.ps1 -Apply, elevado).' -ForegroundColor Yellow
+    }
     foreach ($necessario in @($Kit, $ScriptsServidor, $Manifest, $RuntimeB12973, (Join-Path $Repo 'target\noite\debug\deps'))) {
         if (-not (Test-Path -LiteralPath $necessario)) { Write-Host "AVISO: não existe $necessario" -ForegroundColor Yellow }
     }
@@ -1498,6 +1726,13 @@ try {
         if ($s.ContainsKey('Runtime') -and $script:RuntimeSemGpu.ContainsKey($s.Runtime)) {
             Write-Log "fica de fora: $($s.Id) (runtime '$($s.Runtime)' sem GPU)"
             [void]$Resultados.Add([pscustomobject]@{ Id = $s.Id; Estado = 'pulado (runtime sem GPU)'; Min = 0; Nota = $script:RuntimeSemGpu[$s.Runtime] })
+            continue
+        }
+        # Os passos do app na noite 3 testam o elenco pelo edge: sem o deploy dele, ficam de fora.
+        if ($s.ContainsKey('Deploy') -and $s.Deploy -and -not (Test-DeployElenco)) {
+            Write-Log "fica de fora: $($s.Id) (o deploy do elenco não está instalado)"
+            [void]$Resultados.Add([pscustomobject]@{ Id = $s.Id; Estado = 'pulado (sem o deploy do elenco)'; Min = 0
+                    Nota = 'rode C:\IA\Deploy-Canary-20261208.ps1 -Apply num PowerShell elevado e depois este passo com -Somente' })
             continue
         }
         # ContainsKey: no modo estrito, ler uma chave que falta na hashtable é erro (ComAte só existe nos passos do kit longo).

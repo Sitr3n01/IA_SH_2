@@ -5,6 +5,7 @@ Os passos da seção 3.3 do [`PLANO-MIGRACAO-LANCAMENTO.md`](PLANO-MIGRACAO-LANC
 A noite cabe em duas:
 - **Noite 1 (~7,7 h):** o que destrava o lançamento (o app contra o servidor novo, a recusa "Não cabe agora", a pasta por projeto, as permissões Planejar e Aceitar edições), a visão (se os `mmproj` foram baixados) e a primeira volta do Qwen 4 (carga, contratos, agente, contexto até 512k).
 - **Noite 2 (~7,6 h):** o contexto longo que sobra (512k em q8_0 e o 1M experimental), a divisão dos experts, a qualidade e o runtime único (Gemma 12B e gpt-oss no b12973).
+- **Noite 3 (08/12, ~6,9 h pelo script, ~3 h realistas):** a validação do elenco definitivo. Veja a seção 6.
 
 **Estado em 07/12** (relatório em [`RESULTADOS-FASE-3.md`](RESULTADOS-FASE-3.md), seção "Noite 1 da fase 3"):
 - **O que rodou:** a noite 1 rodou só o `ao-vivo-gemma`, que passou (25 passou, 0 falhou, 3 inconclusivos, em 15 min).
@@ -35,7 +36,7 @@ Nesta ordem.
 4. **Teste rápido da aceleração de hardware** (item 6 da 3.3, ~10 min, é manual): desligue a aceleração de hardware de Firefox, Discord e Steam e meça a VRAM do desktop em repouso (o painel do servidor mostra). Se o ganho se confirmar, vira o "modo convivência recomendado" (proposta de modelos maiores, alavanca B). Faça **antes** de rodar o script: a verificação inicial exige VRAM em repouso abaixo de 4.700 MiB (`-VramOciosa`).
 5. **PC pronto:** sem reinicialização pendente, na tomada, e Node 22 e Python no PATH. O OpenCode e a pasta `.tools` (adaptadores) precisam existir, como no teste de 03/12.
 6. **O "start" do dono, escrito.** O script não sobe nada sem `-Iniciar`.
-7. **Visão (opcional, 05/12):** o passo `visao` precisa dos projetores `mmproj` do Qwen 4 (858 MiB) e do Gemma 4 12B QAT (167 MiB), do Hugging Face. **Baixar pede o OK do dono.** Com o OK, `.\scriptsaixar-visao.ps1 -Baixar` (sem `-Baixar`, só mostra nome, origem, tamanho e SHA-256). Sem eles, o passo é pulado e a noite segue. **Baixados em 05/12 com o OK do dono,** com o SHA-256 conferido (`PROVENANCE-mmproj.json` ao lado de cada um).
+7. **Visão (opcional, 05/12):** o passo `visao` precisa dos projetores `mmproj` do Qwen 4 (858 MiB) e do Gemma 4 12B QAT (167 MiB), do Hugging Face. **Baixar pede o OK do dono.** Com o OK, `.\scripts\baixar-visao.ps1 -Baixar` (sem `-Baixar`, só mostra nome, origem, tamanho e SHA-256). Sem eles, o passo é pulado e a noite segue. **Baixados em 05/12 com o OK do dono,** com o SHA-256 conferido (`PROVENANCE-mmproj.json` ao lado de cada um).
 
 ## 2. A ordem da noite
 
@@ -65,6 +66,7 @@ Outras chaves: `-Noite 2`, `-Noite 0` (as duas), `-Pular s13,kit-fumaca`, `-Some
 | 9 | `kit-longo-b` (noite 2) | 285 | degraus finais | q1 a 512k em q8_0 e o **1M experimental** (q1 e q3). O 1M só roda se o 512k q4_0 do mesmo arquivo coube. |
 | 10 | `kit-divisao` (noite 2) | 36 | convivência | A 128k: quantas camadas de experts voltam para a GPU sem transbordar, e quanto isso acelera. |
 | 11 | `kit-qualidade` (noite 2) | 60 | agente padrão | Suítes chat, tools, literal_tools e json a 32k, para comparar com o Gemma 12B QAT (4/4, 7/7, 4/4, 1/1). |
+| 13 | `kit-gptoss` (noite 2; 08/12) | 100 | gpt-oss a 128k e 256k | O gpt-oss no runtime do perfil dele (b10549), fora do edge e sem depender do deploy. As etapas:<br>• a velocidade a 32k com o desktop em repouso;<br>• a 128k (o teto de treino), 4 e 8 das 24 camadas de experts na CPU, e a retenção com ~115 mil tokens;<br>• a 256k experimental, a retenção com ~230 mil tokens, de dois jeitos: com o YaRN do arquivo (fator 32, `-yarn32`) e com o dobrado (`--rope-scale 64 --yarn-orig-ctx 4096`, `-yarn64`). Os dois trocam a janela de treino na carga (`--override-kv gpt-oss.context_length=int:262144`), porque o llama-server corta a janela no valor do GGUF (131.072).<br>Decisão do dono (08/12): testar também o 256k. Rode com `-Noite 2 -Somente kit-gptoss`. |
 | 12 | `b12973` (noite 2) | 70 | runtime único | Contratos e qualificação do Gemma 12B QAT e do gpt-oss no b12973 (manifest derivado só na pasta da noite). Compare com a G1: Gemma público a 32k decodificava 53,5 t/s, gpt-oss 31 t/s. |
 
 Duração: noite 1 = 401 min (6,7 h; o `ao-vivo-gemma` levou 15 min em 07/12, e a estimativa caiu de 100 para 35); noite 2 = 456 min (7,6 h). Mais ~16 min de espera quando o edge ainda segura um modelo (o TTL dele é 15 min): o script espera o llama sair antes dos passos 3 a 12.
@@ -141,3 +143,50 @@ Depois da noite, registre: o relatório em `docs/RESULTADOS-FASE-3.md` (a tabela
   - o edge não registra o corpo nem o motivo dos 4xx no `cia-edge.jsonl`; um campo `error` curto fecharia o A24.5;
   - expor o andamento da leitura (S13), conforme o resultado de `s13.json`;
   - o `ao-vivo-qwen4` mede o Qwen 4 com as capacidades ainda `false`: se o edge recusar ferramentas por isso, a ligação de `function_calling` precisa de um deploy antes do agente com o Qwen 4.
+
+## 6. A noite 3: a validação do elenco definitivo (08/12)
+O elenco definitivo (Gemma 4 12B QAT, Qwen 4 35B-A3B e gpt-oss 20B) está no branch `config/elenco-definitivo-20261208` do servidor (commit local `a1c8fe4`). A noite 3 confere o que falta para ligar as capacidades e fechar os perfis.
+
+**Duas partes:**
+- **Fora do edge:** os passos sobem os perfis do branch direto no `llama-server`, com ou sem o deploy. Os argumentos vêm do `-DryRun` do `Test-V2ProfileContracts.ps1` do worktree do elenco, o mesmo construtor do roteador.
+- **Pelo app:** os passos com `Deploy` no catálogo só rodam com o deploy do elenco instalado. O script sabe pelo runtime do Qwen 4 no manifesto instalado (`amd-rocm-b13042-mix`). Sem o deploy, eles ficam `pulado (sem o deploy do elenco)`.
+
+| # | Passo | Min (script) | Realista | O que mede |
+|---|---|---:|---:|---|
+| 1 | `kit-gptoss` | 100 | 40–50 | gpt-oss a 32k, 128k (4 e 8 camadas de experts na CPU, retenção a ~115 mil) e 256k experimental (retenção a ~230 mil, YaRN 32 e 64). Seção 2, passo 13. |
+| 2 | `contratos-imagem` | 45 | 20–30 | Os contratos a 32k com a checagem de imagem: o Gemma (projetor na CPU) e os dois Qwen 4 (projetor na GPU). Usa uma cópia do manifesto do elenco com o `mmproj` (`manifest-elenco\models.yaml`). O `contract_pass` libera a `vision`. |
+| 3 | `sonda-json` | 25 | ~10 | A saída estruturada a 32k nos quatro perfis: `response_format` `json_schema` (strict) e `json_object`, mais o `json_schema` sem raciocínio. Os dois primeiros passando liberam o `structured_output`. |
+| 4 | `sonda-esforco` | 25 | 10–15 | O Qwen 4 IQ3_XXS a 32k em cinco níveis (padrão, low, high, xhigh e sem raciocínio), num problema de trens (resposta: 10h50, a 120 km de A). Mede o raciocínio, os tokens, o acerto e se bate no orçamento de 6.144. |
+| 5 | `sonda-ferramentas` | 40 | ~15 | O `edge_contract.py` do servidor direto no `llama-server`, a 32k: chamada forçada, argumentos aninhados, chamadas em sequência, stream, cancelamento e raciocínio. Roda no Gemma (o controle, que já tem ferramentas), nos dois Qwen 4 e no gpt-oss. É a base para ligar o `function_calling`. |
+| 6 | `janela-gemma-1m` | 15 | 5–10 | O 1M experimental do Gemma serve 1M ou é cortado em 256k? O llama-server corta a janela no contexto de treino do GGUF (llama.cpp #17459), e o b10225 é de antes da correção. A sonda sobe o degrau, lê o `/props` e o `/slots` e desce na hora. Vigia `registrar`: a própria sonda desce o servidor se a compartilhada passar de 1 GiB. |
+| 7 | `ao-vivo-qwen4` (Deploy) | 100 | 35–45 | O app com o Qwen 4 IQ3_XXS: chat, chat-longo e os três motores. |
+| 8 | `ao-vivo-gptoss` (Deploy) | 60 | 20–30 | O app com o gpt-oss: chat e os três motores, sem o chat-longo (o teto é 32k). |
+
+- **Ferramentas:** com o `function_calling` ainda `false`, o edge recusa as ferramentas do Qwen 4 e do gpt-oss nos passos 7 e 8, e isso é o dado. O passo 5 diz se os modelos fazem as chamadas certas direto no llama-server.
+- **Ordem:** os passos do app vêm por último, porque o edge segura o modelo por 15 min depois deles, e um passo direto em seguida esperaria.
+- **Resultados:** as sondas gravam `sonda-<rótulo>.json` na pasta da noite, com um log do llama-server por perfil e o relatório do `edge_contract.py` de cada perfil.
+
+**Antes da noite 3:**
+1. **O deploy, se for para rodar também os passos do app** (ação do dono):
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\IA\Deploy-Canary-20261208.ps1           # prévia
+   powershell -NoProfile -ExecutionPolicy Bypass -File C:\IA\Deploy-Canary-20261208.ps1 -Apply    # num PowerShell elevado
+   ```
+   - **Os binários:** compilados e testados em 08/12 (Go 1.26.11) e prontos no staging. Os de 04/12 ficaram em `C:\IA\tmp\staging-fc23428`.
+   - **A prévia:** passou em 08/12.
+   - **O que não entra:** o S16 (sem commit na `main` do servidor).
+2. **Feche os programas pesados:** navegador, Steam, Discord, Wallpaper Engine, LightCraft, o IA_SH_2 e a bandeja antiga. O servidor fica ligado.
+3. **Rode:**
+   ```powershell
+   .\scripts
+oite-fase3.ps1 -Noite 3 -Iniciar -SemExigirCommit -Ate 08:30
+   ```
+   - **O `-SemExigirCommit`:** o app tem mudanças sem commit.
+   - **O binário do teste ao vivo:** o de `target
+oite`, compilado em 08/12 com elas.
+   - **Sem o deploy:** os passos 7 e 8 saem com o motivo. Depois do deploy, rode só eles com `-Somente ao-vivo-qwen4,ao-vivo-gptoss`.
+
+**Testado sem GPU (08/12):**
+- **As sondas:** `scripts/sondas-elenco.py` passou nos quatro modos contra o servidor falso do kit, inclusive com um perfil que não sobe.
+- **O script da noite:** a sintaxe e as funções novas no modo estrito. São elas: o catálogo da noite 3 em ordem, a detecção do deploy, o release aceito e o recusado, o manifesto com os projetores (sem BOM, o `--mmproj` e o `--no-mmproj-offload` no `-DryRun`) e os comandos de cada perfil pelo `-DryRun` (a mix, o q8_0, as camadas na CPU, a porta da sonda, sem a chave do roteador).
+- **O que não rodou:** a prévia do script, que o classificador de segurança do Claude Code bloqueou.
