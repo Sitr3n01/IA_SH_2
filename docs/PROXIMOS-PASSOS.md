@@ -407,6 +407,9 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Agente com o Gemma 12B:** OpenCode 4/5, Claude 5/5 e Codex 4/5, depois de duas correções no app (a chave do Claude como Bearer e a busca na web do Codex desligada). Os inconclusivos são do modelo.
   - **O Qwen 3.8 agent 128k não coube** no modo de convivência: 2,1 GiB na memória compartilhada. O vigia parou o teste. Repetir na Fase B, num degrau menor.
   - **Falta:** a Fase B, depois do deploy do `feat/context-tiers-edge`.
+  - **Noite de 08/12 (noite 1 da fase 3, segunda rodada):**
+    - o `ao-vivo-gemma` passou: 22 passaram, 0 falharam e 6 inconclusivos, todos do modelo;
+    - o Qwen 4 no agente (`ao-vivo-qwen4`) espera o deploy do elenco definitivo (A16), porque o b12973 do manifesto instalado não enxerga a GPU.
 - **Preparo (30/11):** feito antes da primeira rodada; o detalhe segue abaixo.
 - **Preparo (30/11):**
   - o roteiro está em [`ROTEIRO-TESTES-LLM.md`](ROTEIRO-TESTES-LLM.md): o que falta antes, o checklist da noite, a ordem das rodadas e quando parar;
@@ -431,6 +434,17 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 ## A16. Papéis dos modelos (chat, agente, ambos)
 - **Estado:** contínuo.
 - **Onde:** `apps/desktop/modelos.toml`. Uma cópia em `%APPDATA%\IA_SH_2\modelos.toml` substitui a embutida. Vale a primeira regra que casar com o nome do modelo, e um modelo sem regra só aparece no chat.
+- **Elenco definitivo (decisão do dono, 08/12):**
+  - **Gemma 4 12B QAT:** o modelo padrão do chat e do agente.
+  - **Qwen 4 35B-A3B:** o de contexto longo, em dois arquivos:
+    - UD-IQ3_XXS, o de qualidade;
+    - UD-IQ1_M, o rápido, com o 1M experimental.
+  - **gpt-oss 20B.**
+
+  - **Validação preparada (08/12):** a noite 3 (`scripts/noite-fase3.ps1 -Noite 3`, guia no `NOITE-FASE3.md`, seção 6) e o deploy do elenco (`C:\IA\Deploy-Canary-20261208.ps1`, que o dono aplica elevado).
+  - **gpt-oss a 256k (decisão do dono, 08/12):** testar, além do 128k, um 256k experimental. É o passo `kit-gptoss` da noite: a retenção a ~230 mil tokens, com o YaRN do arquivo e com o dobrado.
+
+  Os três ficam em "ambos". As regras não mudaram, só as notas. Os perfis medidos estão no branch `config/elenco-definitivo-20261208` do servidor (commit local, sem push). Os números estão em [`RESULTADOS-FASE-3.md`](RESULTADOS-FASE-3.md), seção "Elenco definitivo".
 - **Para o dono decidir (03/12):**
   - **Agente padrão:** os Qwen 3.8 de 27B só rodam no modo dedicado. O Gemma 4 12B QAT cabe na convivência e passou nos testes de agente.
   - **Candidatos:** o Coding-Monkey perde a instrução a partir de 48k, e o gpt-oss decodifica a 31 t/s. Os números estão no `RESULTADOS-G1-20261203.md` da G1.
@@ -548,7 +562,10 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
      - Contra o falso, o pedido de título do Claude não explica os 400 (o conversor do edge aceita o `output_config.format`).
      - Para fechar: o edge registrar o motivo do 4xx no `cia-edge.jsonl`, ou passar os pedidos do Claude gravados no `mock-llm` pelo conversor Anthropic num teste do servidor.
      - Desde 07/12 o Claude também não pede mais título (item 6), então vale olhar de novo na próxima rodada real.
-  4. **Peso do prompt de sistema do Claude:** na noite de 07/12, o contexto inicial do `agente-escrever` foi de 3.146 tokens e o final de 13.220. O inicial é a chamada auxiliar; o prompt com as ferramentas pesa perto de 13 mil.
+     - **Na noite de 08/12, de novo:** seis `400 /v1/messages` de 0 a 1 ms, em duas rajadas de três, só nos passos do Claude. Nenhum 404. Segue aberto.
+  4. ~~**Peso do prompt de sistema do Claude**~~ (fechado em 08/12):
+     - **Em 07/12:** o contexto inicial do `agente-escrever` foi de 3.146 tokens, e o final, de 13.220. O inicial era a chamada auxiliar do título.
+     - **Em 08/12:** sem a chamada do título, o contexto foi de 13.220 tokens desde o primeiro pedido. O prompt com as ferramentas pesa ~13,2 mil.
   6. ~~**404 de `/v1/responses` no Codex**~~ (feito em 07/12):
      - **Causa:** o `codex-acp` pedia o título da sessão a um modelo fixo (`gpt-5.6-luna`), que o edge não tem.
      - **Correção:** o app dá o título pelo `session/set_title` do ACP logo depois do `session/new` (`crates/engines/src/session.rs`, `SessionConfig::title`), e o motor não gera outro. Vale para todo motor que anuncia `sessionCapabilities.title`: o Codex e o Claude, que também deixa de gastar uma chamada ao modelo com o título.
@@ -561,6 +578,13 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **O que cabe ao app:**
   - mostrar em que modo o modelo está (convivência ou dedicado) e, quando o edge recusar por falta de VRAM, o motivo e o que fechar. O painel do servidor já mostra o veredito "cabe / não cabe" do monitor;
   - escolher o agente padrão entre os que cabem na convivência: hoje, o Gemma 4 12B QAT (decisão do dono, A16).
+- **Medido em 08/12 (Qwen 4, a 128k):**
+  - devolver camadas de experts à GPU acelera:
+    - IQ1_M: de 25 t/s (todas na CPU) para 35 (24 na CPU) e 50 (12 na CPU);
+    - IQ3_XXS: de 24 t/s para 28 (30 na CPU) e 34 (20 na CPU);
+  - cada camada devolvida custa ~210 MiB (IQ1_M) ou ~370 MiB (IQ3_XXS) de VRAM;
+  - o elenco definitivo usa 24 camadas na CPU (IQ1_M) e 30 (IQ3_XXS) nos degraus de 32k e 128k, que cabem com o desktop pesado;
+  - o agente padrão continua o Gemma 12B (decisão do dono, 08/12).
 - **Antes:**
   - o teste rápido da aceleração de hardware (item 2 da proposta);
   - a varredura da divisão para a RAM (item 3), que pede o OK do dono para a GPU.
@@ -661,7 +685,9 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
   - **Pedido ao edge:** as partes do formato OpenAI (`image_url` com data URL), com uma legenda por anexo ("Vídeo "praia.mp4": 8 quadros em ordem, de 0:02 a 0:40."). O histórico reenvia as imagens.
     - Um modelo sem visão recebe uma nota no lugar das imagens antigas.
     - Acima de 11 MiB de imagens no pedido (o edge aceita 16 MiB), as mais antigas viram nota.
-    - Cada imagem conta 800 tokens no corte do histórico.
+    - No corte do histórico, o custo de cada imagem depende do modelo (`attachments::ImageCost`, 08/12). Os números foram medidos na noite de 08/12:
+      - Qwen 4, e qualquer modelo sem medida: ~1.800 por foto e ~360 por quadro;
+      - Gemma: ~300 e ~160.
   - **Banco:** `conversas.db` esquema 4, com as tabelas `attachments` e `attachment_frames`, apagadas em cascata com a conversa.
   - **Contrato:** `ModelInfo.vision` e `ConversationMessage.attachments` (miniaturas).
   - **Testes:** 4 em `tests_attachments.rs`, 4 em `attachments.rs`, 2 em `chat.rs`, 3 no `app-core` e 1 no `edge-client`.
@@ -677,9 +703,13 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
     - `/v1/models` publica `vision`;
     - o contrato confere a imagem.
 
-    Depois da noite, faltam:
-    - pôr o `mmproj` nos perfis que passarem no passo `visao`;
-    - rodar de novo os contratos com a imagem;
+    **Na noite de 08/12, o passo `visao` passou nos dois modelos**, com o projetor na GPU e na CPU:
+    - o Gemma vê com o projetor na CPU, que economiza 0,4 GiB e custa 1 a 2 s;
+    - o Qwen 4 deve ficar com o projetor na GPU, porque na CPU a foto grande passa de 20 s.
+
+    O branch do elenco definitivo, `config/elenco-definitivo-20261208`, já está sobre o da visão. Faltam:
+    - pôr o `mmproj` nos perfis do Gemma e do Qwen 4;
+    - rodar de novo os contratos, com a imagem (GPU, com o OK do dono);
     - ligar `vision`;
     - o deploy;
   - um passo `chat-imagem` no teste ao vivo, quando houver um modelo com visão no servidor;
@@ -779,6 +809,13 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 - **Respostas do Agente.** Markdown essencial no stream e no histórico, com cópia integral do texto original. A verificação incluiu o fluxo compartilhado do Chat Personalizado.
 - **Verificação.** 238 testes do desktop passaram, com 2 ignorados. A revisão visual do WebView2 usou demonstração e mock. A bandeja foi conferida na prévia de navegador. [Medições, capturas e cobertura](RESULTADOS-TIPOGRAFIA-20261207.md)
 
+## A30. Fusão no Local_AI
+
+- **Pedido do dono, 08/12:** juntar o IA_SH_2 e o `local-ai-provider` num repositório só, o `local-ai-provider` renomeado para `Local_AI`, com um README unificado.
+- **Estado:** plano pronto, nada executado. [Plano de fusão](PLANO-FUSAO-LOCAL-AI.md)
+- **Resumo:** o servidor vai para `server/` e o app para `app/`, por merge, sem reescrever histórico. O IA_SH_2 é arquivado, e no PC o clone novo fica em `C:\IA\Local_AI`. A fusão vem depois da noite 3 e do deploy do elenco.
+- **Espera:** as decisões D1 a D7 do plano e o OK de cada fase.
+
 ## Decisões que esperam o dono
 1. ~~Commit local da fase 2 e do design v2 (A9).~~ Feito em 28/11.
 2. ~~O atalho do ping de saúde do Claude Desktop~~: fica ligado (dono, 03/12).
@@ -788,3 +825,4 @@ Leia antes o [`AGENTS.md`](../AGENTS.md), que tem as regras, o mapa do código e
 6. A proposta de modelos maiores (A25): o teste rápido, a noite de varredura e o monitor na placa-mãe.
 7. O agente padrão: o Qwen 4 ou o Gemma 4 12B QAT, pelos números da fase 3 do plano de migração.
 8. As 10 decisões da seção 8 de [`PLANO-MIGRACAO-LANCAMENTO.md`](PLANO-MIGRACAO-LANCAMENTO.md).
+9. A fusão no Local_AI (A30): as decisões D1 a D7 de [`PLANO-FUSAO-LOCAL-AI.md`](PLANO-FUSAO-LOCAL-AI.md) e o OK da fase 0.
